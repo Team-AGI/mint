@@ -297,6 +297,8 @@ def build_mcp() -> Server:
                     "server_id": server_id, "tool": tool, "arguments": dict(params.arguments or {}),
                     "_response_protocol": getattr(ctx, "protocol_version", None),
                     "idempotency_key": call_replay.explicit_key(params.meta),
+                    # params._meta: where a harness states the purpose of a transfer (POL-E-08).
+                    "request_meta": params.meta if isinstance(params.meta, dict) else {},
                     "user_token": user["principal"], "client": _client_context(ctx, user), "transport_claims": user.get("claims") or {},
                 }
                 outcome = await execute_call(payload)

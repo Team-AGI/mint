@@ -2647,7 +2647,8 @@ function scopeTable(tools, reviews, dataClass, serverId = null, addressTools = [
       ${item ? html`<td>${item.purpose}</td><td>${item.asset}</td><td>${destinationText(item.destinations)}</td><td>${scopeTerms(item)}
         ${serverId ? html`<button class="btn sm" data-act="impact-scope" data-id="${serverId}" data-tool="${name}">중대 영향 심사</button>` : ""}
         ${serverId && addressTools.includes(name) ? html`<button class="btn sm" data-act="destination-scope" data-id="${serverId}" data-tool="${name}">허용 주소</button>` : ""}</td>`
-        : html`<td colspan="4">${chip("block", "범위 미심사")}</td>`}</tr>`; })}</tbody></table>`;
+        : html`<td colspan="4">${chip("block", "범위 미심사")}</td>`}</tr>`; })}</tbody></table>
+    <p class="note">최종 목적지 검증 미지원: 공급자가 호스팅하는 원격 서버의 내부 연결과 직원 PC에서 실행되는 로컬 서버의 외부 연결은 확인하지 못합니다.</p>`;
 }
 function toolSunsetRow(serverId, name) {
   const state = registry?.tool_sunset?.tools?.[`${serverId}/${name}`];
@@ -4136,7 +4137,7 @@ const ACTIONS = {
         ${p.mode === "structural" ? html`<p class="note">게이트웨이가 중개하지 않음</p>` : ""}` },
       { key: "definition", label: "정책 정의", body: kv([["정책 번호", p.id], ["적용 단계", p.stage], ["정책 대상", p.name], ["우선순위", p.priority],
         ["정책 내용", p.content], ["적용 조건", p.condition], ["통과 요건", p.pass_condition], ["차단 요건", p.block_condition],
-        ["필요 증빙", p.required_evidence]]) },
+        ["필요 증빙", p.required_evidence], ...(p.limitation ? [["한계", p.limitation]] : [])]) },
       ...(p.mode === "manual" ? [{ key: "manual", label: "수동 점검", body: kv([["점검 항목", p.pass_condition || p.content], ["필요 증빙", p.required_evidence]]) }] : []),
     ]);
   },

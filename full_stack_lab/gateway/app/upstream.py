@@ -28,7 +28,7 @@ from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSI
 from pydantic import ValidationError
 
 from . import db, output_contract, registry, upstream_sessions, user_credentials
-from .destination import PlaintextBlocked, pin_transport, transport_secure
+from .destination import PlaintextBlocked, pin_transport, refuse_redirect, transport_secure
 
 # Certificate verification is not configurable: no environment variable or setting turns it off.
 TLS_VERIFY = True
@@ -172,7 +172,7 @@ def _client(timeout: float, headers: dict, endpoint: str, internal: bool) -> htt
                               limits=httpx2.Limits(max_keepalive_connections=4, keepalive_expiry=60)),
                               target=target, internal=[target] if internal else [])
     return httpx2.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False, headers=headers,
-                              transport=transport,
+                              transport=transport, event_hooks={"response": [refuse_redirect]},
                               cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])))
 
 

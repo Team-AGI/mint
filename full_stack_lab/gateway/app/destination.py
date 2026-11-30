@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 
 class DestinationBlocked(ValueError):
-    policy_id = "MCP-EGRESS-001"
+    policy_id = "POL-E-07"
 
 
 class PlaintextBlocked(DestinationBlocked):
@@ -55,6 +55,12 @@ class PinnedBackend:
 
     async def sleep(self, seconds):
         await self.backend.sleep(seconds)
+
+
+async def refuse_redirect(response) -> None:
+    """A redirect would name a final destination the approval never covered, and nothing follows it (POL-E-07)."""
+    if response.is_redirect:
+        raise DestinationBlocked("승인된 주소가 다른 주소로 이동시켜 연결을 차단했습니다.")
 
 
 def pin_transport(transport, *, internal=(), target=None):
