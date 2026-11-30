@@ -15,7 +15,6 @@ from . import classify, flow_fingerprint
 ARGUMENT_KEYS = ("purpose", "business_purpose", "transfer_purpose")
 MAX_PURPOSE = 200
 
-CREDENTIAL_LABELS = frozenset({*classify.SECRET_PATTERNS, "password-assignment"})
 
 
 def requested_purpose(request_meta: Any, arguments: dict) -> str:
@@ -58,11 +57,6 @@ def purpose_gap(terms: dict, requested: str, noun: str = "전송") -> str:
     return ""
 
 
-def credential_labels(labels: list[str]) -> list[str]:
-    """The secret-detection labels among a call's DLP labels (personal-data labels are not credentials)."""
-    return sorted(label for label in labels if label in CREDENTIAL_LABELS or label.startswith("gitleaks:"))
-
-
 def derived_sources(flow_sources: list[str], flow_observed: dict) -> list[str]:
     """Sources whose content this call can carry: a server whose read was compared with the call and shared
     nothing with it is not one."""
@@ -78,13 +72,13 @@ def verdict(*, cls: classify.Classification, terms: dict, requested: str, untrus
             flow_sources: list[str], flow_observed: dict) -> dict | None:
     """The first of POL-E-04, POL-E-11, POL-E-08 that the call breaks, else None."""
     derived = derived_sources(flow_sources, flow_observed)
-    if cls.intent == "permission_change" and (untrusted_markers or derived):
+    if getattr(cls, "intent", "") == "permission_change" and (untrusted_markers or derived):
         return _block("POL-E-04", "외부 자료나 다른 도구의 결과에서 온 내용이 포함된 권한·승인 변경 요청은 실행하지 않습니다. "
                       "사람이 직접 입력한 값으로 다시 요청하세요.",
                       ["tool.intent=permission_change", "request.untrusted_markers|flow_sources"], ["request.provenance"])
     if flow_sources:
         sources = ", ".join(sorted(flow_sources))
-        if credentials := credential_labels(cls.dlp):
+        if credentials := classify.credential_labels(cls.dlp):
             return _block("POL-E-11", "다른 서버에서 가져온 내용에 인증정보가 섞여 있어 전달하지 않았습니다. "
                           "인증정보를 제거한 뒤 다시 요청하세요. 이 전달은 승인으로 허용되지 않습니다.",
                           ["request.flow_sources", "request.dlp"], credentials)

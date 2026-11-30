@@ -155,6 +155,12 @@ def _luhn(digits: str) -> bool:
     return total % 10 == 0
 
 
+def credential_labels(labels: list[str]) -> list[str]:
+    """The secret-detection labels among a call's DLP labels (personal-data labels are not credentials)."""
+    return sorted(label for label in labels
+                  if label in SECRET_PATTERNS or label == "password-assignment" or label.startswith("gitleaks:"))
+
+
 def dlp_scan(*values: Any) -> list[str]:
     """Labels only - the matched values never leave this function."""
     found: set[str] = set()

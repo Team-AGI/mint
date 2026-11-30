@@ -67,13 +67,11 @@ async def recheck() -> None:
     CHECKS.ok("same sources, approved, clean text: unchanged", await run_recheck(known, {"text": "hi"}) is None)
     CHECKS.ok("a credential in the text about to leave: blocked at the send",
               await run_recheck(known, {"text": "token " + TOKEN_TEXT}) == "flow")
+    flagged = {**known, "request": {"flow_sources": ["source-server"], "dlp": ["gitleaks:generic-api-key"]}}
+    CHECKS.ok("a credential found by the decision-time scan stays blocked at the send",
+              await run_recheck(flagged, {"text": "hi"}) == "flow")
     CHECKS.ok("approval withdrawn after the decision: blocked at the send",
               await run_recheck(known, {"text": "hi"}, {"tool_reviews": {"send": {**REVIEW, "accepts_from": []}}}) == "flow")
-    with patch.object(core.secret_scan, "labels", AsyncMock(side_effect=core.privacy.InspectionUnavailable("lab"))), \
-            patch.object(core.registry, "server", Mock(return_value=spec)):
-        async with db.transaction() as connection:
-            outcome = await core._dispatch_flow_recheck(connection, TOKEN, SERVER, known, {"text": "hi"})
-    CHECKS.ok("scan unavailable while content crosses servers: blocked", outcome == "flow")
 
 
 async def main() -> int:

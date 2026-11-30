@@ -20,15 +20,15 @@ def external(host: str = "api.example.com") -> classify.Destination:
     return classify.Destination("url", f"https://{host}/x", host, "external")
 
 
-async def call(tool_review: dict, *, tool: str = "send", action: str = "w", destinations=(), dlp=(), intent: str = "",
-               arguments: dict | None = None, request_meta: dict | None = None, flow_sources=(), flow_observed=None,
+async def call(tool_review: dict, *, tool: str = "send", action: str = "w", destinations=(), dlp=(), intent: str = "", data_class: str = "nonimportant", server: str = SERVER,
+               arguments: dict | None = None, request_meta: dict | None = None, flow_sources=None, flow_observed=None,
                policy: dict | None = None, mode: str = "enforce", real_db: bool = False):
     """Returns (response, upstream mock)."""
-    cls = classify.Classification(SERVER, tool, base_action=action, action=action, destinations=list(destinations),
+    cls = classify.Classification(server, tool, base_action=action, action=action, destinations=list(destinations),
                                   dlp=list(dlp), intent=intent,
-                                  resources=[classify.Resource("service", f"{SERVER}:{tool}", "nonimportant")])
+                                  resources=[classify.Resource("service", f"{server}:{tool}", data_class)])
     upstream = AsyncMock(return_value=RESULT)
-    payload = {"server_id": SERVER, "tool": tool, "arguments": arguments or {"text": "hello"}, "user_token": TOKEN,
+    payload = {"server_id": server, "tool": tool, "arguments": arguments or {"text": "hello"}, "user_token": TOKEN,
                "request_meta": request_meta or {}}
     spec = {"endpoint": "http://internal", "tool_reviews": {tool: tool_review}}
 
@@ -54,7 +54,6 @@ async def call(tool_review: dict, *, tool: str = "send", action: str = "w", dest
         (core, {"policy_ledger": AsyncMock(), "_privacy_ignore": Mock(return_value=None),
                 "_contract": AsyncMock(return_value={}), "_relationship_scope": AsyncMock(return_value={}),
                 "_sequence_flags": AsyncMock(return_value=[]),
-                "_flow_sources": AsyncMock(return_value=list(flow_sources)),
                 "_policy": AsyncMock(return_value=policy or ALLOW), "enforcement_mode": AsyncMock(return_value=mode),
                 "_call_upstream": upstream, "_inspected_result": AsyncMock(return_value=(RESULT, [])),
                 "_remember_flow": AsyncMock()}),
@@ -63,8 +62,8 @@ async def call(tool_review: dict, *, tool: str = "send", action: str = "w", dest
         changes += [(core.db, {"fetch_one": AsyncMock(side_effect=fetch), "fetch_all": AsyncMock(return_value=[]),
                                "execute": AsyncMock(return_value=1)}),
                     (core, {"_reserve_call": AsyncMock(return_value={}), "_decision_payload": record})]
-    if flow_observed is not None:
-        changes[-1][1]["_flow_sources"] = AsyncMock(side_effect=_with_observed(list(flow_sources), flow_observed))
+    if flow_sources is not None:
+        changes[-1][1]["_flow_sources"] = AsyncMock(side_effect=_with_observed(list(flow_sources), flow_observed or {}))
     with ExitStack() as stack:
         for target, attributes in changes:
             for name, value in attributes.items():

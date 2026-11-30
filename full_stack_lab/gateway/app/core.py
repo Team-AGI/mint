@@ -1520,15 +1520,14 @@ async def _dispatch_flow_recheck(connection, user_token: str, server_id: str, po
         return "flow"
     if sources:
         # POL-E-11: what the decision approved can change before the send. The reviewed terms are read again,
-        # and the text that is about to leave is scanned again for credentials.
+        # and the text that is about to leave is checked again for credentials.
         terms = ((registry.server(server_id) or {}).get("tool_reviews") or {}).get(tool["name"]) or {}
-        if set(sources) - set(terms.get("accepts_from") or []):
+        if terms and set(sources) - set(terms.get("accepts_from") or []):
             return "flow"
-        try:
-            found = classify.dlp_scan(arguments) + await secret_scan.labels(json.dumps(arguments, ensure_ascii=False))
-        except privacy.InspectionUnavailable:
-            return "flow"
-        if transfer_controls.credential_labels(found):
+        # Pattern scan only: the full scan already ran on these arguments at decision time (request.dlp) and
+        # this runs under the dispatch lock.
+        found = classify.dlp_scan(arguments) + list(policy_input["request"].get("dlp") or [])
+        if classify.credential_labels(found):
             return "flow"
     return None
 
@@ -2388,7 +2387,7 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
             "resource_id": cls.primary.id, "destinations": [d.view() for d in cls.destinations],
             "client": payload.get("client") or {}, "summary": cls.summary(),
             "classification": {"resources": [r.view() for r in cls.resources], "dlp": cls.dlp,
-                               "notes": cls.notes, "base_action": cls.base_action, "intent": cls.intent},
+                               "notes": cls.notes, "base_action": cls.base_action, "intent": getattr(cls, "intent", "")},
             "upstream_executed": False, "upstream_attempted": False,
             "enforcement": "enforce", "would_decision": None, "would_policy_id": None,
             "approval_id": approval_id, "request_payload": {"server_id": server_id, "tool": tool, "arguments": arguments},
