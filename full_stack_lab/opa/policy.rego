@@ -426,7 +426,7 @@ candidate["P-RATE-002"] := {
 # 실행 중·미확인 호출과 완료 이력 보존 기간 안의 같은 변경 호출을 함께 막는다.
 candidate["P-RATE-003"] := {
 	"decision": "Block",
-	"reason": "같은 호출이 실행 중이거나 미확인 상태 또는 변경 이력 보존 기간 안에 있어 다시 실행하지 않습니다.",
+	"reason": "같은 요청이 아직 처리 중이거나 결과를 확인하지 못해 다시 실행하지 않았습니다.",
 	"restrictions": {},
 	"conditions": {"matched": [], "violated": ["context.duplicate_in_flight"]},
 } if {

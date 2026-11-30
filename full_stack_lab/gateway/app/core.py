@@ -30,7 +30,7 @@ from referencing import Registry
 from . import classify, connections, consent, db, dispatch, disposal, endpoint_plane, local_jobs, ops_response, pac, poisoning, privacy, registry, retention, risk_tier, secret_scan, supplier_assurance, upstream, user_credentials, user_suspend
 from .destination import DestinationBlocked, _endpoint_host, registration_endpoint, transport_secure
 from .outcomes import outcome_axes
-from . import flow_fingerprint, high_impact, output_contract, residency, selective, tool_sunset
+from . import call_replay, flow_fingerprint, high_impact, output_contract, residency, selective, tool_sunset
 from .contract import (  # re-exported: older callers import these from core
     AUDIT_COLUMNS, CHAIN_VERSION, GENESIS, POLICY_RESULT, canonical_hash,
     audit_fingerprint as _audit_fingerprint, walk_chain,
@@ -1270,6 +1270,10 @@ async def catalog_watch() -> None:
             await _cleanup_expired_flow_fingerprints()
         except Exception:
             logging.getLogger(__name__).warning("expired flow fingerprint cleanup failed", exc_info=True)
+        try:
+            await call_replay.cleanup()
+        except Exception:
+            logging.getLogger(__name__).warning("expired replay result cleanup failed", exc_info=True)
         await asyncio.sleep(CATALOG_REFRESH_SECONDS)
 
 
@@ -1926,7 +1930,7 @@ async def _call_upstream(server_id: str, tool: str, arguments: dict, approval_id
                     problem = "Approval expired or was withdrawn before execution"
                 elif refused == "duplicate":
                     problem, blocked_verdict = "Duplicate write at dispatch", local_verdict(
-                        "P-RATE-003", "Block", "같은 변경 호출의 전송 이력이 있어 다시 실행하지 않습니다.")
+                        "P-RATE-003", "Block", "같은 요청이 아직 처리 중이거나 결과를 확인하지 못해 다시 실행하지 않았습니다.")
                 elif refused:
                     problem = "call reservation expired before dispatch"
                 laps.lap("intent")
@@ -2445,6 +2449,27 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
             return await _decision_payload(base_event, laps)
         laps.lap("reserve")
 
+        # POL-E-22: a write that already completed for this principal is answered from its stored
+        # result. A store that cannot answer leaves the call to the dispatch duplicate check, which blocks it.
+        replay_key = payload.get("idempotency_key")
+        replay_fingerprint = canonical_hash({"server": server_id, "tool": tool, "arguments": arguments})
+        if cls.action in {"w", "x"}:
+            try:
+                kind, stored = await call_replay.lookup(user_token, replay_fingerprint, replay_key)
+            except Exception:
+                kind, stored = "none", None
+                logging.getLogger(__name__).warning("replay lookup failed", exc_info=True)
+            if kind == "conflict":
+                base_event.update(local_verdict("POL-E-22", "Block", call_replay.CONFLICT_REASON))
+                return await _decision_payload(base_event, laps)
+            if kind == "replay":
+                masked = list(stored["masked_types"] or [])
+                base_event.update(local_verdict(
+                    "POL-E-22", "Allow", call_replay.REPLAY_REASON, result=stored["result"], replayed=True,
+                    result_evidence={**response_evidence(stored["result"], "masked" if masked else "returned", masked),
+                                     "replay_of": str(stored["request_id"])}))
+                return await _decision_payload(base_event, laps)
+
         # A schema rarely bounds length, and the arguments go to the provider as they are:
         # a 200 KB string can reach an outside provider before it refuses it.
         if len(json.dumps(arguments, ensure_ascii=False).encode()) > MAX_ARGUMENT_BYTES:
@@ -2745,6 +2770,14 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
 
         base_event.pop("_output_schema", None)
         response = await _decision_payload(base_event, laps)
+        if (cls.action in {"w", "x"} and response.get("upstream_executed") and isinstance(response.get("result"), dict)
+                and response["decision"] in {"Allow", "Alert", "Restrict"} and not response["result"].get("is_error")):
+            try:
+                await call_replay.keep(user_token, replay_fingerprint, replay_key, request_id, server_id, tool,
+                                       response["result"], (response.get("result_evidence") or {}).get("masked_types") or [],
+                                       _storable)
+            except Exception:
+                logging.getLogger(__name__).warning("replay result not stored for request %s", request_id, exc_info=True)
         if approval_id and response.get("upstream_executed"):
             try:  # a one-use approval was marked UNCONFIRMED at dispatch; it is now known to have run
                 await db.execute("UPDATE approvals SET status='EXECUTED', executed_decision_id=%s WHERE id=%s AND status='UNCONFIRMED'",
