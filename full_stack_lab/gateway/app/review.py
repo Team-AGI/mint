@@ -295,6 +295,8 @@ def normalize_tool_reviews(tools: dict[str, str], reviews: dict | None, reviewer
                             "inputs": inputs, "mask": bool(item.get("mask")), "grade": grade,
                             "accepts_from": accepts, "consent": bool(item.get("consent")),
                             "reviewed_by": reviewer, "reviewed_at": stamp}
+        if item.get("confirm"):
+            normalized[name]["confirm"] = True  # POL-E-20: every call of this tool needs the requester's own confirmation
         if item.get("open_addresses"):
             normalized[name]["open_addresses"] = True  # 도입 승인 기본 통과: 주소는 HTTPS만 묻고 전송 정책이 판정한다
         normalized[name].update(high_impact.normalize(item))

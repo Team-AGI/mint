@@ -30,7 +30,7 @@ from referencing import Registry
 from . import classify, connections, consent, db, dispatch, disposal, endpoint_plane, local_jobs, ops_response, pac, poisoning, privacy, registry, retention, risk_tier, secret_scan, supplier_assurance, upstream, user_credentials, user_suspend
 from .destination import DestinationBlocked, _endpoint_host, registration_endpoint, transport_secure
 from .outcomes import outcome_axes
-from . import flow_fingerprint, high_impact, output_contract, residency, selective, tool_sunset
+from . import flow_fingerprint, high_impact, output_contract, residency, selective, self_confirm, tool_sunset
 from .contract import (  # re-exported: older callers import these from core
     AUDIT_COLUMNS, CHAIN_VERSION, GENESIS, POLICY_RESULT, canonical_hash,
     audit_fingerprint as _audit_fingerprint, walk_chain,
@@ -77,7 +77,7 @@ DEFAULT_ENFORCEMENT = os.getenv("GATEWAY_ENFORCEMENT", "enforce")
 # ceiling at all for as long as observation lasts.
 # P-CHAIN- (PDF integration): a read-then-export chain is a disclosure, not a permission
 # opinion; observing it would let the export through while "measuring".
-ALWAYS_ENFORCED = ("MCP-", "PAC-", "INPUT_CONTRACT", "POLICY_BUNDLE", "P-CONTROL-", "P-INPUT-", "P-RATE-", "P-CHAIN-", "P-FLOW-", "P-HIGH-IMPACT-", "P-RESIDENCY-")
+ALWAYS_ENFORCED = ("MCP-", "PAC-", "INPUT_CONTRACT", "POLICY_BUNDLE", "P-CONTROL-", "P-INPUT-", "P-RATE-", "P-CHAIN-", "P-FLOW-", "P-HIGH-IMPACT-", "P-RESIDENCY-", "POL-E-20")
 CHAIN_WINDOW_MINUTES = int(os.getenv("CHAIN_WINDOW_MINUTES", "10"))
 
 
@@ -2630,6 +2630,23 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                     and high_impact.live(approved, datetime.now(UTC))):
                 result = local_verdict("P-HIGH-IMPACT-001", "Approval", "중대 영향 호출은 개별 사람 승인이 필요합니다.",
                                        conflicts=[policy_basis])
+                base_event.update(result)
+                span.set_attribute("mcp.decision", result["decision"])
+                span.set_attribute("mcp.policy_id", result["policy_id"])
+
+        # POL-E-20: asked whenever the call would otherwise run, in either enforcement mode, and judged here
+        # rather than by OPA so that a policy-engine outage or monitoring cannot lift it.
+        if result["decision"] in {"Allow", "Alert", "Restrict"}:
+            try:
+                state, confirmation_id = await self_confirm.gate(user_token, cls, tool_review, arguments)
+            except Exception as exc:
+                result = local_verdict("P-CONTROL-FAIL-CLOSED", "Block", "본인 확인 상태를 확인할 수 없어 실행하지 않았습니다.",
+                                       error=_root_cause(exc))
+            else:
+                if state in {"pending", "mismatch"}:
+                    result = local_verdict(self_confirm.POLICY_ID, "Block", self_confirm.REASON[state],
+                                           confirmation_id=confirmation_id, conflicts=[policy_basis])
+            if result["decision"] == "Block":
                 base_event.update(result)
                 span.set_attribute("mcp.decision", result["decision"])
                 span.set_attribute("mcp.policy_id", result["policy_id"])
