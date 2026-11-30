@@ -67,7 +67,8 @@ async def call(tool_review: dict, *, tool: str = "send", action: str = "w", dest
     if not real_db:
         changes += [(core.db, {"fetch_one": AsyncMock(side_effect=fetch), "fetch_all": AsyncMock(return_value=[]),
                                "execute": AsyncMock(return_value=1)}),
-                    (core, {"_reserve_call": AsyncMock(return_value={}), "_decision_payload": record})]
+                    (core, {"_reserve_call": AsyncMock(return_value={"duplicate_in_flight": False, "duplicate_unsettled": False}),
+                           "_decision_payload": record})]
     if flow_sources is not None:
         changes[-1][1]["_flow_sources"] = AsyncMock(side_effect=_with_observed(list(flow_sources), flow_observed or {}))
     with ExitStack() as stack:
