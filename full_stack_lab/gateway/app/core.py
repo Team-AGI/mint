@@ -30,7 +30,7 @@ from referencing import Registry
 from . import classify, connections, consent, db, dispatch, disposal, endpoint_plane, local_jobs, ops_response, pac, poisoning, privacy, registry, retention, risk_tier, secret_scan, supplier_assurance, upstream, user_credentials, user_suspend
 from .destination import DestinationBlocked, _endpoint_host, registration_endpoint, transport_secure
 from .outcomes import outcome_axes
-from . import flow_fingerprint, high_impact, output_contract, residency, selective, tool_sunset
+from . import audit_minimize, flow_fingerprint, high_impact, output_contract, residency, selective, tool_sunset
 from .contract import (  # re-exported: older callers import these from core
     AUDIT_COLUMNS, CHAIN_VERSION, GENESIS, POLICY_RESULT, canonical_hash,
     audit_fingerprint as _audit_fingerprint, walk_chain,
@@ -2114,20 +2114,8 @@ async def _inspected_result(payload: dict, ignore: privacy.Ignore | None = None)
 
 
 def _audit_payload(payload: dict) -> dict:
-    """Structure stays readable; long text becomes a digest.
-
-    Mail bodies, file contents and SQL results are evidence of *what kind* of call it
-    was, not something the audit table should hold a second copy of.
-    """
-    def shrink(value: Any, depth: int = 0) -> Any:
-        if isinstance(value, str) and len(value) > 300:
-            return {"sha256": canonical_hash(value), "chars": len(value), "head": value[:120]}
-        if isinstance(value, dict) and depth < 4:
-            return {k: shrink(v, depth + 1) for k, v in value.items()}
-        if isinstance(value, list) and depth < 4:
-            return [shrink(v, depth + 1) for v in value[:50]]
-        return value
-    return shrink(payload)
+    """Which call it was, not what it carried (POL-E-28): argument keys, value lengths and a keyed digest."""
+    return audit_minimize.payload(payload)
 
 
 # The chain is appended under a row lock, so decision writes serialise on one row.
@@ -2146,7 +2134,7 @@ async def _record_decision(event: dict) -> int:
         "upstream_attempted": bool(event.get("upstream_attempted", event["upstream_executed"])),
         "restrictions": event.get("restrictions") or {},
         "approval_id": event.get("approval_id"),
-        "request_payload": _audit_payload(event.get("request_payload") or {}),
+        "request_payload": event.get("request_payload") or {},
         # The response itself is not kept: digest, size, content types and what happened to it.
         "result_preview": event.get("result_evidence") or {"disposition": response_disposition(event)},
         "error": event.get("error"),
@@ -2169,6 +2157,9 @@ async def _record_decision(event: dict) -> int:
         "sequence_flags": event.get("sequence_flags") or [],
         "outcome": event["outcome"],
     }
+    # POL-E-28: argument values, credentials and mailbox names leave every stored field before the
+    # fingerprint, so the chain covers exactly what the ledger holds.
+    record = audit_minimize.record(record, (event.get("request_payload") or {}).get("arguments"))
     # An upstream answer or error text can carry U+0000, which PostgreSQL refuses: the row would be
     # lost after the call ran. It is replaced before the fingerprint, so the chain covers what is stored.
     record = _storable(record)

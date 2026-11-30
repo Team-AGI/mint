@@ -45,7 +45,8 @@ async def run(limit: int, corpus_path: str = "/policy/replay_cases_pac15.json") 
         """SELECT id, request_id, trace_id, decision, policy_id, policy_version,
                   upstream_attempted, upstream_executed, enforcement,
                   would_decision, would_policy_id, policy_input
-           FROM decisions WHERE policy_input IS NOT NULL ORDER BY id DESC LIMIT %s""",
+           FROM decisions WHERE policy_input IS NOT NULL AND NOT (policy_input ? 'audit_minimized')
+           ORDER BY id DESC LIMIT %s""",
         (limit,),
     )
     comparisons = []
