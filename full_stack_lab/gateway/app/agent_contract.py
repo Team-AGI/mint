@@ -55,6 +55,9 @@ class ToolReview(StrictModel):
     consent: bool = False
     # 도입 승인 기본 통과: 목적지를 적지 않은 주소 인자는 HTTPS를 받고 전송 정책이 판정한다.
     open_addresses: bool = False
+    # POL-E-17: documents this tool may deliver to one person within window_minutes (None = gateway default).
+    window_document_limit: int | None = Field(default=None, ge=1, le=1_000_000, strict=True)
+    window_minutes: int | None = Field(default=None, ge=1, le=1440, strict=True)
     high_impact: bool = Field(default=False, strict=True)
     impact_domains: list[Literal["employment", "credit", "legal", "benefits", "contract", "service_access"]] = Field(default_factory=list, max_length=6)
 

@@ -30,7 +30,7 @@ from referencing import Registry
 from . import classify, connections, consent, db, dispatch, disposal, endpoint_plane, local_jobs, ops_response, pac, poisoning, privacy, registry, retention, risk_tier, secret_scan, supplier_assurance, upstream, user_credentials, user_suspend
 from .destination import DestinationBlocked, _endpoint_host, registration_endpoint, transport_secure
 from .outcomes import outcome_axes
-from . import file_scope, flow_fingerprint, high_impact, output_contract, residency, selective, tool_sunset
+from . import file_scope, flow_fingerprint, high_impact, output_contract, residency, selective, tool_sunset, volume
 from .contract import (  # re-exported: older callers import these from core
     AUDIT_COLUMNS, CHAIN_VERSION, GENESIS, POLICY_RESULT, canonical_hash,
     audit_fingerprint as _audit_fingerprint, walk_chain,
@@ -126,6 +126,15 @@ def check_auto_suspend_settings(threshold: int, window_seconds: int, duration_se
 
 check_auto_suspend_settings(AUTO_SUSPEND_THRESHOLD, AUTO_SUSPEND_WINDOW_SECONDS,
                             AUTO_SUSPEND_DURATION_SECONDS, AUTO_SUSPEND_POLICIES)
+
+
+class VolumeRejected(Exception):
+    """POL-E-17: the answer would take the window past its document limit; it is not handed over."""
+
+    def __init__(self, reason: str, payload: Any = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.evidence = {**response_evidence(payload, "withheld"), "sha256": None} if payload is not None else None
 
 
 class ResultRejected(RuntimeError):
@@ -2502,6 +2511,20 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
             base_event.update(local_verdict("P-VOLUME-002", "Block", reason))
             return await _decision_payload(base_event, laps)
 
+        # POL-E-17: a window that is already full is not asked again; what the answer adds is judged below.
+        window_limit, window_minutes = volume.terms(tool_review)
+        if cls.action == "r":
+            try:
+                window_used = await volume.used(user_token, server_id, tool, window_minutes)
+            except Exception as exc:
+                window_used = None
+                if volume.fails_closed(cls.data_class):
+                    base_event.update(local_verdict("POL-E-17", "Block", volume.UNAVAILABLE, error=_root_cause(exc)))
+                    return await _decision_payload(base_event, laps)
+            if window_used is not None and window_used >= window_limit:
+                base_event.update(local_verdict("POL-E-17", "Block", volume.full_reason(window_used, window_limit, window_minutes)))
+                return await _decision_payload(base_event, laps)
+
         # What leaves the organisation is inspected before the policy sees
         # the call; if the inspection cannot run, the call does not either.
         external = any(d.external for d in cls.destinations)
@@ -2713,6 +2736,17 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                     await asyncio.to_thread(_validate_output, base_event["result"], base_event.pop("_output_schema", None))
                     released = output_contract.for_protocol(base_event["result"], payload.get("_response_protocol"))
                     base_event["result"] = await asyncio.to_thread(_guarded_result, released, payload.get("_response_protocol"))
+                    delivered = volume.delivered_items(base_event["result"]) if cls.action == "r" else None
+                    if cls.action == "r":
+                        counted = delivered is not None
+                        try:
+                            window_now = await volume.used(user_token, server_id, tool, window_minutes) if counted else None
+                        except Exception:
+                            window_now = None
+                        if (not counted or window_now is None) and volume.fails_closed(cls.data_class):
+                            raise VolumeRejected(volume.UNAVAILABLE, raw_result)
+                        if counted and window_now is not None and window_now + delivered > window_limit:
+                            raise VolumeRejected(volume.over_reason(window_now, delivered, window_limit, window_minutes), raw_result)
                 except privacy.InspectionUnavailable as exc:
                     # Executed, answer withheld: MCP-OUTPUT-001 below records exactly that.
                     base_event["control_failure"] = True
@@ -2721,6 +2755,8 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                 # The digest is of what the client receives (masked), not of the raw answer.
                 base_event["result_evidence"] = response_evidence(
                     base_event["result"], "masked" if output_types else "returned", output_types)
+                if cls.action == "r" and delivered is not None:
+                    base_event["result_evidence"]["items"] = delivered  # the window sum of POL-E-17 reads this
                 base_event["privacy_types"] = sorted(set(privacy_types) | set(output_types))
                 base_event["effective_arguments"] = effective
                 classify.remember_navigation(user_token, cls, True)
@@ -2740,6 +2776,13 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                     await refresh_catalog(server_id)
                 except Exception:
                     pass
+            except VolumeRejected as exc:
+                # The call ran upstream; its answer is not handed over, and it adds nothing to the window.
+                base_event.update(local_verdict(
+                    "POL-E-17", "Block", exc.reason, restrictions=base_event.get("restrictions") or {},
+                    upstream_executed=True, result=None, error=None,
+                    result_evidence=exc.evidence or {"disposition": "withheld"}))
+                span.record_exception(RuntimeError(_root_cause(exc)))
             except ResultRejected as exc:
                 # The call did run upstream; only the answer is withheld.
                 base_event.update(local_verdict(
