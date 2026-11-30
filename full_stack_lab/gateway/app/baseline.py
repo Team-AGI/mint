@@ -1,6 +1,7 @@
 """POL-O-09: a server's version and security settings against what its approval recorded."""
 from __future__ import annotations
 
+import re
 from urllib.parse import urlsplit
 
 from psycopg.types.json import Jsonb
@@ -67,8 +68,25 @@ def diff(approved: dict, observed: dict) -> list[str]:
     return changes
 
 
+# A release number: 1.2, 1.2.3, v4.0.2, 1.2.3-rc.1. Build ids ("remote-1a2b3c4", a date stamp) are not compared:
+# hosted servers answer from pods that report different builds of the same release.
+_RELEASE = re.compile(r"v?(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?")
+
+
+def release(version) -> tuple | None:
+    match = _RELEASE.fullmatch(str(version or "").strip())
+    if not match:
+        return None
+    major, minor, patch, pre = match.groups()
+    return int(major), int(minor), int(patch or 0), pre or ""
+
+
 def version_change(spec: dict | None, approved, observed) -> str | None:
-    if version_pinned(spec) and known(approved) and known(observed) and approved != observed:
+    if not (version_pinned(spec) and known(approved) and known(observed)):
+        return None
+    before, after = release(approved), release(observed)
+    # Build metadata (+...) never counts; anything that is not a release number is a build id.
+    if before and after and before != after:
         return f"서버 판본 {approved} → {observed}"
     return None
 

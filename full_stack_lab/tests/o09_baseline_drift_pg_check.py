@@ -7,7 +7,7 @@ from __future__ import annotations
 import uuid
 from unittest.mock import patch
 
-from app import core, db, registry, selective, upstream, user_credentials
+from app import baseline, core, db, registry, selective, upstream, user_credentials
 from app.contract import canonical_hash
 from termination_lab_support import (
     Checks,
@@ -136,6 +136,12 @@ async def build_id_opt_out() -> None:
 
 
 async def main() -> int:
+    # Release numbers are compared; build ids from different pods of one hosted release are not.
+    for approved, observed, changed in (("4.0.2", "4.0.2", False), ("4.0.2", "4.0.3", True), ("1.2.0", "1.2.0-rc.1", True),
+                                        ("1.2.3+abc", "1.2.3+def", False), ("v2.1", "2.1.0", False),
+                                        ("remote-1a2b3c", "remote-9f8e7d", False), ("1.0.0", "remote-abc", False)):
+        CHECKS.ok(f"판본 비교 {approved} → {observed}",
+                  bool(baseline.version_change({}, approved, observed)) is changed)
     signing_keys()
     await apply_schema()
     await add_principal(TOKEN)
