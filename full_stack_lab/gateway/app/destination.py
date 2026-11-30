@@ -14,6 +14,10 @@ class DestinationBlocked(ValueError):
     policy_id = "MCP-EGRESS-001"
 
 
+class PlaintextBlocked(DestinationBlocked):
+    policy_id = "POL-R-16"
+
+
 class PinnedBackend:
     def __init__(self, backend, internal=(), target=None):
         self.backend = backend
@@ -65,8 +69,8 @@ def registration_endpoint(value: str) -> str:
     parts = urlsplit(endpoint)
     if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password or parts.fragment:
         raise ValueError("http(s)://호스트/경로 형식의 MCP 엔드포인트여야 합니다. 자격 정보는 URL에 넣지 않습니다.")
-    if not transport_secure(endpoint):
-        raise ValueError("사내 서비스가 아니면 HTTPS 엔드포인트만 등록할 수 있습니다.")
+    if not transport_secure(endpoint, registered=True):
+        raise ValueError("원격 MCP 서비스는 HTTPS 주소만 등록할 수 있습니다. 암호화되지 않은 http 주소는 쓸 수 없습니다.")
     return endpoint
 
 
@@ -85,7 +89,10 @@ def _endpoint_host(endpoint: str | None) -> str:
     return (urlsplit(value).hostname or "").lower()
 
 
-def transport_secure(endpoint: str | None) -> bool:
+def transport_secure(endpoint: str | None, registered: bool = False) -> bool:
+    """registered: an address an administrator or employee registers is https or loopback only. A bare
+    host name resolves through the search domain and may be anywhere; only reviewed catalog servers
+    (docker-internal names) keep that exemption."""
     value = (endpoint or "").strip().lower()
     if not value.startswith(("http://", "https://")):
         return True  # stdio 등 네트워크를 타지 않는 전송
@@ -93,4 +100,4 @@ def transport_secure(endpoint: str | None) -> bool:
         return True
     host = _endpoint_host(value)
     # 도커 내부 서비스 이름과 루프백은 이 호스트 밖으로 나가지 않는다.
-    return host in LOCAL_HOSTS or "." not in host
+    return host in LOCAL_HOSTS or ("." not in host and not registered)

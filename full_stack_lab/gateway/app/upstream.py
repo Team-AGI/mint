@@ -28,7 +28,7 @@ from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSI
 from pydantic import ValidationError
 
 from . import db, output_contract, registry, upstream_sessions, user_credentials
-from .destination import pin_transport
+from .destination import PlaintextBlocked, pin_transport, transport_secure
 
 # Certificate verification is not configurable: no environment variable or setting turns it off.
 TLS_VERIFY = True
@@ -164,9 +164,11 @@ def credential_hash(headers: dict) -> str:
 def _client(timeout: float, headers: dict, endpoint: str, internal: bool) -> httpx2.AsyncClient:
     # trust_env=False: a proxy variable in the Gateway's environment must not reroute
     # policy-approved calls to somewhere the registry never approved.
+    if not TLS_VERIFY:
+        raise PlaintextBlocked("TLS 인증서 검증이 꺼져 있어 원격 연결을 차단했습니다.")
     url = httpx2.URL(endpoint)
     target = (url.raw_host.decode("ascii"), url.port or (443 if url.scheme == "https" else 80))
-    transport = pin_transport(httpx2.AsyncHTTPTransport(trust_env=False,
+    transport = pin_transport(httpx2.AsyncHTTPTransport(trust_env=False, verify=True,
                               limits=httpx2.Limits(max_keepalive_connections=4, keepalive_expiry=60)),
                               target=target, internal=[target] if internal else [])
     return httpx2.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False, headers=headers,
@@ -396,6 +398,8 @@ async def session(endpoint: str, timeout: float = CONNECT_TIMEOUT, principal: st
         async with local_jobs.session(endpoint, timeout, device_id, discovery=principal is None, principal=principal) as client:
             yield client
         return
+    if not transport_secure(endpoint, registered=endpoint in registry.runtime_endpoints()):
+        raise PlaintextBlocked("암호화되지 않은 http 주소로는 원격 MCP 서비스에 연결하지 않습니다. HTTPS 주소로 다시 등록하세요.")
     if principal:
         await _sweep()
     generation = _sessions.generation
