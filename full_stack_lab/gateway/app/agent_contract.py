@@ -58,6 +58,8 @@ class ToolReview(StrictModel):
     # POL-E-17: documents this tool may deliver to one person within window_minutes (None = gateway default).
     window_document_limit: int | None = Field(default=None, ge=1, le=1_000_000, strict=True)
     window_minutes: int | None = Field(default=None, ge=1, le=1440, strict=True)
+    # POL-E-20: every call of this tool needs the requester's own confirmation, whatever its action.
+    confirm: bool = False
     high_impact: bool = Field(default=False, strict=True)
     impact_domains: list[Literal["employment", "credit", "legal", "benefits", "contract", "service_access"]] = Field(default_factory=list, max_length=6)
 

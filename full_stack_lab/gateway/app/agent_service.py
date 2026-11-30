@@ -30,7 +30,7 @@ from pydantic import Field, field_validator
 from psycopg.types.json import Jsonb
 
 from . import artifact_provenance, connections, consent, db, idp, oidc, provenance, registry, review, upstream, user_credentials
-from . import intake_proposal, local_jobs, residency, risk_tier, sbom_impact, supplier_assurance
+from . import intake_proposal, local_jobs, residency, risk_tier, sbom_impact, self_confirm, supplier_assurance
 from .release import build_info
 from .system_metrics import SystemMetrics
 from .agent_contract import (ACCOUNT_STATUS_REASON, CONSOLE_SCOPE, StrictModel, ResidencyFields, ToolReview, authenticate,
@@ -2950,6 +2950,30 @@ async def decide_consent(consent_id: int, request: ConsentDecision, authorizatio
     row = await consent.decide(consent_id, user["principal"], request.decision)
     if not row:
         raise HTTPException(409, "이미 처리됐거나 본인의 동의 요청이 아닙니다.")
+    return row
+
+
+@app.get("/api/self-confirmations")
+async def my_self_confirmations(authorization: str | None = Header(default=None)):
+    """POL-E-20: only the person's own confirmation requests; an administrator sees nobody else's."""
+    user = await current_identity(authorization)
+    return {"confirmations": await self_confirm.mine(user["principal"])}
+
+
+class SelfConfirmDecision(StrictModel):
+    decision: Literal["confirm", "reject"]
+
+
+@app.post("/api/self-confirmations/{confirmation_id}")
+async def decide_self_confirmation(confirmation_id: UUID, request: SelfConfirmDecision,
+                                   authorization: str | None = Header(default=None)):
+    user = await current_identity(authorization)
+    try:
+        row = await self_confirm.decide(str(confirmation_id), user["principal"], request.decision)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if row.get("forbidden"):
+        raise HTTPException(403, "요청한 본인만 확인할 수 있습니다.")
     return row
 
 

@@ -301,6 +301,8 @@ def normalize_tool_reviews(tools: dict[str, str], reviews: dict | None, reviewer
                 if type(item[field]) is not int or not 1 <= item[field] <= ceiling:
                     raise ValueError(f"{name}: {field}는 1 이상 {ceiling} 이하의 정수여야 합니다.")
                 normalized[name][field] = item[field]
+        if item.get("confirm"):
+            normalized[name]["confirm"] = True  # POL-E-20: every call of this tool needs the requester's own confirmation
         if item.get("open_addresses"):
             normalized[name]["open_addresses"] = True  # 도입 승인 기본 통과: 주소는 HTTPS만 묻고 전송 정책이 판정한다
         normalized[name].update(high_impact.normalize(item))

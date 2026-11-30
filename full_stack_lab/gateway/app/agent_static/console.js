@@ -213,7 +213,7 @@ const APPROVAL_STATUS = {
   NOT_EXECUTED: ["alert", "실행 안 됨"], UNCONFIRMED: ["alert", "실행 미확인"],
 };
 const REVIEW_KIND = {
-  "user-consent": "사용자 동의", "intake-approve": "운영자 승인", "intake-source-approve": "소스 승인", "contract-review": "계약 검토", "risk-accept": "위험 수용",
+  "user-consent": "사용자 동의", "self-confirm": "본인 확인", "self-confirm-use": "본인 확인 사용", "self-confirm-mismatch": "본인 확인 불일치", "intake-approve": "운영자 승인", "intake-source-approve": "소스 승인", "contract-review": "계약 검토", "risk-accept": "위험 수용",
   "risk-lapse": "위험 수용 만료", "intake-reject": "거부", "intake-hold": "보류", "provenance-mismatch": "보류",
   "server-register": "게이트웨이 등록", "tool-scope-review": "범위 심사", "tool-block": "도구 차단", "tool-unblock": "도구 차단 해제", "residency-review": "처리 위치 검토", "intake-cosign": "1차 승인", "risk-input": "영향평가 입력",
   "tool-sunset": "자동 비활성", "tool-sunset-extension": "이용 기간 연장", "tool-sunset-review": "도구 재심사",
@@ -649,7 +649,8 @@ const alertDetail = (a) => {
 
 async function refreshBadges() {
   try {
-    badges.consent = new Set((await api("/api/consents")).consents.filter((c) => c.status === "PENDING").map((c) => c.server_id)).size;
+    badges.consent = new Set((await api("/api/consents")).consents.filter((c) => c.status === "PENDING").map((c) => c.server_id)).size
+      + (await api("/api/self-confirmations")).confirmations.filter((c) => c.status === "PENDING").length;
   } catch {  }
   if (!viewer.pages.includes("overview")) return renderNav($("#view").dataset.page);
   try {
@@ -2632,7 +2633,7 @@ const destinationText = (list) => ((list || []).length ? list.join(", ") : "없�
 function scopeTerms(item) {
   const terms = [item.inputs && `입력 ${item.inputs.join(", ") || "없음"}`, item.mask && "입력 민감정보 가림",
     item.grade === "nonimportant" && `외부 전송 ${DATA_CLASS.nonimportant} 등급까지`,
-    item.accepts_from?.length && `중요정보 수신 ${item.accepts_from.join(", ")}`, item.consent && "사용자 동의",
+    item.accepts_from?.length && `중요정보 수신 ${item.accepts_from.join(", ")}`, item.consent && "사용자 동의", item.confirm && "호출마다 본인 확인",
     item.high_impact && `중대 영향 · ${(item.impact_domains || []).map((d) => IMPACT_DOMAIN[d] || "—").join(" · ")}`].filter(Boolean);
   return terms.length ? html`<div class="pill-list">${terms.map((t) => chip("plain", t))}</div>` : NONE;
 }
@@ -3269,6 +3270,7 @@ function scopeFields(names, dataClass = "public") {
       ${field.text("scope_accepts", "중요정보를 받을 서버 (쉼표 구분)", 'maxlength="300"')}</div>
     <label class="check"><input type="checkbox" name="scope_mask" /> 입력 민감정보 가림</label>
     <label class="check"><input type="checkbox" name="scope_consent" /> 사용자 동의</label>
+    <label class="check"><input type="checkbox" name="scope_confirm" /> 호출마다 본인 확인</label>
     ${field.select("scope_impact", "중대 영향", { none: "해당 없음", ...IMPACT_DOMAIN }, "none")}
     <details><summary>도구별 조정</summary>${names.map((name) => html`<div class="grid c2">
       ${field.text(`purpose:${name}`, html`<code>${name}</code> 목적`, 'maxlength="200"')}
@@ -3286,7 +3288,7 @@ function collectScopes(fd, names) {
     asset: own("asset", name) || String(fd.get("scope_asset")).trim(),
     destinations: hostList(own("destinations", name) || fd.get("scope_destinations")),
     inputs: own("inputs", name) ? own("inputs", name).split(",").map((v) => v.trim()).filter(Boolean) : null,
-    mask: fd.get("scope_mask") === "on", consent: fd.get("scope_consent") === "on",
+    mask: fd.get("scope_mask") === "on", consent: fd.get("scope_consent") === "on", confirm: fd.get("scope_confirm") === "on",
     grade: String(fd.get("scope_grade") || "public"),
     high_impact: impact(name) !== "none", impact_domains: impact(name) === "none" ? [] : [impact(name)],
     accepts_from: String(fd.get("scope_accepts") || "").split(",").map((v) => v.trim()).filter(Boolean) }]));
@@ -3306,6 +3308,13 @@ const ACTIONS = {
   async consent(el) {
     await api(`/api/consents/${el.dataset.id}`, { method: "POST", body: { decision: el.dataset.decision } });
     toast({ grant: "동의했습니다.", deny: "거부했습니다.", revoke: "철회했습니다." }[el.dataset.decision]);
+    reload(); refreshBadges();
+  },
+  async "self-confirm"(el) {
+    const confirm = el.dataset.decision === "confirm";
+    if (confirm && !await ask({ title: "작업 확인", fields: html`<p>표시된 작업 내용을 확인했고, 이 요청 그대로 한 번 실행하도록 허용합니다.</p>`, confirm: "확인하고 실행 허용" })) return;
+    await api(`/api/self-confirmations/${encodeURIComponent(el.dataset.id)}`, { method: "POST", body: { decision: el.dataset.decision } });
+    toast(confirm ? "확인했습니다. 하네스에서 같은 요청을 다시 보내면 실행됩니다." : "거절했습니다.");
     reload(); refreshBadges();
   },
   async "consent-server"(el) {
@@ -4084,10 +4093,10 @@ const ACTIONS = {
     const fd = await ask({ title: "중대 영향 심사", fields: html`<fieldset><legend>영향 영역</legend>
       ${Object.entries(IMPACT_DOMAIN).map(([key, label]) => html`<label class="check"><input type="checkbox" name="impact" value="${key}" ${(item.impact_domains || []).includes(key) ? raw("checked") : ""} /> ${label}</label>`)}</fieldset>`, confirm: "기록" });
     if (!fd) return;
-    const { purpose, asset, destinations, inputs, mask, grade, accepts_from, consent } = item;
+    const { purpose, asset, destinations, inputs, mask, grade, accepts_from, consent, confirm } = item;
     const domains = fd.getAll("impact");
     await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/tool-reviews`, { method: "POST", body: {
-      reviews: { [el.dataset.tool]: { purpose, asset, destinations, inputs, mask, grade, accepts_from, consent,
+      reviews: { [el.dataset.tool]: { purpose, asset, destinations, inputs, mask, grade, accepts_from, consent, confirm,
         high_impact: domains.length > 0, impact_domains: domains } } } });
     toast("기록했습니다."); closeDrawer(); reload();
   },
@@ -4097,9 +4106,9 @@ const ACTIONS = {
     const fd = await ask({ title: `허용 주소 · ${el.dataset.tool}`,
       fields: field.text("destinations", "허용 주소", 'maxlength="300"', (item.destinations || []).join(", ")), confirm: "기록" });
     if (!fd) return;
-    const { purpose, asset, inputs, mask, grade, accepts_from, consent, high_impact, impact_domains } = item;
+    const { purpose, asset, inputs, mask, grade, accepts_from, consent, confirm, high_impact, impact_domains } = item;
     await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/tool-reviews`, { method: "POST", body: {
-      reviews: { [el.dataset.tool]: { purpose, asset, destinations: hostList(fd.get("destinations")), inputs, mask, grade, accepts_from, consent,
+      reviews: { [el.dataset.tool]: { purpose, asset, destinations: hostList(fd.get("destinations")), inputs, mask, grade, accepts_from, consent, confirm,
         high_impact: Boolean(high_impact), impact_domains: impact_domains || [] } } } });
     toast("기록했습니다."); closeDrawer(); reload();
   },
