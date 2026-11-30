@@ -174,7 +174,7 @@ class Checks(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.db = Database()
         self.consent = production("consent.py", {"for_dispatch", "_rank", "RANK"},
-                                  {"terms_hash": lambda terms: digest(terms)})
+                                  {"terms_hash": lambda terms: digest(terms), "server_hash": lambda server_id: "server-terms"})
         self.dispatch = production("dispatch.py", {"record", "_Refused", "CATALOG_OK", "_INSERT", "REPLAY"},
             {"db": self.db, "consent": self.consent, "high_impact": SimpleNamespace(),
              "Jsonb": lambda v: v, "canonical_hash": digest, "IDEMPOTENCY_TTL_SECONDS": 86400})
@@ -431,8 +431,9 @@ class Checks(unittest.IsolatedAsyncioTestCase):
                                 ("important", ["important"]), ("unknown", ["important"])):
             await self.consent.for_dispatch(connection, "employee", "destination", "send", grade, TERMS)
             query, params = connection.execute.await_args.args
-            self.assertEqual(params, ("employee", "destination", "send", digest(TERMS), covering))
+            self.assertEqual(params, ("employee", "destination", "send", digest(TERMS), "server-terms", covering))
             self.assertIn("terms_hash=%s", query)
+            self.assertIn("server_hash=%s", query)  # POL-R-21: a grant for another provider or address is not used
             self.assertIn("FOR SHARE", query)
             self.assertIn("expires_at > clock_timestamp()", query)
 
