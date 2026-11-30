@@ -20,6 +20,8 @@ BODY = "MINT-E28-문서본문-표식 " * 30
 EMAIL = "e28.tester@corp.example"
 GITHUB = "ghp_" + "a1B2" * 9
 PLAIN_TOKEN = "e28fake-token-7f3c9d1e5b"
+ERROR_ONLY = "응답에서만 생성된 고객 메모 e28-error-only, e28.response@corp.example, opaque-e28-error-credential"
+ERROR_ONLY_MARKERS = ("e28-error-only", "e28.response", "opaque-e28-error-credential")
 MARKERS = ("MINT-E28-문서본문-표식", "e28.tester", GITHUB, PLAIN_TOKEN)
 ARGUMENTS = {"to": EMAIL, "token": PLAIN_TOKEN, "auth": GITHUB, "body": BODY, "count": 3, "draft": True,
              "path": "/srv/docs/e28/report.md"}
@@ -39,7 +41,7 @@ def policy_input(arguments: dict) -> dict:
 
 
 async def record(decision: str, policy_id: str, reason: str, *, error: str | None = None,
-                 attempted: bool = False, executed: bool = False) -> int:
+                 attempted: bool = False, executed: bool = False, **response) -> int:
     return await core._record_decision({
         "request_id": str(uuid.uuid4()), "trace_id": "e28", "user_token": "e28-user", "role": "employee",
         "server_id": "gitea", "tool_name": "create_issue", "data_class": "important", "action": "w",
@@ -53,6 +55,7 @@ async def record(decision: str, policy_id: str, reason: str, *, error: str | Non
         "conflicts": [{"policy_id": "PAC-01", "decision": "Block", "reason": f"수신자 {EMAIL} 범위 밖"}],
         "request_payload": {"server_id": "gitea", "tool": "create_issue", "arguments": dict(ARGUMENTS)},
         "policy_input": policy_input(dict(ARGUMENTS)),
+        **response,
     })
 
 
@@ -62,14 +65,32 @@ async def main() -> int:
     blocked = await record("Block", "PAC-01", f"승인 범위 밖 수신자 {EMAIL}, 토큰 {PLAIN_TOKEN}")
     failed = await record("Block", "P-UPSTREAM-001", "업스트림 오류",
                           error=f"422 invalid body: {BODY[:200]} token={PLAIN_TOKEN}", attempted=True)
-    rows = await db.fetch_all("SELECT row_to_json(d)::text AS row FROM decisions d WHERE id = ANY(%s) ORDER BY id",
-                              ([allowed, blocked, failed],))
-    for name, row in zip(("허용", "차단", "오류"), rows):
-        leaked = [m for m in MARKERS if m in row["row"]]
+    tool_error = await record("Allow", "P-ALLOW-001", "허용", attempted=True, executed=True,
+                              result={"is_error": True, "content": [{"type": "text", "text": ERROR_ONLY}]})
+    timeout_verdict = core._upstream_failure(
+        ExceptionGroup("transport wrapper", [TimeoutError(ERROR_ONLY)]), {"upstream_attempted": True})
+    timeout = await record(timeout_verdict["decision"], timeout_verdict["policy_id"], timeout_verdict["reason"],
+                           attempted=True, error=timeout_verdict["error"], error_kind=timeout_verdict["error_kind"])
+    output_error = await record("Block", "MCP-OUTPUT-001", "출력 형식 불일치",
+                                attempted=True, executed=True, error=ERROR_ONLY)
+    ids = [allowed, blocked, failed, tool_error, timeout, output_error]
+    rows = await db.fetch_all("SELECT row_to_json(d)::text AS row FROM decisions d WHERE id = ANY(%s) ORDER BY id", (ids,))
+    for name, row in zip(("허용", "차단", "오류", "도구 오류", "시간 초과", "출력 검증 실패"), rows, strict=True):
+        leaked = [m for m in (*MARKERS, *ERROR_ONLY_MARKERS) if m in row["row"]]
         CHECKS.ok(f"{name} 기록에 표식 원문 없음", not leaked, leaked=leaked)
     stored = {r["id"]: r for r in await db.fetch_all(
-        "SELECT id, request_payload, policy_id, decision, reason, request_id, destinations, policy_input FROM decisions "
-        "WHERE id = ANY(%s)", ([allowed, blocked, failed],))}
+        "SELECT id, request_payload, policy_id, decision, reason, request_id, destinations, policy_input, error, "
+        "user_token, tool_name, upstream_attempted, upstream_executed, outcome FROM decisions WHERE id = ANY(%s)",
+        (ids,))}
+    CHECKS.ok("오류 원문 대신 고정 분류를 남김",
+              [stored[id_]["error"] for id_ in ids] ==
+              [None, None, "요청 처리 오류", "도구 오류", "시간 초과", "도구 출력 검증 실패"])
+    retained = stored[tool_error]
+    CHECKS.ok("도구 오류의 요청자·도구·요청·판정·실행 증거 유지",
+              retained["request_id"] and retained["user_token"] == "e28-user" and retained["tool_name"] == "create_issue"
+              and retained["decision"] == "Allow" and retained["policy_id"] == "P-ALLOW-001"
+              and retained["upstream_attempted"] and retained["upstream_executed"]
+              and retained["outcome"]["task"] == "도구 오류")
     payload = stored[allowed]["request_payload"]
     CHECKS.ok("인자는 키와 길이만", payload["arguments"]["to"] == f"[{len(EMAIL)}자]"
               and payload["arguments"]["count"] == "[숫자]" and payload["arguments"]["draft"] is True,
