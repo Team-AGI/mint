@@ -945,6 +945,18 @@ async def registry_approve_contract(server_id: str, request: ContractApproval,
         raise HTTPException(502, f"catalog를 다시 읽지 못했습니다: {exc}") from exc
 
 
+@app.post("/api/registry/{server_id}/approve-baseline")
+async def registry_approve_baseline(server_id: str, request: ContractApproval,
+                                    user: dict = Depends(admin_caller)) -> dict:
+    """승인 기준(서버 판본·보안 설정)이 달라져 멈춘 서버를 검토 뒤 새 값으로 채택한다 (POL-O-09)."""
+    try:
+        return await core.approve_baseline(server_id, user["principal"], request.note)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, f"catalog를 다시 읽지 못했습니다: {exc}") from exc
+
+
 @app.post("/api/registry/{server_id}/check")
 async def registry_check(server_id: str, user: dict = Depends(admin_caller)) -> dict:
     """지금 MCP 세션을 열 수 있는지만 본다. 계약·상태·감사는 건드리지 않는다."""

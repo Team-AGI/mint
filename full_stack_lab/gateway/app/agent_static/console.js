@@ -1641,6 +1641,7 @@ async function showServer(id) {
       ${chip("outline", s.deployment === "provider" ? "제공자 운영" : "사내 운영")} ${validityChip(registration)}</div>
     <div class="row-actions">
       ${s.status === "DRIFT" && !registration ? html`<button class="btn sm primary" data-act="approve-contract" data-id="${s.id}">승인본 갱신</button>` : ""}
+      ${s.status === "DRIFT" && (s.status_reason || "").startsWith("승인 기준과 다름") ? html`<button class="btn sm primary" data-act="approve-baseline" data-id="${s.id}">변경 승인</button>` : ""}
       ${s.lifecycle !== "RETIRED" ? html`<button class="btn sm" type="button" data-act="server-check" data-id="${s.id}">연결 확인</button>` : ""}
       ${registration && tools.some((t) => registration.tools?.[t.name] && !registration.tool_reviews?.[t.name]) ? html`<button class="btn sm primary" type="button" data-act="tool-scope" data-id="${s.id}">범위 심사</button>` : ""}
       ${registration?.intake_id ? html`<button class="btn sm" type="button" data-act="server-audience" data-id="${s.id}">사용 대상</button>` : ""}
@@ -3683,6 +3684,12 @@ const ACTIONS = {
     if (!fd) return;
     await gw(`registry/${el.dataset.id}/approve-contract`, { method: "POST", body: { note: fd.get("note") } });
     toast("승인본을 갱신했습니다."); reload();
+  },
+  async "approve-baseline"(el) {
+    const fd = await ask({ title: "서버 판본·보안 설정 변경 승인", fields: field.area("note", "검토 내용", 'required minlength="5" maxlength="500"'), confirm: "변경 승인" });
+    if (!fd) return;
+    await gw(`registry/${el.dataset.id}/approve-baseline`, { method: "POST", body: { note: fd.get("note") } });
+    toast("변경을 승인했습니다."); reload();
   },
   async "account-status"(el) {
     const fd = await ask({ title: `${el.dataset.name} 계정 상태`,

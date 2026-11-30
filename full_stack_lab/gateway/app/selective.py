@@ -17,7 +17,7 @@ def restricted_tools(findings):
                 return None
             if item["enabled"] and any(f != "version" for f in fields):
                 restricted.add(item["tool"])
-        elif kind in {"enabled-tool-missing", "unsafe-description"}:
+        elif kind in {"enabled-tool-missing", "unsafe-description", "baseline-drift"}:
             tools = item.get("tools")
             if not isinstance(tools, (list, dict)) or not tools or any(not isinstance(t, str) or not t for t in tools):
                 return None

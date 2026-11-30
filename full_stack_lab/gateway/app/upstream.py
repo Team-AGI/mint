@@ -30,6 +30,8 @@ from pydantic import ValidationError
 from . import db, output_contract, registry, upstream_sessions, user_credentials
 from .destination import pin_transport
 
+# Certificate verification is not configurable: no environment variable or setting turns it off.
+TLS_VERIFY = True
 CONNECT_TIMEOUT = float(os.getenv("UPSTREAM_TIMEOUT_SECONDS", "90"))
 
 
