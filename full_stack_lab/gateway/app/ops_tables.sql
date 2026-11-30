@@ -70,3 +70,35 @@ CREATE TABLE IF NOT EXISTS disposal_blocks (
   detail jsonb NOT NULL,
   PRIMARY KEY (kind, subject, server_id)
 );
+
+-- POL-O-18: who is told about an alert, and whether the tell reached them. An alert stays
+-- "not acknowledged" until an administrator confirms it in the console.
+ALTER TABLE ops_alerts ADD COLUMN IF NOT EXISTS acked_at timestamptz;
+ALTER TABLE ops_alerts ADD COLUMN IF NOT EXISTS acked_by text;
+
+CREATE TABLE IF NOT EXISTS alert_recipients (
+  tier text PRIMARY KEY CHECK (tier IN ('primary','secondary')),
+  display_name text NOT NULL,
+  webhook_url text NOT NULL,
+  updated_by text,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  last_test_at timestamptz,
+  last_test_ok boolean
+);
+
+CREATE TABLE IF NOT EXISTS alert_deliveries (
+  id bigserial PRIMARY KEY,
+  alert_id bigint NOT NULL REFERENCES ops_alerts(id) ON DELETE CASCADE,
+  tier text NOT NULL CHECK (tier IN ('primary','secondary')),
+  reason text NOT NULL CHECK (reason IN ('new','delivery-failed','unacknowledged')),
+  attempts integer NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  delivered_at timestamptz,
+  failed_at timestamptz,
+  last_error text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (alert_id, tier)
+);
+CREATE INDEX IF NOT EXISTS alert_deliveries_due ON alert_deliveries(next_attempt_at, id)
+  WHERE delivered_at IS NULL AND failed_at IS NULL;
+

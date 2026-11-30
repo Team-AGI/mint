@@ -591,7 +591,7 @@ function rememberTab(key) {
 }
 
 const ALERT_KIND = { "unapproved-endpoint-mcp": "미등록 MCP 사용", "endpoint-quarantined": "엔드포인트 격리", "unapproved-connection": "미승인 연결", "call-burst": "호출 급증",
-  "new-tool": "새 도구", "incident-deadline": "사고 보고 기한", "policy-self-test-failed": "정책 점검 실패" };
+  "new-tool": "새 도구", "package-vulnerability": "패키지 취약점", "incident-deadline": "사고 보고 기한", "policy-self-test-failed": "정책 점검 실패" };
 const ALERT_SEEN_KEY = "mcp-console-alerts-seen";
 const alertsSeen = () => { try { const ranges = JSON.parse(localStorage.getItem(`${ALERT_SEEN_KEY}-${viewer.user_id}`) || "[]"); return Array.isArray(ranges) ? ranges.filter((p) => Array.isArray(p) && p.length === 2 && p.every(Number.isSafeInteger) && p[0] <= p[1]) : []; } catch { return []; } };
 function markAlertsSeen(alerts) {
@@ -1011,7 +1011,7 @@ function dashboardAnalysis(m) {
 function dashboardStatus(m) {
   const health = componentHealth(m.health);
   const deployment = m.ledger?.deployment;
-  return html`${m.o.enforcement === "enforce" ? "" : modeChip(m.o.enforcement)}${String(health).includes("확인 필요") ? health : ""}${deployment?.rules_match === true && deployment?.data_match === true ? "" : engineChip(deployment)}`;
+  return html`${m.o.enforcement === "enforce" ? "" : modeChip(m.o.enforcement)}${String(health).includes("확인 필요") ? health : ""}${deliveryChip(m.alerts?.delivery)}${deployment?.rules_match === true && deployment?.data_match === true ? "" : engineChip(deployment)}`;
 }
 
 function dashboardBar(m) {
@@ -1308,9 +1308,9 @@ ROUTES.activity = async (arg, tab, query) => {
   feed.failing = false;
   if (viewer.admin && !feed.servers.length) feed.servers = (await gw("registry")).servers.map((s) => s.id);
   const alertQuery = new URLSearchParams({ limit: "200", ...(tab === "alerts" ? Object.fromEntries([...query].filter(([k, v]) => ["hours", "before"].includes(k) && v)) : {}) });
-  const [toolData, ledger, siem, alertData, incidentData, retention] = viewer.admin ? await Promise.all([gw("endpoint/tool-events?limit=100").catch(() => null),
+  const [toolData, ledger, siem, alertData, incidentData, retention, recipients] = viewer.admin ? await Promise.all([gw("endpoint/tool-events?limit=100").catch(() => null),
     gw("policy/ledger").catch(() => null), gw("audit/siem").catch(() => null), gw(`audit/alerts?${alertQuery}`).catch(() => null),
-    gw("audit/incidents").catch(() => null), gw("audit/retention").catch(() => null)]) : [null, null, null, null, null, null];
+    gw("audit/incidents").catch(() => null), gw("audit/retention").catch(() => null), gw("ops/alert-recipients").catch(() => null)]) : [null, null, null, null, null, null, null];
   if (ledger) policyLedger = ledger.policies || [];
   loadedAlerts = alertData?.alerts || [];
   const servers = viewer.admin ? feed.servers : [...new Set(feed.rows.map((r) => r.server))].sort();
@@ -1342,7 +1342,7 @@ ROUTES.activity = async (arg, tab, query) => {
           </div>`;
   return {
     html: page({
-      head: head(viewer.admin ? "호출·감사" : "내 호출", { status: viewer.admin ? html`<a href="#/activity?t=audit">${siemChip(siem)}</a>` : "" }),
+      head: head(viewer.admin ? "호출·감사" : "내 호출", { status: viewer.admin ? html`<a href="#/activity?t=audit">${siemChip(siem)}</a>${deliveryChip(alertData?.delivery)}` : "" }),
       active: tab || "live",
       tabs: [
         { key: "live", label: viewer.admin ? "게이트웨이 호출" : "호출 기록", body: html`<section class="panel feed-panels">${filters}</section><div class="feed-toolbar">
@@ -1364,7 +1364,7 @@ ROUTES.activity = async (arg, tab, query) => {
             ${panel("사용자별 호출 판정", chartBox("c-by-person", "전체 호출의 사용자별 판정", "lg"))}` : ""}
           ${panel("응답 처리", chartBox("c-by-response", "전체 호출의 응답 처리 비율", "sm"))}</div>` },
         ...(viewer.admin ? [endpointCallsTab(toolData),
-          { key: "alerts", label: "경보", n: alertData ? freshAlertGroups(alertData.alerts) : undefined, hot: alertData ? freshAlertGroups(alertData.alerts) > 0 : false, body: alertsTab(alertData, query) },
+          { key: "alerts", label: "경보", n: alertData ? freshAlertGroups(alertData.alerts) : undefined, hot: alertData ? freshAlertGroups(alertData.alerts) > 0 : false, body: alertsTab(alertData, query, recipients) },
           { key: "incidents", label: "사고 보고", body: incidentsPanel(incidentData) },
           { key: "audit", label: "감사 증빙", body: auditTab(retention) }] : []),
       ],
@@ -2978,7 +2978,7 @@ function alertGroups(alerts) {
 const freshAlertGroups = (alerts) => alertGroups(alerts.filter((a) => !alertSeen(a))).length;
 const alertSeen = (a) => alertsSeen().some(([low, high]) => Number(a.id) >= low && Number(a.id) <= high);
 const ALERT_HOURS = [["24", "24시간"], ["168", "7일"], ["720", "30일"], ["", "전체"]];
-const alertsTab = (alertData, q) => {
+const alertsTab = (alertData, q, recipients) => {
   if (!alertData) return empty("", { failed: true });
   const state = ["new", "read"].includes(q.get("alert_state")) ? q.get("alert_state") : "";
   const all = alertGroups(alertData.alerts);
@@ -3000,11 +3000,11 @@ const alertsTab = (alertData, q) => {
   const more = new URLSearchParams(q);
   more.set("t", "alerts");
   if (alertData.next_before) more.set("before", alertData.next_before);
-  return html`<div class="feed-toolbar row-actions inbox-filters">${link("전체", "", html` <b class="n">${all.length}</b>`)}${link("신규", "new", html` <b class="n">${fresh.length}</b>`)}${link("읽음", "read", html` <b class="n">${all.length - fresh.length}</b>`)}
+  return html`${recipientsPanel(recipients)}<div class="feed-toolbar row-actions inbox-filters">${link("전체", "", html` <b class="n">${all.length}</b>`)}${link("신규", "new", html` <b class="n">${fresh.length}</b>`)}${link("읽음", "read", html` <b class="n">${all.length - fresh.length}</b>`)}
     <span class="seg" role="group" aria-label="기간">${ALERT_HOURS.map(hoursLink)}</span>
     <span class="feed-count">신규 ${fresh.length}그룹 · 발생 ${events}건</span>
     <button class="btn sm" type="button" data-act="alerts-ack-all" ${fresh.length ? "" : raw("disabled")}>모두 읽음 ${fresh.length}그룹</button></div>
-    ${groups.length ? html`<table class="data rows-32"><thead><tr><th>시각</th><th>종류</th><th>대상</th><th>서버 · 도구</th><th>사유</th><th class="num">발생</th><th>상태</th><th></th></tr></thead><tbody>
+    ${groups.length ? html`<table class="data rows-32"><thead><tr><th>시각</th><th>종류</th><th>대상</th><th>서버 · 도구</th><th>사유</th><th class="num">발생</th><th>상태</th><th>전달</th><th></th></tr></thead><tbody>
     ${groups.map(({ rows, last }) => {
       const a = rows[0], [target] = alertTarget(a), e = a.evidence || {};
       const [host, ...rest] = target.split(" · ");
@@ -3012,7 +3012,8 @@ const alertsTab = (alertData, q) => {
       return html`<tr class="clickable" tabindex="0" data-act="alert-detail" data-id="${a.id}"><td class="nowrap">${when(last, { seconds: true })}</td>
         <td>${chip("alert", ALERT_KIND[a.kind] || "경보")}</td><td class="cut"><b>${host}</b>${rest.length ? html`<span class="sub">${rest.join(" · ")}</span>` : ""}</td><td class="cut">${resource || "—"}</td>
         <td class="cut">${alertReason(a) || "—"}</td><td class="num">${rows.length}건</td>
-        <td>${rows.every(alertSeen) ? chip("outline", "읽음") : chip("alert", "신규")}</td><td class="num"><button class="btn sm" type="button" data-act="alert-detail" data-id="${a.id}">보기</button></td></tr>`;
+        <td>${rows.every(alertSeen) ? chip("outline", "읽음") : chip("alert", "신규")}</td><td>${deliveryState(a, alertData.delivery)}</td>
+        <td class="num">${rows.some((r) => !r.acked_at) ? html`<button class="btn sm" type="button" data-act="alert-ack" data-ids="${rows.filter((r) => !r.acked_at).map((r) => r.id).join(",")}">확인</button> ` : ""}<button class="btn sm" type="button" data-act="alert-detail" data-id="${a.id}">보기</button></td></tr>`;
     })}</tbody></table>` : empty("경보 없음", { filtered: Boolean(state) })}
     ${alertData.has_more ? html`<a class="btn" href="#/activity?${more}">더 보기</a>` : ""}`;
 };
@@ -3042,6 +3043,28 @@ const siemChip = (siem) => {
   if (siem.pending > 0) return chip("alert", `관제 전달 미전달 ${siem.pending}건`);
   return chip("allow", siem.last_delivered ? `관제 전달 정상 · ${ago(siem.last_delivered)}` : "관제 전달 정상");
 };
+const DELIVERY_TIER = { primary: "1차 담당자", secondary: "상위 연락처" };
+const deliveryChip = (delivery) => delivery?.problem ? html`<a href="#/activity?t=alerts">${chip("alert", delivery.problem)}</a>` : "";
+function deliveryState(a, health) {
+  const by = Object.fromEntries((a.deliveries || []).map((d) => [d.tier, d]));
+  if (a.acked_at) return chip("allow", "확인됨");
+  if (by.secondary) return by.secondary.delivered_at ? chip("alert", "상위 전달됨") : by.secondary.failed_at ? chip("block", "상위 전달 실패") : chip("alert", "상위 전달 중");
+  if (by.primary?.delivered_at) return chip("outline", "1차 전달됨");
+  if (by.primary?.failed_at) return chip("block", "전달 실패");
+  if (by.primary?.attempts > 0) return chip("alert", "재시도 중");
+  return health && health.configured === false ? chip("outline", "수신처 없음") : chip("outline", "전달 대기");
+}
+const deliveryList = (a) => (a.deliveries || []).length ? html`${a.deliveries.map((d) => html`<span class="sub">${DELIVERY_TIER[d.tier]}${d.recipient ? ` · ${d.recipient}` : ""} — ${d.delivered_at ? `전달됨 ${when(d.delivered_at, { seconds: true })}` : d.failed_at ? `전달 실패 ${when(d.failed_at, { seconds: true })}` : `재시도 ${d.attempts}회`}${d.tier === "secondary" ? ` (${d.reason === "delivery-failed" ? "1차 전달 실패" : "1차 미확인"})` : ""}</span>`)}` : "—";
+function recipientsPanel(recipients) {
+  if (!recipients) return panel("경보 수신처", empty("", { failed: true }));
+  const row = (tier) => {
+    const r = recipients[tier];
+    return r ? html`${r.name}<span class="sub">${r.url}${r.last_test_at ? ` · 시험 ${r.last_test_ok ? "성공" : "실패"} ${ago(r.last_test_at)}` : ""}</span>` : "설정 안 됨";
+  };
+  return panel("경보 수신처", kv([["1차 담당자", row("primary")], ["상위 연락처", row("secondary")]]),
+    { end: html`<button class="btn" type="button" data-act="alert-recipients" data-primary="${recipients.primary?.name || ""}" data-secondary="${recipients.secondary?.name || ""}">수신처 설정</button>
+      ${["primary", "secondary"].filter((t) => recipients[t]).map((t) => html`<button class="btn" type="button" data-act="alert-test" data-tier="${t}">${DELIVERY_TIER[t]} 시험 송신</button>`)}` });
+}
 function auditTab(retention) {
   const f = feed.filters;
   const input = (key, label, type, value) => html`<label>${label}<input data-filter="${key}" ${["since", "until"].includes(key) ? raw('data-ko="1" placeholder="2026.11.13 18:28"') : ""} type="${type}" value="${value}" aria-label="${label}" /></label>`;
@@ -3332,6 +3355,8 @@ const ACTIONS = {
     rememberDetail(a.id, "alert-detail");
     openDrawer("경보", kv([["사유", alertDetail(a) || ALERT_KIND[a.kind] || "—"],
       ["실행", a.execution || "미확인"], ["조치", href || alertCallsHref(a) ? html`${href ? html`<a class="btn sm" href="${href}">${a.kind === "unapproved-endpoint-mcp" || (a.evidence?.policy_id || "").startsWith("MCP-SHADOW-") ? "미등록 MCP 보기" : "대상 보기"}</a>` : ""}${alertCallsHref(a) ? html`<a class="btn sm" href="${alertCallsHref(a)}">관련 호출</a>` : ""}` : "—"],
+      ["전달", deliveryList(a)],
+      ["확인", a.acked_at ? `${a.acked_by} · ${when(a.acked_at)}` : html`<button class="btn sm" type="button" data-act="alert-ack" data-ids="${(alertGroups(loadedAlerts).find((g) => g.rows.some((r) => r.id === a.id))?.rows || [a]).filter((r) => !r.acked_at).map((r) => r.id).join(",")}">확인</button>`],
       ["종류", ALERT_KIND[a.kind] || "—"], ["대상", target], ["엔드포인트 식별자", a.evidence?.endpoint_id || "—"], ["시각", when(a.created_at)]]));
   },
   async "audit-event"(el) {
@@ -3602,6 +3627,29 @@ const ACTIONS = {
     if (!fd) return;
     await gw("audit/retention", { method: "PUT", body: { days: Number(fd.get("days")), jurisdictions: JSON.parse(el.dataset.jurisdictions || "[]") } });
     toast("보존 기간을 저장했습니다.");
+    reload();
+  },
+  async "alert-ack"(el) {
+    const result = await gw("audit/alerts/ack", { method: "POST", body: { ids: el.dataset.ids.split(",").map(Number) } });
+    toast(`경보 ${result.acknowledged}건을 확인했습니다.`);
+    reload();
+  },
+  async "alert-recipients"(el) {
+    const fd = await ask({ title: "경보 수신처 설정", confirm: "저장", fields: html`
+      <p class="small muted">웹훅 주소는 HTTPS만 사용할 수 있습니다. 주소를 비워 두면 저장된 주소를 유지합니다. 상위 연락처 이름을 비우면 상위 연락처를 삭제합니다.</p>
+      ${field.text("primary_name", "1차 담당자 이름", 'required maxlength="60"', el.dataset.primary)}
+      ${field.text("primary_url", "1차 담당자 웹훅 주소", 'maxlength="500" placeholder="https://"')}
+      ${field.text("secondary_name", "상위 연락처 이름", 'maxlength="60"', el.dataset.secondary)}
+      ${field.text("secondary_url", "상위 연락처 웹훅 주소", 'maxlength="500" placeholder="https://"')}` });
+    if (!fd) return;
+    const entry = (key) => ({ name: fd.get(`${key}_name`).trim(), url: fd.get(`${key}_url`).trim() || null });
+    await gw("ops/alert-recipients", { method: "PUT", body: { primary: entry("primary"), secondary: entry("secondary").name ? entry("secondary") : null } });
+    toast("경보 수신처를 저장했습니다.");
+    reload();
+  },
+  async "alert-test"(el) {
+    const result = await gw("ops/alert-recipients/test", { method: "POST", body: { tier: el.dataset.tier } });
+    toast(result.ok ? "시험 경보를 전달했습니다." : `시험 경보를 전달하지 못했습니다. (${result.error})`, !result.ok);
     reload();
   },
   "alerts-ack-all"() {

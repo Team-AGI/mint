@@ -41,7 +41,7 @@ from .mcp_facade import build_mcp, transport_security
 from .agent_contract import CONSOLE_SCOPE, ResidencyFields, ToolReview, authenticate, authenticated_user
 from .release import build_info, policy_info
 from . import organization_policy
-from . import activity, audit, incidents, registry, residency, retention, review, risk_tier, siem, supplier_assurance, tool_sunset
+from . import activity, alert_delivery, audit, incidents, registry, residency, retention, review, risk_tier, siem, supplier_assurance, tool_sunset
 
 AGENT_SERVICE_URL = os.getenv("AGENT_SERVICE_URL", "http://agent-service:8000")
 # "오늘" is the operator's day. The DB session runs in UTC, so date_trunc('day', now())
@@ -301,6 +301,7 @@ async def lifespan(_: FastAPI):
     pool_watcher = asyncio.create_task(upstream.maintain_pool())
     operations = asyncio.create_task(ops_response.watch(OPA_URL))
     tombstones = asyncio.create_task(disposal.watch())
+    delivery = asyncio.create_task(alert_delivery.watch())
     from . import litellm_sync
     synchronization = asyncio.create_task(litellm_sync.watch())
     try:
@@ -312,8 +313,10 @@ async def lifespan(_: FastAPI):
         pool_watcher.cancel()
         operations.cancel()
         tombstones.cancel()
+        delivery.cancel()
         synchronization.cancel()
-        await asyncio.gather(watcher, managed_sources, pool_watcher, operations, tombstones, synchronization, return_exceptions=True)
+        await asyncio.gather(watcher, managed_sources, pool_watcher, operations, tombstones, delivery,
+                             synchronization, return_exceptions=True)
         await upstream.close_pool()
         await db.close()
 
@@ -1213,6 +1216,51 @@ async def audit_events(limit: int = Query(100, ge=1, le=500), filters: dict = De
 async def audit_export(limit: int = Query(500, ge=1, le=5000), filters: dict = Depends(audit_filters),
                        user: dict = Depends(admin_caller)) -> dict:
     return await audit.export(limit=limit, **filters)
+
+
+class AlertRecipient(StrictModel):
+    name: str = Field(min_length=1, max_length=60)
+    url: str | None = Field(default=None, max_length=500)
+
+
+class AlertRecipients(StrictModel):
+    primary: AlertRecipient
+    secondary: AlertRecipient | None = None
+
+
+@app.get("/api/ops/alert-recipients")
+async def alert_recipients(_: dict = Depends(admin_caller)) -> dict:
+    return await alert_delivery.recipients()
+
+
+@app.put("/api/ops/alert-recipients")
+async def alert_recipients_update(request: AlertRecipients, user: dict = Depends(admin_caller)) -> dict:
+    try:
+        return await alert_delivery.set_recipients(request.primary.model_dump(),
+                                                   request.secondary.model_dump() if request.secondary else None, user["principal"])
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+class AlertTest(StrictModel):
+    tier: Literal["primary", "secondary"]
+
+
+@app.post("/api/ops/alert-recipients/test")
+async def alert_recipients_test(request: AlertTest, user: dict = Depends(admin_caller)) -> dict:
+    try:
+        return await alert_delivery.send_test(request.tier, user["principal"])
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+class AlertAck(StrictModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+
+
+@app.post("/api/audit/alerts/ack")
+async def audit_alerts_ack(request: AlertAck, user: dict = Depends(admin_caller)) -> dict:
+    return {"acknowledged": await alert_delivery.acknowledge(request.ids, user["principal"])}
 
 
 @app.get("/api/audit/siem")
