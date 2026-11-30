@@ -2444,10 +2444,15 @@ function riskCell(r) {
   waiting &&= k.required > 1;
   return html`${chip(...RISK_TIER[k.tier])}${waiting ? html`<span class="sub">승인 ${k.approvals}/${k.required}</span>` : ""}`;
 }
-function riskView(risk) {
+// proposed: the tier the approval will record (shown in the header card). When the request's own impact
+// inputs are incomplete, that is the tier shown here too, so the two never disagree.
+function riskView(risk, proposed = null) {
   if (!risk) return empty("기록 없음");
+  const tierCell = risk.status === "ok" ? chip(...RISK_TIER[risk.tier])
+    : proposed?.tier && RISK_TIER[proposed.tier] ? html`${chip(...RISK_TIER[proposed.tier])}<span class="sub">신청에 없는 영향평가 항목은 기본값으로 산정했습니다. 승인하면 이 등급으로 기록합니다.</span>`
+    : chip("alert", "입력 대기");
   return html`<div class="stack">
-    ${kv([["위험 등급", risk.status === "ok" ? chip(...RISK_TIER[risk.tier]) : chip("alert", "보류")],
+    ${kv([["위험 등급", tierCell],
       ["산정 점수", risk.status === "ok" ? String(risk.score) : "—"], ["적용 규칙", (risk.floors || []).join(", ") || "—"],
       ["입력 상태", (risk.messages || []).join(" / ")]])}
     ${panel("영향평가 입력 자료", html`<table class="data"><thead><tr><th>항목</th><th>값</th><th>서식 항목</th></tr></thead><tbody>
@@ -2558,7 +2563,8 @@ async function intakeDetail(id, tab) {
   lastDocument = report;
   intakeApproval = out ? { id, out } : null;
   const needLocal = out && r.intake_kind === "repository" && out.proposal.blockers.some((b) => b.code === "execution-missing");
-  const tabs = intakeTabsOf(id, report, registered), by = Object.fromEntries(tabs.map((t) => [t.key, t]));
+  const tabs = intakeTabsOf(id, report, registered, out?.proposal.blockers.length === 0 ? out.proposal.risk : null),
+    by = Object.fromEntries(tabs.map((t) => [t.key, t]));
   const part = (keys) => html`<div class="stack">${keys.filter((k) => by[k]).map((k) => html`<section><h3>${by[k].label}</h3>${by[k].body}</section>`)}</div>`;
   const assurance = out?.pending?.scope?.supplier_assurance || out?.proposal.supplier_assurance || registered?.supplier_assurance || {};
   const supplier = assuranceRows(assurance).filter(([, v]) => v !== UNCONFIRMED);
@@ -2703,7 +2709,7 @@ function gateView(gate) {
     ${gate.blockers.length ? html`<div class="pill-list">${gate.blockers.map((b) => chip("block", b.message))}</div>` : ""}</div>`;
 }
 
-function intakeTabsOf(id, report, registered) {
+function intakeTabsOf(id, report, registered, proposedRisk = null) {
   const r = report.request, evidence = r.evidence || {}, investigation = report.exit_terms_discovery;
   const accepted = report.risk_acceptances || [];
   if (r.intake_kind === "remote-endpoint") {
@@ -2720,7 +2726,7 @@ function intakeTabsOf(id, report, registered) {
           ["검토 해시", html`<code>${approval.review_digest}</code>`]]) : empty("승인 전"))}
       </div>`},
       {key: "scope", label: "범위", body: review ? scopeTable(review.registration.tools, review.registration.tool_reviews, review.registration.data_class) : empty("검토 전")},
-      {key: "risk", label: "영향평가", body: riskView(report.risk)},
+      {key: "risk", label: "영향평가", body: riskView(report.risk, proposedRisk)},
       {key: "provenance", label: "출처", body: intakeProvenanceView(r.provenance)},
       {key: "records", label: "승인 기록", body: reviewRecords(report.events || [], r)},
       {key: "definitions", label: "승인 도구 계약", body: review ? html`<pre>${JSON.stringify(review.tools, null, 2)}</pre>` : empty("검토 전")},
@@ -2760,7 +2766,7 @@ function intakeTabsOf(id, report, registered) {
         : empty(inventory.components === 0 ? "구성요소 없음" : r.status === "FAILED" ? "생성 실패" : "생성 대기")}` },
     { key: "exit", label: "종료 조건", body: exitTermsView(id, r, investigation, evidence.exit_terms_conclusion) },
     { key: "scope", label: "범위", body: registered ? scopeTable(registered.tools, registered.tool_reviews, registered.data_class) : empty("등록 전") },
-    { key: "risk", label: "영향평가", body: riskView(report.risk) },
+    { key: "risk", label: "영향평가", body: riskView(report.risk, proposedRisk) },
     { key: "provenance", label: "출처", body: intakeProvenanceView(r.provenance) },
     { key: "records", label: "승인 기록", n: accepted.length || undefined, body: html`<div class="stack">${reviewRecords(report.events || [], r)}
       ${accepted.length ? panel("위험 수용", html`<table class="data"><thead><tr><th>수용자</th><th>기한</th><th>건수</th><th>사유</th></tr></thead><tbody>
