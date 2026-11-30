@@ -538,6 +538,7 @@ export const EN = {
   "운영 판정 없음": "Not enforced",
   "운영 판정": "Enforcement",
   "한계": "Limitation",
+  "최종 목적지 검증 미지원: 공급자가 호스팅하는 원격 서버의 내부 연결과 직원 PC에서 실행되는 로컬 서버의 외부 연결은 확인하지 못합니다.": "Final destination check not supported: internal connections of provider-hosted remote servers and external connections of local servers running on employee PCs cannot be verified.",
   "정책 규칙": "Policy rule",
   "운영 대응 규칙": "Enforcing rules",
   "운영 대응 규칙 없음": "No enforcing rule",

@@ -3566,6 +3566,193 @@
         "PAC-12",
         "PAC-13"
       ]
+    },
+    "POL-E-04": {
+      "name": "권한·승인 변경 요청의 출처 제한",
+      "purpose": "외부 자료나 다른 도구의 결과에서 온 내용이 담긴 권한·승인 변경 도구 호출을 실행하지 않는다(POL-E-04).",
+      "enforced_by": "gateway",
+      "risk_ids": [
+        "RSK-01"
+      ],
+      "requirement_ids": [
+        "REQ-03"
+      ],
+      "control_ids": [
+        "CTL-03"
+      ],
+      "principle_ids": [],
+      "owner": "거버넌스팀",
+      "scope": "권한·승인을 바꾸는 도구 호출",
+      "inputs": [
+        "request.untrusted_markers",
+        "request.flow_sources",
+        "classification.intent"
+      ],
+      "condition": "권한·승인 변경 도구의 인자에 지시문 표지가 있거나 다른 서버의 결과와 겹치는 내용이 있다.",
+      "outcome": "차단",
+      "enforcement": "실행 전 거부",
+      "priority": 2020,
+      "obligations": [
+        "evidence.standard"
+      ],
+      "test_ids": [
+        "T-E04-001"
+      ],
+      "author": "보안기술팀",
+      "reviewer": "보안 담당자",
+      "approver": "승인권자",
+      "environments": [
+        "dev",
+        "stage",
+        "prod"
+      ],
+      "automation": "자동화",
+      "version": "1.0.0",
+      "status": "운영",
+      "approval_status": "승인",
+      "effective_from": "2026-11-30T00:00:00Z",
+      "pac_candidate_id": "",
+      "pac_ids": []
+    },
+    "POL-E-07": {
+      "name": "최종 수신지 확인",
+      "purpose": "게이트웨이의 업스트림 연결은 승인된 주소로만 맺고 주소 이동을 따라가지 않으며 사설·루프백 주소로 해석되면 연결 전에 차단한다(POL-E-07).",
+      "enforced_by": "gateway",
+      "risk_ids": [
+        "RSK-01"
+      ],
+      "requirement_ids": [
+        "REQ-03"
+      ],
+      "control_ids": [
+        "CTL-03"
+      ],
+      "principle_ids": [],
+      "owner": "거버넌스팀",
+      "scope": "게이트웨이가 직접 맺는 업스트림 연결",
+      "inputs": [
+        "registry.endpoint",
+        "dns.resolution"
+      ],
+      "condition": "연결 대상이 등록 주소와 다르거나 주소 이동 응답을 받았거나 사설·루프백 주소로 해석된다.",
+      "outcome": "차단",
+      "enforcement": "실행 전 거부",
+      "priority": 2021,
+      "obligations": [
+        "evidence.standard"
+      ],
+      "test_ids": [
+        "T-E07-001"
+      ],
+      "author": "보안기술팀",
+      "reviewer": "보안 담당자",
+      "approver": "승인권자",
+      "environments": [
+        "dev",
+        "stage",
+        "prod"
+      ],
+      "automation": "자동화",
+      "version": "1.0.0",
+      "status": "운영",
+      "approval_status": "승인",
+      "effective_from": "2026-11-30T00:00:00Z",
+      "pac_candidate_id": "",
+      "pac_ids": []
+    },
+    "POL-E-08": {
+      "name": "전송 목적 검증",
+      "purpose": "외부 수신지가 있는 호출은 승인 기록의 업무 목적과 요청의 목적이 정확히 일치할 때만 보낸다(POL-E-08).",
+      "enforced_by": "gateway",
+      "risk_ids": [
+        "RSK-01"
+      ],
+      "requirement_ids": [
+        "REQ-03"
+      ],
+      "control_ids": [
+        "CTL-03"
+      ],
+      "principle_ids": [],
+      "owner": "거버넌스팀",
+      "scope": "외부 수신지가 있는 도구 호출",
+      "inputs": [
+        "tool_reviews.purpose",
+        "tool_reviews.purposes",
+        "request_meta.purpose"
+      ],
+      "condition": "승인 기록에 업무 목적이 없거나, 요청한 목적이 승인 목적과 다르거나, 승인 목적이 둘 이상인데 요청이 목적을 밝히지 않았다.",
+      "outcome": "차단",
+      "enforcement": "실행 전 거부",
+      "priority": 2022,
+      "obligations": [
+        "evidence.standard"
+      ],
+      "test_ids": [
+        "T-E08-001"
+      ],
+      "author": "보안기술팀",
+      "reviewer": "보안 담당자",
+      "approver": "승인권자",
+      "environments": [
+        "dev",
+        "stage",
+        "prod"
+      ],
+      "automation": "자동화",
+      "version": "1.0.0",
+      "status": "운영",
+      "approval_status": "승인",
+      "effective_from": "2026-11-30T00:00:00Z",
+      "pac_candidate_id": "",
+      "pac_ids": []
+    },
+    "POL-E-11": {
+      "name": "서버 간 전달 승인·인증정보 차단",
+      "purpose": "다른 서버의 내용을 넘기는 호출은 출발 서버·목적·자료 등급이 승인되어 있어야 하며 인증정보가 섞이면 승인과 무관하게 차단한다(POL-E-11).",
+      "enforced_by": "gateway",
+      "risk_ids": [
+        "RSK-01"
+      ],
+      "requirement_ids": [
+        "REQ-03"
+      ],
+      "control_ids": [
+        "CTL-03"
+      ],
+      "principle_ids": [],
+      "owner": "거버넌스팀",
+      "scope": "다른 서버의 내용이 담긴 쓰기·실행 호출",
+      "inputs": [
+        "request.flow_sources",
+        "tool.accepts_from",
+        "request.dlp"
+      ],
+      "condition": "출발 서버가 전달 승인에 없거나 목적이 맞지 않거나 인증정보가 섞여 있다. 송신 직전 다시 확인한다.",
+      "outcome": "차단",
+      "enforcement": "실행 전 거부",
+      "priority": 2023,
+      "obligations": [
+        "evidence.standard"
+      ],
+      "test_ids": [
+        "T-E11-001"
+      ],
+      "author": "보안기술팀",
+      "reviewer": "보안 담당자",
+      "approver": "승인권자",
+      "environments": [
+        "dev",
+        "stage",
+        "prod"
+      ],
+      "automation": "자동화",
+      "version": "1.0.0",
+      "status": "운영",
+      "approval_status": "승인",
+      "effective_from": "2026-11-30T00:00:00Z",
+      "pac_candidate_id": "",
+      "pac_ids": []
     }
   }
 }
