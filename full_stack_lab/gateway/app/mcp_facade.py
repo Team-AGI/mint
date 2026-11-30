@@ -255,9 +255,7 @@ def _render(outcome: dict, protocol_version: str | None = None) -> types.CallToo
         text = (f"{header}\n관리자 승인이 필요합니다. 승인 요청 ID {outcome.get('approval_id')}. 아직 실행하지 않았습니다. "
                 "승인 완료를 확인한 뒤 같은 작업을 다시 요청하세요. 승인된 범위·기간 안에서 현재 정책을 다시 검사한 뒤 실행합니다.")
     elif outcome.get("confirmation_id"):
-        text = (f"{header}
-아직 실행하지 않았습니다. 사용자에게 확인 화면에서 본인 확인을 요청하세요: {self_confirm.confirm_url()}
-"
+        text = (f"{header}\n아직 실행하지 않았습니다. 사용자에게 확인 화면에서 본인 확인을 요청하세요: {self_confirm.confirm_url()}\n"
                 "확인한 내용과 똑같은 요청만 한 번 실행됩니다.")
     elif gateway["response_withheld"]:
         text = (f"{header}\n도구는 공급자에서 이미 실행됐고 결과만 반환하지 않았습니다. "
