@@ -54,15 +54,27 @@ async def completed_ttl_and_scope() -> None:
     original = str(uuid.uuid4())
     args = {"change": "completed"}
     digest = await fixture(original, OWNER, args)
-    CHECKS.ok("first completed candidate records intent", await dispatch.record(original, "w") is None)
+    CHECKS.ok("first completed candidate records intent", await dispatch.record(original, "w", idempotency_key="completed") is None)
     await core._release_call(original, 6200, "uncertain")
     closed = await dispatch.resolve(original, "executed", "lab-admin", "synthetic lab confirmation")
     CHECKS.ok("operator confirmation stores confirmed_executed", closed["state"] == "confirmed_executed")
 
     inside = str(uuid.uuid4())
     await reservation(inside, OWNER, SERVER, TOOL, digest)
-    CHECKS.ok("same principal and fingerprint inside TTL is refused",
-              await dispatch.record(inside, "w") == "duplicate")
+    CHECKS.ok("same key remains protected inside TTL even without a stored answer",
+              await dispatch.record(inside, "w", idempotency_key="completed") == "duplicate-completed")
+
+    fresh = str(uuid.uuid4())
+    await reservation(fresh, OWNER, SERVER, TOOL, digest)
+    CHECKS.ok("a new key can repeat completed work immediately",
+              await dispatch.record(fresh, "w", idempotency_key="new") is None)
+    await core._release_call(fresh, 6202, "resolved")
+
+    unkeyed = str(uuid.uuid4())
+    await reservation(unkeyed, OWNER, SERVER, TOOL, digest)
+    CHECKS.ok("completed writes do not suppress a later unkeyed operation",
+              await dispatch.record(unkeyed, "w") is None)
+    await core._release_call(unkeyed, 6203, "resolved")
 
     other = str(uuid.uuid4())
     await reservation(other, OTHER, SERVER, TOOL, digest)
@@ -84,20 +96,24 @@ async def completed_ttl_and_scope() -> None:
     expired = str(uuid.uuid4())
     await reservation(expired, OWNER, SERVER, TOOL, digest)
     CHECKS.ok("same principal and fingerprint is allowed after DB timestamp exceeds TTL",
-              await dispatch.record(expired, "w") is None)
+              await dispatch.record(expired, "w", idempotency_key="completed") is None)
 
 
 async def unsettled_until_confirmed() -> None:
     args = {"change": "uncertain"}
     first = str(uuid.uuid4())
     digest = await fixture(first, OWNER, args)
-    CHECKS.ok("unsettled candidate records intent", await dispatch.record(first, "w") is None)
+    CHECKS.ok("unsettled candidate records intent", await dispatch.record(first, "w", idempotency_key="unsettled") is None)
+    conflict = str(uuid.uuid4())
+    await fixture(conflict, OWNER, {"change": "same key, different fingerprint"})
+    CHECKS.ok("an in-progress key cannot be used for different arguments",
+              await dispatch.record(conflict, "w", idempotency_key="unsettled") == "key-conflict")
     await db.execute("UPDATE dispatch_intents SET attempted_at=now()-interval '10 years' WHERE request_id=%s", (first,))
 
     pending_retry = str(uuid.uuid4())
     await reservation(pending_retry, OWNER, SERVER, TOOL, digest)
     CHECKS.ok("pending write remains refused regardless of age",
-              await dispatch.record(pending_retry, "w") == "duplicate")
+              await dispatch.record(pending_retry, "w", idempotency_key="fresh") == "duplicate")
 
     await core._release_call(first, 6201, "uncertain")
     row = await db.fetch_one("SELECT state FROM dispatch_intents WHERE request_id=%s", (first,))
@@ -105,7 +121,7 @@ async def unsettled_until_confirmed() -> None:
     uncertain_retry = str(uuid.uuid4())
     await reservation(uncertain_retry, OWNER, SERVER, TOOL, digest)
     CHECKS.ok("uncertain write remains refused pending operator confirmation",
-              await dispatch.record(uncertain_retry, "w") == "duplicate")
+              await dispatch.record(uncertain_retry, "w", idempotency_key="fresh") == "duplicate-uncertain")
 
     resolved = await dispatch.resolve(first, "not_executed", "lab-admin", "synthetic lab confirmed no effect")
     CHECKS.ok("operator confirmation stores confirmed_not_executed",

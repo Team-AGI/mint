@@ -423,7 +423,7 @@ candidate["P-RATE-002"] := {
 	active_calls > concurrency_limit
 }
 
-# 실행 중·미확인 호출과 완료 이력 보존 기간 안의 같은 변경 호출을 함께 막는다.
+# 실행 중인 동일 호출과 결과를 확인하지 못한 변경 호출을 막는다.
 candidate["P-RATE-003"] := {
 	"decision": "Block",
 	"reason": "같은 요청이 아직 처리 중이거나 결과를 확인하지 못해 다시 실행하지 않았습니다.",

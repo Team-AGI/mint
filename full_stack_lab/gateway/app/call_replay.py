@@ -1,8 +1,6 @@
 """POL-E-22: a write that already completed is answered again from its stored result, never run twice.
 
-The request identifier is the idempotency key the client put in the tools/call `_meta`, or, when it
-sent none, the (server, tool, arguments) fingerprint. Rows belong to one principal and are only read
-for that principal.
+The request identifier is the idempotency key the client put in the tools/call `_meta`, with completed results scoped to one principal. A new key starts a new operation even when the arguments match.
 """
 from __future__ import annotations
 
@@ -30,19 +28,16 @@ def explicit_key(meta: Any) -> str | None:
 
 async def lookup(user_token: str, fingerprint: str, key: str | None) -> tuple[str, dict | None]:
     """("replay", row) · ("conflict", row) · ("none", None). Expired rows do not exist."""
-    wanted = ([f"id:{key}"] if key else []) + [f"fp:{fingerprint}"]
-    rows = await db.fetch_all(
-        """SELECT replay_key, fingerprint, request_id, result, masked_types FROM call_replays
-            WHERE user_token=%s AND replay_key = ANY(%s) AND expires_at > now()""", (user_token, wanted))
-    by_key = {row["replay_key"]: row for row in rows}
-    for name in wanted:
-        row = by_key.get(name)
+    if key:
+        row = await db.fetch_one(
+            """SELECT fingerprint, request_id, result, masked_types FROM call_replays
+                WHERE user_token=%s AND replay_key=%s AND expires_at > now()""", (user_token, f"id:{key}"))
         if row:
             return ("replay" if row["fingerprint"] == fingerprint else "conflict"), row
     return "none", None
 
 
-async def keep(user_token: str, fingerprint: str, key: str | None, request_id: str, server_id: str, tool: str,
+async def keep(user_token: str, fingerprint: str, key: str, request_id: str, server_id: str, tool: str,
                result: dict, masked_types: list[str], storable) -> None:
     await db.execute(
         """INSERT INTO call_replays(user_token, replay_key, fingerprint, request_id, server_id, tool_name,
@@ -52,7 +47,7 @@ async def keep(user_token: str, fingerprint: str, key: str | None, request_id: s
              request_id=EXCLUDED.request_id, server_id=EXCLUDED.server_id, tool_name=EXCLUDED.tool_name,
              result=EXCLUDED.result, masked_types=EXCLUDED.masked_types, created_at=now(),
              expires_at=EXCLUDED.expires_at""",
-        (user_token, f"id:{key}" if key else f"fp:{fingerprint}", fingerprint, request_id, server_id, tool,
+        (user_token, f"id:{key}", fingerprint, request_id, server_id, tool,
          Jsonb(storable(result)), Jsonb(masked_types), dispatch.IDEMPOTENCY_TTL_SECONDS))
 
 

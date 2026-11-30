@@ -27,10 +27,29 @@ IDEMPOTENCY_TTL_SECONDS = int(os.getenv("IDEMPOTENCY_TTL_SECONDS", "86400"))
 if IDEMPOTENCY_TTL_SECONDS <= 0:
     raise ValueError("IDEMPOTENCY_TTL_SECONDS must be positive")
 
-# Unanswered sends never expire; only definite outcomes have a replay window.
-REPLAY = """i.action IN ('w','x') AND (i.state IN ('pending','uncertain') OR
-    (i.state IN ('resolved','confirmed_executed') AND
-     i.resolved_at > now() - make_interval(secs => %s)))"""
+# Only an explicit key binds a new call to a completed write. Pending or uncertain
+# writes still guard the fingerprint, even when the caller supplies a different key.
+IN_PROGRESS_REASON = "같은 요청이 이미 실행 중입니다. 기존 요청이 끝날 때까지 기다려 주세요."
+UNCERTAIN_REASON = "이전 요청의 실행 결과를 확인하지 못했습니다. 결과를 확인한 뒤 다시 요청하세요."
+COMPLETED_REASON = "같은 요청이 이미 실행됐습니다. 저장된 결과를 아직 확인할 수 없습니다."
+
+_DUPLICATE = f"""SELECT CASE
+    WHEN i.fingerprint <> %(fingerprint)s THEN 'key-conflict'
+    WHEN {UNSETTLED} THEN 'duplicate-uncertain'
+    WHEN i.state = 'pending' THEN 'duplicate'
+    ELSE 'duplicate-completed'
+    END AS reason
+    FROM dispatch_intents i
+    WHERE i.user_token = %(user)s AND i.request_id <> %(request)s AND i.action IN ('w','x')
+      AND (
+        (i.fingerprint = %(fingerprint)s AND i.state IN ('pending','uncertain'))
+        OR (i.idempotency_key_hash = %(key_hash)s AND (
+          i.state IN ('pending','uncertain') OR
+          (i.state IN ('resolved','confirmed_executed') AND
+           i.resolved_at > now() - make_interval(secs => %(ttl)s)))))
+    ORDER BY (i.fingerprint <> %(fingerprint)s) DESC, ({UNSETTLED}) DESC,
+             (i.state = 'pending') DESC
+    LIMIT 1"""
 
 
 class _Refused(Exception):
@@ -47,8 +66,9 @@ CATALOG_OK = """EXISTS (
                   AND t.approved_description_hash=t.observed_description_hash
                   AND (c.exact_match OR (c.restricted_tools IS NOT NULL AND NOT t.name=ANY(c.restricted_tools))))"""
 
-_INSERT = f"""INSERT INTO dispatch_intents(request_id, user_token, server_id, tool_name, action, fingerprint)
-           SELECT r.request_id, r.user_token, r.server_id, r.tool_name, %s, r.fingerprint
+_INSERT = f"""INSERT INTO dispatch_intents(request_id, user_token, server_id, tool_name, action, fingerprint,
+                                               idempotency_key_hash)
+           SELECT r.request_id, r.user_token, r.server_id, r.tool_name, %s, r.fingerprint, %s
              FROM call_reservations r
              JOIN principals p ON p.token = r.user_token AND p.status = 'active'
              JOIN mcp_servers s ON s.id = r.server_id AND COALESCE(s.lifecycle, 'OPERATING') = 'OPERATING'
@@ -65,7 +85,7 @@ _INSERT = f"""INSERT INTO dispatch_intents(request_id, user_token, server_id, to
 
 
 async def record(request_id: str, action: str, approval_id: str | None = None, *,
-                 recheck=None) -> str | None:
+                 recheck=None, idempotency_key: str | None = None) -> str | None:
     """Write the intent, or say why the call may no longer be sent.
 
     Lock order: principal advisory, server/tool, principal row, consent, approval.
@@ -81,11 +101,14 @@ async def record(request_id: str, action: str, approval_id: str | None = None, *
                 raise _Refused
             # Same lock as reservation: even a stale policy context cannot dispatch two writes.
             await connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (row["user_token"],))
-            if action in {"w", "x"} and await (await connection.execute(
-                    f"""SELECT 1 FROM dispatch_intents i WHERE i.user_token=%s AND i.fingerprint=%s
-                         AND i.request_id<>%s AND {REPLAY} LIMIT 1""",
-                    (row["user_token"], row["fingerprint"], request_id, IDEMPOTENCY_TTL_SECONDS))).fetchone():
-                raise _Refused("duplicate")
+            key_hash = canonical_hash(idempotency_key) if idempotency_key and action in {"w", "x"} else None
+            if action in {"w", "x"}:
+                duplicate = await (await connection.execute(_DUPLICATE, {
+                    "user": row["user_token"], "fingerprint": row["fingerprint"], "request": request_id,
+                    "key_hash": key_hash, "ttl": IDEMPOTENCY_TTL_SECONDS,
+                })).fetchone()
+                if duplicate:
+                    raise _Refused(duplicate["reason"])
             # Last, after the per-principal wait: a share lock held across that wait starves a termination.
             # Acquire before the INSERT so a snapshot published while waiting is visible
             # to the next statement under READ COMMITTED, not the pre-lock snapshot.
@@ -118,7 +141,7 @@ async def record(request_id: str, action: str, approval_id: str | None = None, *
             if recheck and (reason := await recheck(connection)):
                 raise _Refused(reason)
             consent_id = grant["id"] if grant else None
-            if not (await connection.execute(_INSERT, (action, request_id, consent_id, consent_id))).rowcount:
+            if not (await connection.execute(_INSERT, (action, key_hash, request_id, consent_id, consent_id))).rowcount:
                 if consent_id is not None and not await (await connection.execute(
                         "SELECT id FROM user_consents WHERE id=%s AND status='GRANTED' AND expires_at > clock_timestamp()",
                         (consent_id,))).fetchone():
@@ -155,9 +178,10 @@ async def record(request_id: str, action: str, approval_id: str | None = None, *
         return None
     except _Refused as refusal:
         # A replayed write to a server that is also closing reports the closure: that is what an operator acts on.
-        if refusal.args and refusal.args[0] != "duplicate":
-            return refusal.args[0]
-        duplicate = bool(refusal.args)
+        why = refusal.args[0] if refusal.args else "reservation"
+        if why not in {"duplicate", "duplicate-uncertain", "duplicate-completed", "key-conflict", "reservation"}:
+            return why
+        fallback = why
     why = await db.fetch_one(
         f"""SELECT (SELECT p.status FROM principals p WHERE p.token = r.user_token) AS principal,
                   (SELECT COALESCE(s.lifecycle, 'OPERATING') FROM mcp_servers s WHERE s.id = r.server_id) AS lifecycle,
@@ -169,7 +193,7 @@ async def record(request_id: str, action: str, approval_id: str | None = None, *
              WHERE r.request_id = %s AND r.released_at IS NULL AND r.expires_at > now()""",
         (request_id,))
     if not why:
-        return "duplicate" if duplicate else "reservation"
+        return fallback
     if why["principal"] != "active":
         return "principal"
     if why["lifecycle"] != "OPERATING":
@@ -180,7 +204,7 @@ async def record(request_id: str, action: str, approval_id: str | None = None, *
         return "user-suspended"
     if not why["catalog_ok"]:
         return "contract"
-    return "duplicate" if duplicate else "reservation"
+    return fallback
 
 
 async def uncertain(limit: int = 200, offset: int = 0) -> list[dict]:

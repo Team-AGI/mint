@@ -105,7 +105,7 @@ class Database:
         self.history.append(("sql", query))
         if query.startswith("SELECT user_token"):
             return cursor({"user_token": "employee", "fingerprint": "fp"})
-        if "SELECT 1 FROM dispatch_intents" in query:
+        if "END AS reason" in query and "FROM dispatch_intents" in query:
             return cursor()
         if "pg_advisory_xact_lock" in query:
             await self.gate("advisory")
@@ -140,9 +140,9 @@ class Database:
             # Freeze the statement snapshot, then offer a writer the original race window.
             active = self.status == "active"
             await self.gate("insert")
-            if not active or params[2] is not None and (not self.granted or not self.unexpired):
+            if not active or params[3] is not None and (not self.granted or not self.unexpired):
                 return cursor(count=0)
-            tx.intents.append(params[1])
+            tx.intents.append(params[2])
         elif query.startswith("UPDATE principals"):
             await self.lock("principal")
             tx.change = ("status", "disabled")
@@ -175,7 +175,7 @@ class Checks(unittest.IsolatedAsyncioTestCase):
         self.db = Database()
         self.consent = production("consent.py", {"for_dispatch", "_rank", "RANK"},
                                   {"terms_hash": lambda terms: digest(terms), "server_hash": lambda server_id: "server-terms"})
-        self.dispatch = production("dispatch.py", {"record", "_Refused", "CATALOG_OK", "_INSERT", "REPLAY"},
+        self.dispatch = production("dispatch.py", {"record", "_Refused", "CATALOG_OK", "_INSERT", "UNSETTLED", "_DUPLICATE"},
             {"db": self.db, "consent": self.consent, "high_impact": SimpleNamespace(),
              "Jsonb": lambda v: v, "canonical_hash": digest, "IDEMPOTENCY_TTL_SECONDS": 86400})
         self.client = SimpleNamespace(call_tool=AsyncMock(return_value=SimpleNamespace(is_error=False, structured_content=None)))
