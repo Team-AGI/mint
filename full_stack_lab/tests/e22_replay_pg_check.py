@@ -6,6 +6,7 @@ the registry lookup and the input scans are replaced; they are not what is under
 """
 from __future__ import annotations
 
+import asyncio
 import uuid
 from unittest.mock import patch
 
@@ -16,6 +17,7 @@ from app import (
     db,
     dispatch,
     endpoint_plane,
+    mcp_facade,
     pac,
     privacy,
     registry,
@@ -31,7 +33,8 @@ sends = {"n": 0}
 
 
 async def fake_upstream(server_id, tool, arguments, approval_id, principal, dispatch_state, pac_payload, laps, **_):
-    refused = await dispatch.record(dispatch_state["request_id"], dispatch_state["action"], approval_id)
+    refused = await dispatch.record(dispatch_state["request_id"], dispatch_state["action"], approval_id,
+                                    idempotency_key=pac_payload.get("idempotency_key"))
     if refused:
         raise core.DispatchRejected("duplicate", core.local_verdict("P-RATE-003", "Block", "중복"))
     dispatch_state["upstream_attempted"] = True
@@ -77,8 +80,8 @@ async def broken(*_a, **_k):
 
 async def scenarios() -> None:
     s = uuid.uuid4().hex[:6]
-    first = await call(ALICE, f"a-{s}")
-    second = await call(ALICE, f"a-{s}")
+    first = await call(ALICE, f"a-{s}", key=f"a-{s}")
+    second = await call(ALICE, f"a-{s}", key=f"a-{s}")
     CHECKS.ok("first write runs", first["upstream_executed"] and first["decision"] == "Allow", outcome=first["policy_id"],
               reason=first["reason"], error=first.get("error"))
     CHECKS.ok("the same write again returns the stored answer without a send",
@@ -109,6 +112,36 @@ async def scenarios() -> None:
     bob_key = await call(BOB, f"k-{s}", key=f"key-{s}")
     CHECKS.ok("another principal with the same key runs separately", bob_key["upstream_executed"])
 
+    repeat = await call(ALICE, f"k-{s}", key=f"new-{s}")
+    CHECKS.ok("a distinct key starts new work with identical arguments",
+              repeat["upstream_executed"] and document.count(f"k-{s}") == 3)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def held_upstream(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return await fake_upstream(*args, **kwargs)
+
+    line = f"concurrent-{s}"
+    with patch.object(core, "_call_upstream", held_upstream):
+        running = asyncio.create_task(call(ALICE, line, key=f"running-{s}"))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            concurrent = await asyncio.wait_for(call(ALICE, line, key=f"concurrent-{s}"), timeout=5)
+            rendered = mcp_facade._render(concurrent)
+            CHECKS.ok("identical in-flight work produces a wait message with no additional send",
+                      concurrent["policy_id"] == "P-RATE-003"
+                      and concurrent["reason"] == dispatch.IN_PROGRESS_REASON
+                      and "[MCP Gateway · 실행 중" in rendered.content[0].text
+                      and not concurrent["upstream_attempted"] and line not in document)
+        finally:
+            release.set()
+            await asyncio.wait_for(running, timeout=5)
+    following = await call(ALICE, line, key=f"concurrent-{s}")
+    CHECKS.ok("a blocked caller can start the same work once the active request settles",
+              following["upstream_executed"] and document.count(line) == 2)
+
     u = f"u-{s}"
     await call(ALICE, u)
     await db.execute("DELETE FROM call_replays WHERE user_token=%s AND fingerprint=%s", (ALICE, fingerprint(u)))
@@ -121,11 +154,11 @@ async def scenarios() -> None:
               outcome=unsettled["policy_id"])
 
     t = f"t-{s}"
-    await call(ALICE, t)
+    await call(ALICE, t, key=t)
     await db.execute("UPDATE call_replays SET expires_at=now()-interval '1 second' WHERE fingerprint=%s", (fingerprint(t),))
     await db.execute("UPDATE dispatch_intents SET resolved_at=now()-make_interval(secs => %s) WHERE fingerprint=%s",
                      (dispatch.IDEMPOTENCY_TTL_SECONDS + 1, fingerprint(t)))
-    again = await call(ALICE, t)
+    again = await call(ALICE, t, key=t)
     CHECKS.ok("after the retention period the request runs again", again["upstream_executed"] and document.count(t) == 2)
     await db.execute("UPDATE call_replays SET expires_at=now()-interval '1 second' WHERE user_token=%s", (BOB,))
     await call_replay.cleanup()
@@ -139,15 +172,15 @@ async def scenarios() -> None:
                   "SELECT count(*) n FROM call_replays WHERE tool_name=%s", (READ,)))["n"] == 0)
 
     with patch.object(call_replay, "keep", broken):
-        f1 = await call(ALICE, f"f-{s}")
-    f2 = await call(ALICE, f"f-{s}")
+        f1 = await call(ALICE, f"f-{s}", key=f"f-{s}")
+    f2 = await call(ALICE, f"f-{s}", key=f"f-{s}")
     CHECKS.ok("a store failure leaves the original answer and the retry stays blocked",
               f1["upstream_executed"] and f1["decision"] == "Allow" and f2["decision"] == "Block"
               and document.count(f"f-{s}") == 1)
 
-    g1 = await call(ALICE, f"g-{s}")
+    g1 = await call(ALICE, f"g-{s}", key=f"g-{s}")
     with patch.object(call_replay, "lookup", broken):
-        g2 = await call(ALICE, f"g-{s}")
+        g2 = await call(ALICE, f"g-{s}", key=f"g-{s}")
     CHECKS.ok("a lookup failure blocks only that retry", g1["upstream_executed"] and g2["decision"] == "Block"
               and document.count(f"g-{s}") == 1)
 

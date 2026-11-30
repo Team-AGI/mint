@@ -1728,14 +1728,10 @@ async def _reserve_call(request_id: str, user_token: str, server_id: str, tool: 
                       count(*) FILTER (WHERE fingerprint = %s) AS same_call,
                       EXISTS (SELECT 1 FROM dispatch_intents i
                                WHERE i.user_token = %s AND i.fingerprint = %s AND i.action IN ('w','x')
-                                 AND {dispatch.UNSETTLED}) AS unsettled,
-                      EXISTS (SELECT 1 FROM dispatch_intents i
-                               WHERE i.user_token = %s AND i.fingerprint = %s
-                                 AND %s IN ('w','x') AND {dispatch.REPLAY}) AS replay
+                                 AND %s IN ('w','x') AND {dispatch.UNSETTLED}) AS unsettled
                  FROM call_reservations
                 WHERE user_token = %s AND released_at IS NULL AND expires_at > now()""",
-            (fingerprint, user_token, fingerprint, user_token, fingerprint, action,
-             dispatch.IDEMPOTENCY_TTL_SECONDS, user_token))
+            (fingerprint, user_token, fingerprint, action, user_token))
         open_calls = await cursor.fetchone()
         cursor = await connection.execute(
             """SELECT count(*) FILTER (WHERE decision = 'Block'
@@ -1781,8 +1777,8 @@ async def _reserve_call(request_id: str, user_token: str, server_id: str, tool: 
         "block_limit": BLOCK_STREAK_LIMIT,
         "active_calls": active,
         "concurrency_limit": CONCURRENCY_LIMIT,
-        "duplicate_in_flight": (int(open_calls["same_call"]) > 0 or bool(open_calls["unsettled"])
-                                or bool(open_calls["replay"])),
+        "duplicate_in_flight": int(open_calls["same_call"]) > 0 or bool(open_calls["unsettled"]),
+        "duplicate_unsettled": bool(open_calls["unsettled"]),
         "execution_timeout_ms": int(min(upstream.CONNECT_TIMEOUT, RESERVATION_TTL_SECONDS - 10) * 1000),
     }
 
@@ -2026,7 +2022,8 @@ async def _call_upstream(server_id: str, tool: str, arguments: dict, approval_id
                                                         dispatch_state["policy_input"], pac_payload["arguments"])
                 try:
                     refused = await dispatch.record(dispatch_state["request_id"], dispatch_state["action"], approval_id,
-                                                     recheck=recheck)
+                                                     recheck=recheck,
+                                                     idempotency_key=pac_payload.get("idempotency_key"))
                 except Exception:
                     refused = "control"
                 if refused == "control":
@@ -2058,9 +2055,15 @@ async def _call_upstream(server_id: str, tool: str, arguments: dict, approval_id
                         "P-FLOW-001", "Block", "중요정보 열람 이력이 변경되어 다시 판정해야 합니다.")
                 elif refused == "approval":
                     problem = "Approval expired or was withdrawn before execution"
-                elif refused == "duplicate":
+                elif refused == "key-conflict":
+                    problem, blocked_verdict = "Idempotency key conflict at dispatch", local_verdict(
+                        "POL-E-22", "Block", call_replay.CONFLICT_REASON)
+                elif refused in {"duplicate", "duplicate-uncertain", "duplicate-completed"}:
+                    reason = {"duplicate": dispatch.IN_PROGRESS_REASON,
+                              "duplicate-uncertain": dispatch.UNCERTAIN_REASON,
+                              "duplicate-completed": dispatch.COMPLETED_REASON}[refused]
                     problem, blocked_verdict = "Duplicate write at dispatch", local_verdict(
-                        "P-RATE-003", "Block", "같은 요청이 아직 처리 중이거나 결과를 확인하지 못해 다시 실행하지 않았습니다.")
+                        "P-RATE-003", "Block", reason)
                 elif refused:
                     problem = "call reservation expired before dispatch"
                 laps.lap("intent")
@@ -2571,15 +2574,17 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
         laps.lap("reserve")
 
         # POL-E-22: a write that already completed for this principal is answered from its stored
-        # result. A store that cannot answer leaves the call to the dispatch duplicate check, which blocks it.
+        # result. If the keyed replay store cannot answer, don't risk sending the write again.
         replay_key = payload.get("idempotency_key")
         replay_fingerprint = canonical_hash({"server": server_id, "tool": tool, "arguments": arguments})
-        if cls.action in {"w", "x"}:
+        if replay_key and cls.action in {"w", "x"}:
             try:
                 kind, stored = await call_replay.lookup(user_token, replay_fingerprint, replay_key)
             except Exception:
-                kind, stored = "none", None
                 logging.getLogger(__name__).warning("replay lookup failed", exc_info=True)
+                base_event.update(local_verdict("P-CONTROL-FAIL-CLOSED", "Block",
+                                                "이전 요청 결과 저장소를 확인할 수 없어 실행하지 않았습니다."))
+                return await _decision_payload(base_event, laps)
             if kind == "conflict":
                 base_event.update(local_verdict("POL-E-22", "Block", call_replay.CONFLICT_REASON))
                 return await _decision_payload(base_event, laps)
@@ -2752,6 +2757,11 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
         except Exception as exc:
             result = local_verdict("P-CONTROL-FAIL-CLOSED", "Block", "OPA 정책 결정에 실패하여 기본 차단했습니다.")
             base_event["error"] = _root_cause(exc)
+        if context["duplicate_in_flight"] and (
+                result["decision"] != "Block" or result["policy_id"] in {"P-RATE-003", "PAC-15"}):
+            reason = dispatch.UNCERTAIN_REASON if context["duplicate_unsettled"] else dispatch.IN_PROGRESS_REASON
+            result = local_verdict("P-RATE-003", "Block", reason,
+                                   conditions={"matched": [], "violated": ["context.duplicate_in_flight"]})
         if result["decision"] == "Block" and result["policy_id"] == "PAC-01":
             # The caller can only fix what it is told: which argument left the approved scope.
             try:
@@ -2980,7 +2990,7 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
 
         base_event.pop("_output_schema", None)
         response = await _decision_payload(base_event, laps)
-        if (cls.action in {"w", "x"} and response.get("upstream_executed") and isinstance(response.get("result"), dict)
+        if (replay_key and cls.action in {"w", "x"} and response.get("upstream_executed") and isinstance(response.get("result"), dict)
                 and response["decision"] in {"Allow", "Alert", "Restrict"} and not response["result"].get("is_error")):
             try:
                 await call_replay.keep(user_token, replay_fingerprint, replay_key, request_id, server_id, tool,
