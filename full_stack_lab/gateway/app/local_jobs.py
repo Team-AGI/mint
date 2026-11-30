@@ -69,6 +69,12 @@ class LocalExecutionError(RuntimeError):
     """Only a persisted, inspected device diagnostic may cross the public error boundary."""
 
 
+# The Windows statuses a local server most often ends with, in words a person can act on.
+WINDOWS_STATUS={0xC0000022:' (접근 거부: 격리 실행 환경이 실행 파일이나 폴더를 읽지 못했습니다)',
+                0xC0000135:' (필요한 DLL을 찾지 못했습니다)', 0xC0000142:' (프로그램 초기화에 실패했습니다)',
+                0xC0000005:' (메모리 접근 위반)', 0xC000013A:' (중지 요청으로 종료됨)', 0xC0000409:' (프로그램이 스스로 중단했습니다)'}
+
+
 async def failure_message(error, diagnostics=None):
     from . import poisoning, secret_scan
     if diagnostics is None:
@@ -83,6 +89,9 @@ async def failure_message(error, diagnostics=None):
     code=diagnostics.get('exit_code')
     if type(code) is int and 0<=code<=255:
         message+=f' · 종료 코드 {code}'
+    elif type(code) is int and code>255:
+        # A Windows process that the system stopped reports an NTSTATUS value (QA-SA-018).
+        message+=f' · 종료 코드 {code:#010x}'+WINDOWS_STATUS.get(code & 0xFFFFFFFF,'')
     async def inspected(text):
         text=''.join(c for c in text if c in '\n\t' or ord(c)>=32 and ord(c)!=127)
         # Diagnostics also reach MCP callers; keep the existing output inspection boundary.

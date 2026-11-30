@@ -137,6 +137,19 @@ def icacls(path, sid, mode):
         return False
 
 
+def has_ace(path, sid):
+    """Whether the folder itself still carries an entry for this SID. A kit reinstall resets the folder's ACL but
+    keeps the folder (same inode), so the track file alone cannot tell (QA-SA-018). Reads only this folder."""
+    if os.name != 'nt':
+        return True
+    try:
+        listed = subprocess.run(['icacls', str(path)], capture_output=True, timeout=30,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        return listed.returncode == 0 and sid.encode() in listed.stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 class ContainerApi:
     def __init__(self):
         self.userenv = C.WinDLL('userenv')
@@ -175,9 +188,9 @@ class ContainerApi:
 class Sandbox:
     """서버 하나의 AppContainer 프로필과 그 SID에 준 권한(ACE) 기록. 기록은 폐기 때 되돌리는 근거다."""
 
-    def __init__(self, root, server_id, read=(), *, api=None, grant=icacls):
+    def __init__(self, root, server_id, read=(), *, api=None, grant=icacls, present=has_ace):
         self.root, self.name = Path(root), profile_name(server_id)
-        self.read, self.api, self.grant = [Path(p) for p in read], api, grant
+        self.read, self.api, self.grant, self.present = [Path(p) for p in read], api, grant, present
         self.work = self.root / 'work' / self.name
         self.track = self.root / 'track' / (self.name + '.json')
         self.sid = None
@@ -201,7 +214,7 @@ class Sandbox:
             (self.work / 'tmp').mkdir(parents=True, exist_ok=True)
             for path, mode in [(p, 'RX') for p in self.read] + [(self.work, 'M')]:
                 key, mark = str(path), f'{mode}:{path.stat().st_ino}'  # 폴더가 새로 만들어졌으면 다시 준다
-                if record['done'].get(key) == mark:
+                if record['done'].get(key) == mark and self.present(path, self.sid):
                     continue
                 record['paths'][key] = mode
                 self.track.write_text(json.dumps(record), encoding='utf-8')

@@ -75,6 +75,11 @@ with tempfile.TemporaryDirectory() as tmp:
     again = Grants()
     stdio.Sandbox(root, "srv1", read=[python, folder], api=FakeApi(), grant=again).prepare()
     ok("a second job reuses the grants", again.calls == [])
+    # QA-SA-018: a kit reinstall resets the folder ACL but keeps the folder; a missing entry is granted again.
+    reset = Grants()
+    stdio.Sandbox(root, "srv1", read=[python, folder], api=FakeApi(), grant=reset,
+                  present=lambda path, sid: str(path) != str(python)).prepare()
+    ok("an entry removed by a reinstall is granted again", [c[0] for c in reset.calls] == [str(python)], calls=reset.calls)
     ok("capabilities: none by default, internetClient only when asked",
        stdio.capabilities(False) == [] and stdio.capabilities(True) == ["S-1-15-3-1"])
     ok("mapping names the isolation", box.mapping()["scope"] == "격리 실행(AppContainer)" and box.mapping()["network"] == "차단")
