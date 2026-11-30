@@ -2367,7 +2367,32 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
 };
 const TRANSPORT = { "streamable-http": "웹 연결", sse: "이벤트 스트림", stdio: "프로세스 연결" };
 
+const VULN_SEVERITY = { critical: ["block", "치명"], high: ["alert", "높음"], medium: ["approval", "보통"], low: ["outline", "낮음"] };
+const VULN_MISSING = { severity: "심각도", exploited: "악용 여부", exposed: "외부 노출", affected_versions: "영향 판본" };
+const yesNo = (value, yes, no) => value === true ? yes : value === false ? no : chip("outline", "미확인");
+function vulnScanPanel(scan) {
+  if (!scan) return panel("정기 취약점 점검", empty("", { failed: true }));
+  const run = scan.run, servers = scan.servers || [];
+  const open = servers.filter((s) => s.status !== "checked").length;
+  const rows = servers.flatMap((s) => (s.findings || []).map((f) => ({ ...f, server: s })));
+  const sub = run ? `마지막 확인 ${when(run.finished_at)} · 대상 ${servers.length}개 · 미확인 ${open}개` : "아직 점검하지 않았습니다";
+  return panel("정기 취약점 점검", html`<div class="stack">
+    <table class="data"><thead><tr><th>서버</th><th>점검</th><th>외부 노출</th><th class="num">패키지</th><th class="num">취약점</th><th>확인 시각</th><th>미확인 사유</th></tr></thead><tbody>
+    ${servers.map((s) => html`<tr class="clickable" tabindex="0" data-act="goto" data-href="#/servers/${encodeURIComponent(s.server_id)}"><td><b>${s.display_name || s.server_id}</b></td>
+      <td>${s.status === "checked" ? chip("allow", "점검 완료") : chip("alert", "미확인")}</td><td>${yesNo(s.exposed, chip("alert", "노출"), chip("outline", "비노출"))}</td>
+      <td class="num">${s.components ?? "—"}</td><td class="num">${s.run_id ? (s.findings || []).length : "—"}</td><td class="nowrap">${s.checked_at ? when(s.checked_at) : "—"}</td>
+      <td class="cut">${s.status === "checked" ? "—" : s.reason || "—"}</td></tr>`)}</tbody></table>
+    ${servers.length ? "" : empty("운영 중인 서버 없음")}
+    ${rows.length ? html`<table class="data"><thead><tr><th>서버</th><th>패키지</th><th>취약점</th><th>심각도</th><th>악용 여부</th><th>외부 노출</th><th>영향 판본</th><th>확인 시각</th></tr></thead><tbody>
+    ${rows.map((f) => html`<tr><td>${f.server.display_name || f.server.server_id}</td><td><code>${f.package}</code><span class="sub mono">${f.version}</span></td><td><code>${f.vuln_id}</code></td>
+      <td>${f.severity ? chip(...VULN_SEVERITY[f.severity]) : chip("outline", "미확인")}</td><td>${yesNo(f.exploited, chip("block", "악용 중"), chip("outline", "확인된 악용 없음"))}</td>
+      <td>${yesNo(f.exposed, chip("alert", "노출"), chip("outline", "비노출"))}</td><td class="small">${f.affected_versions || chip("outline", "미확인")}</td>
+      <td class="nowrap">${when(f.checked_at)}${f.missing?.length ? html`<span class="sub">미확인 ${f.missing.map((m) => VULN_MISSING[m] || m).join(", ")}</span>` : ""}</td></tr>`)}</tbody></table>` : ""}</div>`,
+  { flush: true, sub, end: html`<button class="btn sm" type="button" data-act="vuln-scan-run">지금 점검</button>` });
+}
+
 async function supplyChainImpact(query, users = {}) {
+  const scan = await gw("ops/vuln-scan").catch(() => null);
   const packageName = query.get("package") || "", versionRange = query.get("range") || "";
   const result = packageName && versionRange
     ? await api("/api/supply-chain/impact", { method: "POST", body: { package: packageName, version_range: versionRange } })
@@ -2375,6 +2400,7 @@ async function supplyChainImpact(query, users = {}) {
   const rows = result ? impactRows(result.servers, users) : [];
   const JUDGE = { "영향 있음": "block", "판단 불가": "alert", "자료 없음": "outline", "영향 없음": "allow" };
   return html`<div class="stack">
+    ${vulnScanPanel(scan)}
     ${panel("영향 조회", html`<form class="filters" data-form="sbom-impact">
       <label>패키지<input name="package" required maxlength="200" value="${packageName}" /></label>
       <label>판본 범위<input name="range" required maxlength="120" value="${versionRange}" placeholder=">=1.2.0 <2.0.0" /></label>
@@ -3354,7 +3380,7 @@ const ACTIONS = {
     if (seq !== routeSeq || detail !== detailSeq) return;
     rememberDetail(a.id, "alert-detail");
     openDrawer("경보", kv([["사유", alertDetail(a) || ALERT_KIND[a.kind] || "—"],
-      ["실행", a.execution || "미확인"], ["조치", href || alertCallsHref(a) ? html`${href ? html`<a class="btn sm" href="${href}">${a.kind === "unapproved-endpoint-mcp" || (a.evidence?.policy_id || "").startsWith("MCP-SHADOW-") ? "미등록 MCP 보기" : "대상 보기"}</a>` : ""}${alertCallsHref(a) ? html`<a class="btn sm" href="${alertCallsHref(a)}">관련 호출</a>` : ""}` : "—"],
+      ["실행", a.execution || "미확인"], ["조치", href || alertCallsHref(a) ? html`${href ? html`<a class="btn sm" href="${href}">${a.kind === "unapproved-endpoint-mcp" || (a.evidence?.policy_id || "").startsWith("MCP-SHADOW-") ? "미등록 MCP 보기" : "대상 보기"}</a>` : ""}${a.kind === "package-vulnerability" && /^\d+\.\d+\.\d+$/.test(a.evidence?.version || "") ? html`<a class="btn sm" href="#/servers?t=supply&package=${encodeURIComponent(a.evidence.package)}&range=${encodeURIComponent(`=${a.evidence.version}`)}">영향 서버 조회</a>` : ""}${alertCallsHref(a) ? html`<a class="btn sm" href="${alertCallsHref(a)}">관련 호출</a>` : ""}` : "—"],
       ["전달", deliveryList(a)],
       ["확인", a.acked_at ? `${a.acked_by} · ${when(a.acked_at)}` : html`<button class="btn sm" type="button" data-act="alert-ack" data-ids="${(alertGroups(loadedAlerts).find((g) => g.rows.some((r) => r.id === a.id))?.rows || [a]).filter((r) => !r.acked_at).map((r) => r.id).join(",")}">확인</button>`],
       ["종류", ALERT_KIND[a.kind] || "—"], ["대상", target], ["엔드포인트 식별자", a.evidence?.endpoint_id || "—"], ["시각", when(a.created_at)]]));
@@ -3628,6 +3654,10 @@ const ACTIONS = {
     await gw("audit/retention", { method: "PUT", body: { days: Number(fd.get("days")), jurisdictions: JSON.parse(el.dataset.jurisdictions || "[]") } });
     toast("보존 기간을 저장했습니다.");
     reload();
+  },
+  async "vuln-scan-run"() {
+    await gw("ops/vuln-scan/run", { method: "POST" });
+    toast("취약점 점검을 시작했습니다. 잠시 뒤 새로 고치면 결과가 보입니다.");
   },
   async "alert-ack"(el) {
     const result = await gw("audit/alerts/ack", { method: "POST", body: { ids: el.dataset.ids.split(",").map(Number) } });

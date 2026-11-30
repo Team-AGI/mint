@@ -70,14 +70,11 @@ def _matches(version: str, bounds: list[tuple[str, tuple]]) -> bool | None:
     return True
 
 
-async def impact(package: str, version_range: str) -> dict:
-    name = package.strip().casefold()
-    if not name:
-        raise ValueError("패키지 이름이 필요합니다.")
-    bounds = _range(version_range)
+async def inventories() -> list[dict]:
+    """Per server: the stored Syft inventory of the latest intake, with the checks that make it usable."""
     # shortcut: DB keeps only 200 SBOM components; a missing package in a truncated row is unknown.
-    rows = await db.fetch_all(
-        """SELECT s.id AS server_id, s.display_name, i.id::text AS intake_id,
+    return await db.fetch_all(
+        """SELECT s.id AS server_id, s.display_name, s.lifecycle, s.transport, s.deployment, s.endpoint, i.id::text AS intake_id,
                   i.source_ref, NULL::text AS runtime_id, NULL::integer AS generation,
                   (s.version=i.commit_sha) AS source_match,
                   sr.id AS sbom_id, sr.status AS sbom_status,
@@ -96,6 +93,14 @@ async def impact(package: str, version_range: str) -> dict:
                    ORDER BY imported_at DESC,id DESC LIMIT 1
              ) sr ON true
             ORDER BY s.id""")
+
+
+async def impact(package: str, version_range: str) -> dict:
+    name = package.strip().casefold()
+    if not name:
+        raise ValueError("패키지 이름이 필요합니다.")
+    bounds = _range(version_range)
+    rows = await inventories()
     servers = []
     for row in rows:
         inventory = row.get("inventory")

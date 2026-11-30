@@ -41,7 +41,7 @@ from .mcp_facade import build_mcp, transport_security
 from .agent_contract import CONSOLE_SCOPE, ResidencyFields, ToolReview, authenticate, authenticated_user
 from .release import build_info, policy_info
 from . import organization_policy
-from . import activity, alert_delivery, audit, incidents, registry, residency, retention, review, risk_tier, siem, supplier_assurance, tool_sunset
+from . import activity, alert_delivery, audit, incidents, registry, residency, retention, review, risk_tier, siem, supplier_assurance, tool_sunset, vuln_scan
 
 AGENT_SERVICE_URL = os.getenv("AGENT_SERVICE_URL", "http://agent-service:8000")
 # "오늘" is the operator's day. The DB session runs in UTC, so date_trunc('day', now())
@@ -302,6 +302,7 @@ async def lifespan(_: FastAPI):
     operations = asyncio.create_task(ops_response.watch(OPA_URL))
     tombstones = asyncio.create_task(disposal.watch())
     delivery = asyncio.create_task(alert_delivery.watch())
+    vulnerabilities = asyncio.create_task(vuln_scan.watch())
     from . import litellm_sync
     synchronization = asyncio.create_task(litellm_sync.watch())
     try:
@@ -314,8 +315,9 @@ async def lifespan(_: FastAPI):
         operations.cancel()
         tombstones.cancel()
         delivery.cancel()
+        vulnerabilities.cancel()
         synchronization.cancel()
-        await asyncio.gather(watcher, managed_sources, pool_watcher, operations, tombstones, delivery,
+        await asyncio.gather(watcher, managed_sources, pool_watcher, operations, tombstones, delivery, vulnerabilities,
                              synchronization, return_exceptions=True)
         await upstream.close_pool()
         await db.close()
@@ -1261,6 +1263,17 @@ class AlertAck(StrictModel):
 @app.post("/api/audit/alerts/ack")
 async def audit_alerts_ack(request: AlertAck, user: dict = Depends(admin_caller)) -> dict:
     return {"acknowledged": await alert_delivery.acknowledge(request.ids, user["principal"])}
+
+
+@app.get("/api/ops/vuln-scan")
+async def ops_vuln_scan(_: dict = Depends(admin_caller)) -> dict:
+    return await vuln_scan.latest()
+
+
+@app.post("/api/ops/vuln-scan/run", status_code=202)
+async def ops_vuln_scan_run(_: dict = Depends(admin_caller)) -> dict:
+    asyncio.create_task(vuln_scan.run_scan())
+    return {"started": True}
 
 
 @app.get("/api/audit/siem")

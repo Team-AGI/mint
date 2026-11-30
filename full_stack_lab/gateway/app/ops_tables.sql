@@ -102,3 +102,43 @@ CREATE TABLE IF NOT EXISTS alert_deliveries (
 CREATE INDEX IF NOT EXISTS alert_deliveries_due ON alert_deliveries(next_attempt_at, id)
   WHERE delivered_at IS NULL AND failed_at IS NULL;
 
+-- POL-O-07: one row per periodic check run, per server checked, and per vulnerability found.
+CREATE TABLE IF NOT EXISTS vuln_scan_runs (
+  id bigserial PRIMARY KEY,
+  started_at timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz,
+  targets integer NOT NULL DEFAULT 0,
+  failed integer NOT NULL DEFAULT 0,
+  unconfirmed integer NOT NULL DEFAULT 0,
+  complete boolean NOT NULL DEFAULT false,
+  kev_ok boolean
+);
+
+CREATE TABLE IF NOT EXISTS vuln_server_checks (
+  run_id bigint NOT NULL REFERENCES vuln_scan_runs(id) ON DELETE CASCADE,
+  server_id text NOT NULL REFERENCES mcp_servers(id),
+  status text NOT NULL CHECK (status IN ('checked','unconfirmed')),
+  reason text,
+  components integer NOT NULL DEFAULT 0,
+  exposed boolean,
+  checked_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (run_id, server_id)
+);
+
+CREATE TABLE IF NOT EXISTS vuln_findings (
+  id bigserial PRIMARY KEY,
+  run_id bigint NOT NULL REFERENCES vuln_scan_runs(id) ON DELETE CASCADE,
+  server_id text NOT NULL REFERENCES mcp_servers(id),
+  package text NOT NULL,
+  version text NOT NULL,
+  vuln_id text NOT NULL,
+  aliases text[] NOT NULL DEFAULT '{}',
+  severity text CHECK (severity IN ('critical','high','medium','low')),
+  exploited boolean,
+  exposed boolean,
+  affected_versions text,
+  checked_at timestamptz NOT NULL DEFAULT now(),
+  confirmed boolean NOT NULL,
+  missing text[] NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS vuln_findings_run ON vuln_findings(run_id, server_id);
