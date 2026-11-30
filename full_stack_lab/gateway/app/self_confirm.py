@@ -49,7 +49,9 @@ def operation(cls: classify.Classification, tool_review: dict) -> str | None:
         return "share"
     if any(d.external for d in cls.destinations) and cls.action in {"w", "x"}:
         return "transfer"
-    return "delete" if cls.action == "x" else None
+    # Execution tools (x without a delete or share name) are not in the policy: deletion, sharing and
+    # external sending only. A destructive tool with another name is marked by review (confirm).
+    return None
 
 
 TARGET_KEYS = ("path", "file_path", "filepath", "file", "uri", "url", "document_id", "doc_id", "id", "name",
