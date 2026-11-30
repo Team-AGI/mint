@@ -330,5 +330,7 @@ def command(folder, source, manifest, config):
         target, module = '.'.join(package), True
     # -S skips site, so the locked wheels' .pth files (pywin32's pywintypes path) are read here explicitly.
     script = "import sys,runpy,json,site;sys.path[:0]=json.loads(sys.argv[1]);site.addsitedir(sys.path[0]);p=sys.argv[3];m=sys.argv[2]=='module';sys.argv=sys.argv[3:];(runpy.run_module if m else runpy.run_path)(p,run_name='__main__')"
-    return [sys.executable, '-I', '-S', '-B', '-c', script, json.dumps([str(p) for p in paths]),
+    # MCP stdio is UTF-8. A server that reads sys.stdin itself would otherwise decode with the Windows code page
+    # (cp949 on Korean Windows) and turn every Korean argument into surrogates (QA-SA-017).
+    return [sys.executable, '-I', '-X', 'utf8', '-S', '-B', '-c', script, json.dumps([str(p) for p in paths]),
             'module' if module else 'path', target, *args]
