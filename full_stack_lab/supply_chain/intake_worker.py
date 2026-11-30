@@ -221,6 +221,42 @@ def repository_license(report: Path, prefix: str = "") -> dict | None:
     return {"spdx": " AND ".join(sorted(found)), "files": sorted(set(found.values())), "source": "trivy"} if found else None
 
 
+# Trove classifiers that name one SPDX licence; anything else stays unread rather than guessed.
+CLASSIFIER_SPDX = {"MIT License": "MIT", "Apache Software License": "Apache-2.0", "BSD License": "BSD-3-Clause",
+                   "ISC License (ISCL)": "ISC", "Mozilla Public License 2.0 (MPL 2.0)": "MPL-2.0",
+                   "GNU General Public License v3 (GPLv3)": "GPL-3.0-only",
+                   "GNU Lesser General Public License v3 (LGPLv3)": "LGPL-3.0-only", "The Unlicense (Unlicense)": "Unlicense"}
+
+
+def declared_license(checkout: Path) -> dict | None:
+    """The licence the package metadata at the repository root declares, when there is no licence file.
+
+    pyproject.toml ([project] license as a string or {text}, or a single License :: classifier) and
+    package.json (license). A {file} reference is left to the licence-file scan.
+    """
+    try:
+        import tomllib
+        project = tomllib.loads((checkout / "pyproject.toml").read_text(encoding="utf-8")).get("project") or {}
+    except (OSError, ValueError):
+        project = {}
+    value = project.get("license")
+    text = value if isinstance(value, str) else value.get("text") if isinstance(value, dict) else None
+    if not text:
+        named = {CLASSIFIER_SPDX.get(c.rsplit("::", 1)[-1].strip()) for c in project.get("classifiers") or []
+                 if isinstance(c, str) and c.startswith("License ::")} - {None}
+        text = named.pop() if len(named) == 1 else None
+    if isinstance(text, str) and text.strip() and len(text) <= 100:
+        return {"spdx": text.strip(), "files": ["pyproject.toml"], "source": "pyproject"}
+    try:
+        package = json.loads((checkout / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        package = {}
+    text = package.get("license") if isinstance(package, dict) else None
+    if isinstance(text, str) and text.strip() and len(text) <= 100:
+        return {"spdx": text.strip(), "files": ["package.json"], "source": "package.json"}
+    return None
+
+
 def validate(connection, request: dict) -> None:
     request_id = str(request["id"])
     url = request["repository_url"]
@@ -327,7 +363,8 @@ def validate(connection, request: dict) -> None:
     connection.execute(
         "UPDATE mcp_intake_requests SET provenance=%s WHERE id=%s AND status='VALIDATING'",
         (Jsonb({"kind": "source", "source_url": url, "version": commit, "version_immutable": True,
-                "license": repository_license(trivy, "" if scan_root == checkout else "source/"), "artifact": artifact,
+                "license": (repository_license(trivy, "" if scan_root == checkout else "source/")
+                            or declared_license(checkout)), "artifact": artifact,
                 "supplier_metadata": supplier_metadata(checkout, url, commit),
                 "recorded_at": datetime.now(UTC).isoformat(timespec="seconds")}), request["id"]))
     note = (f"격리 검증 완료 · SBOM 구성요소 {components}개 · "

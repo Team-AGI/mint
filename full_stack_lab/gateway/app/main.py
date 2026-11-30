@@ -1238,7 +1238,7 @@ class AlertRecipient(StrictModel):
 
 
 class AlertRecipients(StrictModel):
-    primary: AlertRecipient
+    primary: AlertRecipient | None  # None removes every recipient (a secondary contact needs a primary one)
     secondary: AlertRecipient | None = None
 
 
@@ -1250,6 +1250,8 @@ async def alert_recipients(_: dict = Depends(admin_caller)) -> dict:
 @app.put("/api/ops/alert-recipients")
 async def alert_recipients_update(request: AlertRecipients, user: dict = Depends(admin_caller)) -> dict:
     try:
+        if request.primary is None:
+            return await alert_delivery.clear_recipients(user["principal"])
         return await alert_delivery.set_recipients(request.primary.model_dump(),
                                                    request.secondary.model_dump() if request.secondary else None, user["principal"])
     except ValueError as exc:

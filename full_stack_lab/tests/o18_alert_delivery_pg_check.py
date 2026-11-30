@@ -142,7 +142,10 @@ async def scenarios(first: Receiver, upper: Receiver) -> None:
     first.status = 503
     bad = await alert_delivery.send_test("primary", "lab-admin")
     stored = await db.fetch_one("SELECT last_test_ok FROM alert_recipients WHERE tier='primary'")
-    CHECKS.ok("failed test send is reported", bad["ok"] is False and bad["error"] == "HTTP-503" and stored["last_test_ok"] is False)
+    CHECKS.ok("failed test send is reported", bad["ok"] is False and "HTTP 503" in bad["error"] and stored["last_test_ok"] is False)
+    # The reason is for the person who typed the address, not the resolver's class name (QA-SA-008).
+    CHECKS.ok("an unknown host reads as an address problem",
+              "호스트를 찾을 수 없습니다" in alert_delivery.send_error(__import__("socket").gaierror(-2, "Name or service not known")))
 
     # No upper contact: a failed primary stays a console problem.
     await alert_delivery.set_recipients({"name": "보안 담당자", "url": None}, None, "lab-admin")
@@ -164,6 +167,10 @@ async def main() -> int:
     finally:
         first.httpd.shutdown()
         upper.httpd.shutdown()
+    cleared = await alert_delivery.clear_recipients("lab-admin")
+    left = await db.fetch_one("SELECT count(*) AS n FROM alert_deliveries WHERE delivered_at IS NULL AND failed_at IS NULL")
+    CHECKS.ok("recipients can be removed and waiting deliveries stop (QA-SA-009)",
+              cleared == {"primary": None, "secondary": None} and left["n"] == 0, cleared=cleared)
     return CHECKS.finish()
 
 

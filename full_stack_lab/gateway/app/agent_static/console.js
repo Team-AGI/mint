@@ -1673,7 +1673,7 @@ async function showServer(id) {
       ${tools.map((t) => { const [lastUse, deadline, sunsetStatus] = toolSunsetRow(id, t.name); const blocked = (registration?.blocked_tools || []).includes(t.name);
         return html`<tr><td><code>${t.name}</code>${registration?.intake_id && registration.tools?.[t.name] ? html`<div class="row-actions"><button class="btn sm ${blocked ? "" : "danger"}" type="button" data-act="tool-block" data-id="${s.id}" data-tool="${t.name}" data-blocked="${blocked ? "" : "1"}">${blocked ? "차단 해제" : "차단"}</button></div>` : ""}</td><td>${chip({ r: "allow", w: "alert", x: "block" }[t.action] || "", ACTION[t.action] || t.action)}</td>
         <td>${blocked ? chip("block", "차단") : !t.enabled ? (registration?.tools?.[t.name] ? chip("block", "범위 미심사") : chip("outline", "미승인")) : t.contract_ok ? chip("allow", "일치") : chip("alert", "불일치")}</td>
-        <td>${lastUse}</td><td>${deadline}</td><td>${sunsetStatus}</td></tr>`; })}</tbody></table>
+        <td>${lastUse}</td><td>${deadline}</td><td>${blocked ? chip("block", "사용 불가") : sunsetStatus}</td></tr>`; })}</tbody></table>
       ${registration ? scopeTable(registration.tools, registration.tool_reviews, registration.data_class, registration.intake_id ? s.id : null, registration.address_tools || []) : ""}</div>` },
     { key: "audience", label: "사용 대상", body: html`${kv([["대상", registration?.intake_id ? audienceText(registration.allowed_principals) : "—"]])}
       ${rels.length ? html`<h3>이용 관계</h3>${kv(rels.map((u) => [u.purpose, html`${u.organization} · ${(REL_STATUS[u.status] || [, u.status])[1]}
@@ -2088,6 +2088,16 @@ ROUTES.endpoints = async (_, tab, query = new URLSearchParams()) => {
   };
 };
 
+// Why a PC is held and what follows from it, above the individual check results.
+function quarantineNotice(r, events) {
+  if (r.managed_state !== "quarantined") return "";
+  const last = events.find((e) => e.kind === "quarantined")?.detail || {};
+  const files = last.mismatched_files || last.files || [];
+  return html`<div class="note bad"><b>이 PC는 격리되어 MCP 호출이 모두 차단됩니다.</b>
+    ${files.length ? html`<span class="sub">관리 설정 파일이 MINT가 배포한 내용과 다릅니다: ${files.join(", ")}. 같은 PC에서 다른 관리 도구가 이 파일을 고치고 있지 않은지 확인하고, 키트를 다시 설치한 뒤 「활성화」를 누르세요.</span>`
+      : html`<span class="sub">아래 점검 결과에서 미충족 항목을 확인하고, 원인을 해결한 뒤 「활성화」를 누르세요.</span>`}</div>`;
+}
+
 async function showEndpoint(id) {
   const seq = routeSeq, detail = ++detailSeq;
   const [inv, net] = await Promise.all([gw(`endpoint/inventory?${new URLSearchParams({ endpoint: id })}`), gw("endpoint/network-quality").catch(() => null)]);
@@ -2099,7 +2109,7 @@ async function showEndpoint(id) {
   rememberDetail(id, "endpoint-device");
   openDrawer(r.hostname || id, html`<div class="row-actions">${endpointState(r)} ${device ? statusPair(device) : chip("outline", "관찰만")}
       ${endpointActions(r)}${r.status === "revoked" ? chip("outline", "등록 해제됨") : html`<button class="btn sm danger" type="button" data-act="device-revoke" data-id="${id}">등록 해제</button>`}</div>`, [
-    { key: "checks", label: "통제 점검", body: html`<div class="stack">${kv([["사용자", r.owner || "—"], ["PC 계정", device?.account || r.local_username || "—"],
+    { key: "checks", label: "통제 점검", body: html`<div class="stack">${quarantineNotice(r, events)}${kv([["사용자", r.owner || "—"], ["PC 계정", device?.account || r.local_username || "—"],
         ["엔드포인트 ID", html`<code>${id}</code> <button class="btn sm" type="button" data-act="copy-id" data-value="${id}">복사</button>`],
         ["마지막 보고", r.last_seen_at ? `${when(r.last_seen_at, { year: true, seconds: true })} · ${ago(r.last_seen_at)}` : "—"],
         ["플랫폼", r.platform || "—"], ["관리 방식", MANAGED_MODE[device?.mode] || "—"],
@@ -3677,20 +3687,22 @@ const ACTIONS = {
   },
   async "alert-recipients"(el) {
     const fd = await ask({ title: "경보 수신처 설정", confirm: "저장", fields: html`
-      <p class="small muted">웹훅 주소는 HTTPS만 사용할 수 있습니다. 주소를 비워 두면 저장된 주소를 유지합니다. 상위 연락처 이름을 비우면 상위 연락처를 삭제합니다.</p>
-      ${field.text("primary_name", "1차 담당자 이름", 'required maxlength="60"', el.dataset.primary)}
+      <p class="small muted">웹훅 주소는 HTTPS만 사용할 수 있습니다. 주소를 비워 두면 저장된 주소를 유지합니다. 상위 연락처 이름을 비우면 상위 연락처를, 1차 담당자 이름을 비우면 수신처를 모두 삭제합니다. 저장하면 최근 24시간 안의 확인하지 않은 경보부터 이 수신처로 전달합니다.</p>
+      ${field.text("primary_name", "1차 담당자 이름", 'maxlength="60"', el.dataset.primary)}
       ${field.text("primary_url", "1차 담당자 웹훅 주소", 'maxlength="500" placeholder="https://"')}
       ${field.text("secondary_name", "상위 연락처 이름", 'maxlength="60"', el.dataset.secondary)}
       ${field.text("secondary_url", "상위 연락처 웹훅 주소", 'maxlength="500" placeholder="https://"')}` });
     if (!fd) return;
     const entry = (key) => ({ name: fd.get(`${key}_name`).trim(), url: fd.get(`${key}_url`).trim() || null });
-    await gw("ops/alert-recipients", { method: "PUT", body: { primary: entry("primary"), secondary: entry("secondary").name ? entry("secondary") : null } });
-    toast("경보 수신처를 저장했습니다.");
+    const primary = entry("primary");
+    await gw("ops/alert-recipients", { method: "PUT", body: primary.name
+      ? { primary, secondary: entry("secondary").name ? entry("secondary") : null } : { primary: null, secondary: null } });
+    toast(primary.name ? "경보 수신처를 저장했습니다." : "경보 수신처를 삭제했습니다.");
     reload();
   },
   async "alert-test"(el) {
     const result = await gw("ops/alert-recipients/test", { method: "POST", body: { tier: el.dataset.tier } });
-    toast(result.ok ? "시험 경보를 전달했습니다." : `시험 경보를 전달하지 못했습니다. (${result.error})`, !result.ok);
+    toast(result.ok ? "시험 경보를 전달했습니다." : `시험 경보를 전달하지 못했습니다. ${result.error}`, !result.ok);
     reload();
   },
   "alerts-ack-all"() {
@@ -4102,6 +4114,12 @@ const ACTIONS = {
       if ((form.dataset.discoveryGeneration || "0") !== generation || form.elements.endpoint_url.value.trim() !== endpoint) return;
       form.querySelector("[data-requested-tools]").innerHTML = String(requestedToolList(found.tools));
       form.dataset.discoveredEndpoint = endpoint;
+      // An earlier "도구 선택 필요" or address error no longer applies once the tools are in.
+      for (const name of ["endpoint_url", "requested_tool"]) {
+        const error = form.querySelector(`[data-field-error="${name}"]`);
+        if (error) error.textContent = "";
+      }
+      form.elements.endpoint_url.setAttribute("aria-invalid", "false");
       intakeStatus(form, found.tools.length ? "도구 조회 완료" : "도구 없음");
     } catch (error) {
       if ((form.dataset.discoveryGeneration || "0") === generation) intakeStatus(form, "도구 조회 실패", "endpoint_url");
@@ -4454,11 +4472,15 @@ const FORMS = {
     const intake_kind = fd.get("intake_kind"), remote = intake_kind === "remote-endpoint";
     if (remote && form.dataset.discoverBusy === "true") { intakeStatus(form, "도구 조회 중"); return; }
     const address = remote ? "endpoint_url" : "repository_url";
-    const target = String(fd.get(address) || "").trim(), tools = fd.getAll("requested_tool");
+    const target = String(fd.get(address) || "").trim();
     if (!target) { intakeStatus(form, "주소 입력 필요", address); return; }
-    if (remote && (form.dataset.discoveredEndpoint !== target || !tools.length)) {
-      intakeStatus(form, "도구 선택 필요", "requested_tool"); return;
+    // The applicant gives the address and the purpose; the tools are looked up here, all selected.
+    if (remote && form.dataset.discoveredEndpoint !== target) {
+      await ACTIONS["intake-discover"](form.querySelector('[data-act="intake-discover"]'));
+      if (form.dataset.discoveredEndpoint !== target) return;  // the lookup's own status says why
     }
+    const tools = new FormData(form).getAll("requested_tool");
+    if (remote && !tools.length) { intakeStatus(form, "도구 선택 필요", "requested_tool"); return; }
     const body = { intake_kind, [address]: target, purpose: String(fd.get("purpose")).trim() };
     for (const key of ["display_name", "requested_transport", "data_class", "endpoint_request_id"]) {
       const value = String(fd.get(key) || "").trim();
@@ -4830,7 +4852,9 @@ async function boot() {
   mobile.addEventListener("change", () => setNavCollapsed(mobile.matches || localStorage.getItem(NAV_KEY) === "true"));
   window.addEventListener("hashchange", route);
   await route();
-  if (viewer.kit && viewer.managed_required && !(viewer.managed_devices || []).some((d) => d.status === "active" && d.managed_state === "active")) {
+  // The install guide opens only for a person with no connected PC. A PC that is connected but held (quarantined or
+  // waiting for activation) needs an administrator, not a reinstall; the "내 PC 연결" card says so.
+  if (viewer.kit && viewer.managed_required && !(viewer.managed_devices || []).some((d) => d.status === "active")) {
     ACTIONS["pc-kit"]();
   }
   refreshBadges(); setInterval(refreshBadges, 30000);

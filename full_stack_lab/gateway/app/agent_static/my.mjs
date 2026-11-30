@@ -43,7 +43,9 @@ const deviceCard = (c) => {
   const delayed = view.state === "active" && view.delayed;
   const label = !best ? "미연결" : delayed ? "보고 지연" : c.MANAGED_STATE[view.state] || "—";
   const tone = view.state === "active" && !delayed ? "" : "alert";
-  const report = best ? `${best.hostname ? `${best.hostname} · ` : ""}${view.at ? `최근 보고 ${c.ago(view.at)}` : "보고 없음"}` : "";
+  const held = { quarantined: "관리자가 확인하기 전까지 MCP를 쓸 수 없습니다. 관리자에게 알려 주세요.",
+    pending: "관리자의 활성화를 기다리는 중입니다." }[view.state];
+  const report = best ? (held || `${best.hostname ? `${best.hostname} · ` : ""}${view.at ? `최근 보고 ${c.ago(view.at)}` : "보고 없음"}`) : "";
   return c.html`<div class="kpi ${tone}"><div class="label">내 PC 연결</div><div class="value">${label}</div>
     <div class="foot"><span class="delta">${report}</span>${c.viewer.kit ? c.html`<button class="btn sm" type="button" data-act="pc-kit">연결 설정</button>` : ""}</div></div>`;
 };

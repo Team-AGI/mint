@@ -105,6 +105,27 @@ async def set_recipients(primary: dict, secondary: dict | None, actor: str) -> d
     return await recipients()
 
 
+async def clear_recipients(actor: str) -> dict:
+    """No recipient at all: pending deliveries stop and the console shows the unset state again."""
+    async with db.transaction() as connection:
+        await connection.execute("DELETE FROM alert_recipients")
+        # Deliveries still waiting had nowhere left to go; delivered and failed ones stay as the record.
+        await connection.execute("DELETE FROM alert_deliveries WHERE delivered_at IS NULL AND failed_at IS NULL")
+    LOG.info("alert recipients removed by %s", actor)
+    return await recipients()
+
+
+# What a person can act on, instead of the resolver's or socket library's own class name.
+SEND_ERRORS = {"gaierror": "웹훅 주소의 호스트를 찾을 수 없습니다. 주소를 확인하세요.",
+               "TimeoutError": "웹훅 주소가 응답하지 않습니다(시간 초과).", "timeout": "웹훅 주소가 응답하지 않습니다(시간 초과).",
+               "ConnectionRefusedError": "웹훅 주소가 연결을 거부했습니다.", "SSLCertVerificationError": "웹훅 주소의 인증서를 확인할 수 없습니다.",
+               "SSLError": "웹훅 주소와 보안 연결을 맺지 못했습니다."}
+
+
+def send_error(exc: Exception) -> str:
+    return SEND_ERRORS.get(type(exc).__name__, "웹훅 주소로 보내지 못했습니다. 주소와 수신 서버 상태를 확인하세요.")
+
+
 async def send_test(tier: str, actor: str) -> dict:
     row = await db.fetch_one("SELECT display_name,webhook_url FROM alert_recipients WHERE tier=%s", (tier,))
     if not row:
@@ -112,9 +133,9 @@ async def send_test(tier: str, actor: str) -> dict:
     text = f"[MINT 시험 경보] 경보 수신처 시험입니다. 조치가 필요한 경보가 아닙니다.\n수신처: {row['display_name']} ({TIERS[tier]})\n시험자: {actor}"
     try:
         status = await asyncio.to_thread(send, row["webhook_url"], text)
-        ok, error = 200 <= status < 300, None if 200 <= status < 300 else f"HTTP-{status}"
+        ok, error = 200 <= status < 300, None if 200 <= status < 300 else f"수신 서버가 HTTP {status}로 응답했습니다."
     except Exception as exc:
-        ok, error = False, type(exc).__name__
+        ok, error = False, send_error(exc)
     await db.execute("UPDATE alert_recipients SET last_test_at=now(),last_test_ok=%s WHERE tier=%s", (ok, tier))
     return {"tier": tier, "ok": ok, "error": error}
 
