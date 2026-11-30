@@ -70,3 +70,75 @@ CREATE TABLE IF NOT EXISTS disposal_blocks (
   detail jsonb NOT NULL,
   PRIMARY KEY (kind, subject, server_id)
 );
+
+-- POL-O-18: who is told about an alert, and whether the tell reached them. An alert stays
+-- "not acknowledged" until an administrator confirms it in the console.
+ALTER TABLE ops_alerts ADD COLUMN IF NOT EXISTS acked_at timestamptz;
+ALTER TABLE ops_alerts ADD COLUMN IF NOT EXISTS acked_by text;
+
+CREATE TABLE IF NOT EXISTS alert_recipients (
+  tier text PRIMARY KEY CHECK (tier IN ('primary','secondary')),
+  display_name text NOT NULL,
+  webhook_url text NOT NULL,
+  updated_by text,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  last_test_at timestamptz,
+  last_test_ok boolean
+);
+
+CREATE TABLE IF NOT EXISTS alert_deliveries (
+  id bigserial PRIMARY KEY,
+  alert_id bigint NOT NULL REFERENCES ops_alerts(id) ON DELETE CASCADE,
+  tier text NOT NULL CHECK (tier IN ('primary','secondary')),
+  reason text NOT NULL CHECK (reason IN ('new','delivery-failed','unacknowledged')),
+  attempts integer NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  delivered_at timestamptz,
+  failed_at timestamptz,
+  last_error text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (alert_id, tier)
+);
+CREATE INDEX IF NOT EXISTS alert_deliveries_due ON alert_deliveries(next_attempt_at, id)
+  WHERE delivered_at IS NULL AND failed_at IS NULL;
+
+-- POL-O-07: one row per periodic check run, per server checked, and per vulnerability found.
+CREATE TABLE IF NOT EXISTS vuln_scan_runs (
+  id bigserial PRIMARY KEY,
+  started_at timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz,
+  targets integer NOT NULL DEFAULT 0,
+  failed integer NOT NULL DEFAULT 0,
+  unconfirmed integer NOT NULL DEFAULT 0,
+  complete boolean NOT NULL DEFAULT false,
+  kev_ok boolean
+);
+
+CREATE TABLE IF NOT EXISTS vuln_server_checks (
+  run_id bigint NOT NULL REFERENCES vuln_scan_runs(id) ON DELETE CASCADE,
+  server_id text NOT NULL REFERENCES mcp_servers(id),
+  status text NOT NULL CHECK (status IN ('checked','unconfirmed')),
+  reason text,
+  components integer NOT NULL DEFAULT 0,
+  exposed boolean,
+  checked_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (run_id, server_id)
+);
+
+CREATE TABLE IF NOT EXISTS vuln_findings (
+  id bigserial PRIMARY KEY,
+  run_id bigint NOT NULL REFERENCES vuln_scan_runs(id) ON DELETE CASCADE,
+  server_id text NOT NULL REFERENCES mcp_servers(id),
+  package text NOT NULL,
+  version text NOT NULL,
+  vuln_id text NOT NULL,
+  aliases text[] NOT NULL DEFAULT '{}',
+  severity text CHECK (severity IN ('critical','high','medium','low')),
+  exploited boolean,
+  exposed boolean,
+  affected_versions text,
+  checked_at timestamptz NOT NULL DEFAULT now(),
+  confirmed boolean NOT NULL,
+  missing text[] NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS vuln_findings_run ON vuln_findings(run_id, server_id);

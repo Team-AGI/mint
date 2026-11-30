@@ -277,6 +277,9 @@ def normalize_tool_reviews(tools: dict[str, str], reviews: dict | None, reviewer
         purpose, asset = str(item.get("purpose") or "").strip(), str(item.get("asset") or "").strip()
         if not 4 <= len(purpose) <= 200 or not 2 <= len(asset) <= 200:
             raise ValueError(f"{name}: 목적(4자 이상)과 자산(2자 이상)이 필요합니다.")
+        purposes = sorted({str(value).strip() for value in item.get("purposes") or [] if str(value).strip()} - {purpose})
+        if len(purposes) > 10 or not all(4 <= len(value) <= 200 for value in purposes):
+            raise ValueError(f"{name}: 추가 전송 목적은 4자 이상 200자 이하로 10개까지 적으세요.")
         destinations = sorted({str(value).strip().lower() for value in item.get("destinations") or [] if str(value).strip()})
         if len(destinations) > 10 or not all(DESTINATION.fullmatch(value) for value in destinations):
             raise ValueError(f"{name}: 외부 목적지는 호스트 이름 10개 이하로 적으세요.")
@@ -295,6 +298,16 @@ def normalize_tool_reviews(tools: dict[str, str], reviews: dict | None, reviewer
                             "inputs": inputs, "mask": bool(item.get("mask")), "grade": grade,
                             "accepts_from": accepts, "consent": bool(item.get("consent")),
                             "reviewed_by": reviewer, "reviewed_at": stamp}
+        # POL-E-17: the window volume a tool may deliver to one person; absent means the gateway default.
+        for field, ceiling in (("window_document_limit", 1_000_000), ("window_minutes", 1440)):
+            if item.get(field) is not None:
+                if type(item[field]) is not int or not 1 <= item[field] <= ceiling:
+                    raise ValueError(f"{name}: {field}는 1 이상 {ceiling} 이하의 정수여야 합니다.")
+                normalized[name][field] = item[field]
+        if item.get("confirm"):
+            normalized[name]["confirm"] = True  # POL-E-20: every call of this tool needs the requester's own confirmation
+        if purposes:
+            normalized[name]["purposes"] = purposes  # absent for a tool with one purpose, so earlier records read the same
         if item.get("open_addresses"):
             normalized[name]["open_addresses"] = True  # 도입 승인 기본 통과: 주소는 HTTPS만 묻고 전송 정책이 판정한다
         normalized[name].update(high_impact.normalize(item))

@@ -30,7 +30,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from pydantic import model_serializer
 
-from . import db, local_jobs, output_contract, pac, registry, tool_sunset, upstream_sessions
+from . import call_replay, db, local_jobs, output_contract, pac, registry, self_confirm, tool_sunset, upstream_sessions
 from .agent_contract import authenticated_user
 from .core import execute_call, response_disposition
 
@@ -214,6 +214,7 @@ def _render(outcome: dict, protocol_version: str | None = None) -> types.CallToo
     gateway = {
         "decision": decision, "policy_id": outcome.get("policy_id"), "decision_id": outcome.get("decision_id"),
         "trace_id": outcome.get("trace_id"), "approval_id": outcome.get("approval_id"),
+        "confirmation_id": outcome.get("confirmation_id"),
         "data_class": outcome.get("data_class"), "action": outcome.get("action"),
         "upstream_attempted": bool(outcome.get("upstream_attempted")),
         "upstream_executed": bool(outcome.get("upstream_executed")),
@@ -222,13 +223,14 @@ def _render(outcome: dict, protocol_version: str | None = None) -> types.CallToo
         "response_disposition": response_disposition(outcome),
         "response_withheld": response_disposition(outcome) == "withheld",
         "restrictions_applied": outcome.get("restrictions_applied") or [],
+        **({"replay_of": outcome["result_evidence"].get("replay_of")} if outcome.get("replayed") else {}),
     }
     # The supplier did not answer: the ledger keeps Block (fail-closed), but "차단" reads as a policy refusal
     # and the model then stops or reports a block, so the employee sees an error instead.
     unanswered = decision == "Block" and outcome.get("policy_id") == "MCP-UPSTREAM-001" and not outcome.get("upstream_executed")
     header = f"[MCP Gateway · {'오류' if unanswered else DECISION_LABEL.get(decision, decision)} · {outcome.get('policy_id')}] {outcome.get('reason', '')}"
     result = outcome.get("result")
-    if (outcome.get("upstream_executed") and result and decision in {"Allow", "Alert", "Restrict"}
+    if ((outcome.get("upstream_executed") or outcome.get("replayed")) and result and decision in {"Allow", "Alert", "Restrict"}
             and gateway["response_disposition"] in {"returned", "masked"}):
         result = output_contract.for_protocol(result, protocol_version)
         # The tool's own output comes first. A notice at the top of an allowed result
@@ -252,6 +254,9 @@ def _render(outcome: dict, protocol_version: str | None = None) -> types.CallToo
     if decision == "Approval":
         text = (f"{header}\n관리자 승인이 필요합니다. 승인 요청 ID {outcome.get('approval_id')}. 아직 실행하지 않았습니다. "
                 "승인 완료를 확인한 뒤 같은 작업을 다시 요청하세요. 승인된 범위·기간 안에서 현재 정책을 다시 검사한 뒤 실행합니다.")
+    elif outcome.get("confirmation_id"):
+        text = (f"{header}\n아직 실행하지 않았습니다. 사용자에게 확인 화면에서 본인 확인을 요청하세요: {self_confirm.confirm_url()}\n"
+                "확인한 내용과 똑같은 요청만 한 번 실행됩니다.")
     elif gateway["response_withheld"]:
         text = (f"{header}\n도구는 공급자에서 이미 실행됐고 결과만 반환하지 않았습니다. "
                 "쓰기·전송 효과는 이 보류로 되돌려지지 않습니다.")
@@ -289,6 +294,9 @@ def build_mcp() -> Server:
                 payload = {
                     "server_id": server_id, "tool": tool, "arguments": dict(params.arguments or {}),
                     "_response_protocol": getattr(ctx, "protocol_version", None),
+                    "idempotency_key": call_replay.explicit_key(params.meta),
+                    # params._meta: where a harness states the purpose of a transfer (POL-E-08).
+                    "request_meta": params.meta if isinstance(params.meta, dict) else {},
                     "user_token": user["principal"], "client": _client_context(ctx, user), "transport_claims": user.get("claims") or {},
                 }
                 outcome = await execute_call(payload)

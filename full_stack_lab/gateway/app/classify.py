@@ -74,6 +74,7 @@ class Classification:
     dlp: list[str] = field(default_factory=list)
     restrictable: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    intent: str = ""  # "permission_change" for a tool that changes who may access or approve something (POL-E-04)
 
     @property
     def data_class(self) -> str:
@@ -152,6 +153,12 @@ def _luhn(digits: str) -> bool:
         total += n
         alt = not alt
     return total % 10 == 0
+
+
+def credential_labels(labels: list[str]) -> list[str]:
+    """The secret-detection labels among a call's DLP labels (personal-data labels are not credentials)."""
+    return sorted(label for label in labels
+                  if label in SECRET_PATTERNS or label == "password-assignment" or label.startswith("gitleaks:"))
 
 
 def dlp_scan(*values: Any) -> list[str]:
@@ -807,6 +814,24 @@ EXTRACTORS = {
 }
 
 
+_NAME_WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+_PERMISSION_VERBS = {"add", "invite", "grant", "revoke", "remove", "share", "unshare", "transfer", "assign",
+                     "promote", "demote", "set", "update", "change", "create", "delete", "approve"}
+_PERMISSION_OBJECTS = {"collaborator", "collaborators", "member", "members", "permission", "permissions", "role", "roles",
+                       "access", "acl", "invitation", "invitations", "owner", "owners", "approval", "approvals",
+                       "reviewer", "reviewers", "sharing"}
+_PERMISSION_ALONE = {"share", "unshare", "invite", "grant", "revoke", "approve"}
+
+
+def permission_intent(tool: str, arguments: dict) -> bool:
+    """Whether a call changes who may access or approve something: collaborators, roles, sharing, invitations,
+    approvals. Read from the tool name, and from a review submitted as an approval."""
+    words = {w.lower() for w in _NAME_WORDS.findall(tool or "")}
+    if words & _PERMISSION_ALONE or (words & _PERMISSION_VERBS and words & _PERMISSION_OBJECTS):
+        return True
+    return isinstance(arguments.get("event"), str) and arguments["event"].upper() == "APPROVE" and "review" in words
+
+
 def classify(server: str, tool: str, arguments: dict | None, principal: str = "") -> Classification:
     base = registry.approved_tools(server).get(tool, "x")
     cls = Classification(server=server, tool=tool, base_action=base, action=base)
@@ -825,6 +850,8 @@ def classify(server: str, tool: str, arguments: dict | None, principal: str = ""
     except Exception as exc:  # classification must never make a call look safer
         cls.resources = [Resource("unclassified", f"{server}:{tool}", "important")]
         cls.escalate("x", f"분류 실패: {type(exc).__name__}")
+    if permission_intent(tool, args):
+        cls.intent = "permission_change"
     if any(d.category == "infrastructure" for d in cls.destinations):
         cls.notes.append("내부 인프라 주소를 목적지로 지정(SSRF)")
     if cls.dlp and cls.action == "x":

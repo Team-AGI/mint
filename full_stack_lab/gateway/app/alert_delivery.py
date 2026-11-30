@@ -1,0 +1,258 @@
+"""POL-O-18: deliver alerts to the designated contact by webhook, retry, and escalate to the upper contact.
+
+An alert reaches the primary contact first. If that delivery has not succeeded, or has succeeded but nobody
+acknowledged the alert in the console within the escalation window, the same alert goes to the secondary contact.
+Argument values and document contents never enter a message: the text is built from a fixed set of evidence keys.
+"""
+from __future__ import annotations
+
+import asyncio
+import http.client
+import json
+import logging
+import os
+import ssl
+from urllib.parse import urlsplit
+
+from . import db, review
+
+LOG = logging.getLogger(__name__)
+ESCALATE_SECONDS = int(os.getenv("ALERT_ESCALATE_SECONDS", "900"))
+MAX_ATTEMPTS = int(os.getenv("ALERT_MAX_ATTEMPTS", "6"))
+TIERS = {"primary": "1차 담당자", "secondary": "상위 연락처"}
+SEVERITY = {"critical": "치명", "high": "높음", "medium": "보통", "low": "낮음"}
+# kind -> (name, severity, procedure, console path template)
+KINDS = {
+    "new-tool": ("새 도구 발견", "high",
+                 "콘솔 → 서버 → 해당 서버 → 도구·범위에서 새 도구를 검토하십시오. 의심되면 「긴급 중지」를 누르십시오.", "#/servers/{server_id}"),
+    "unapproved-connection": ("미승인 연결", "high",
+                              "콘솔 → 호출·감사 → 경보에서 대상 서버와 사용자를 확인하고, 필요하면 서버 상세에서 「긴급 중지」를 누르십시오.", "#/activity?t=alerts"),
+    "call-burst": ("호출 급증", "high",
+                   "콘솔 → 서버 → 해당 서버 → 호출 추이에서 급증 원인을 조사하십시오. 의도하지 않은 호출이면 「긴급 중지」를 누르십시오.", "#/servers/{server_id}"),
+    "unapproved-endpoint-mcp": ("미등록 MCP 사용", "high",
+                                "콘솔 → 엔드포인트 → 미등록 MCP에서 항목을 확인하고, 사용 대상이 아니면 해당 PC 사용자에게 설정 제거를 요청하십시오.", "#/endpoints?t=shadow"),
+    "endpoint-quarantined": ("엔드포인트 격리", "high",
+                             "콘솔 → 엔드포인트 → 기기에서 격리 사유를 확인하고, 원인을 해소한 뒤 복구하십시오.", "#/endpoints?t=devices"),
+    "incident-deadline": ("사고 보고 기한 임박", "high",
+                          "콘솔 → 호출·감사 → 사고 보고에서 기한과 필요한 증빙을 확인하십시오.", "#/activity?t=incidents"),
+    "policy-self-test-failed": ("정책 점검 실패", "high",
+                                "콘솔 → 정책에서 정책 엔진 상태를 확인하고 배포 정책과 일치하는지 점검하십시오.", "#/policy"),
+    "package-vulnerability": ("패키지 취약점", "high",
+                              "콘솔 → 서버 → 공급망에서 영향 서버를 확인하고, 패치가 없으면 「긴급 중지」 또는 접근 제한으로 위험을 낮추십시오.", "#/servers?t=supply"),
+}
+DEFAULT_KIND = ("위험 경보", "medium", "콘솔 → 호출·감사 → 경보에서 내용을 확인하고 필요하면 서버를 「긴급 중지」하십시오.", "#/activity?t=alerts")
+
+
+def _config_allowed(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        _ = parts.port
+    except ValueError:
+        return False
+    loopback = (os.getenv("ALERT_ALLOW_LOOPBACK_HTTP") == "1" and parts.scheme == "http"
+                and parts.hostname in {"localhost", "127.0.0.1", "::1"})
+    return bool((parts.scheme == "https" or loopback) and parts.hostname and not parts.username
+                and not parts.password and not parts.fragment)
+
+
+def mask(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.hostname}/…"
+
+
+def send(url: str, text: str) -> int:
+    parts = urlsplit(url)
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    if parts.scheme == "https":
+        connection = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=5, context=ssl.create_default_context())
+    else:
+        connection = http.client.HTTPConnection(parts.hostname, parts.port, timeout=5)
+    try:
+        connection.request("POST", path, body=json.dumps({"text": text}, ensure_ascii=False).encode(),
+                           headers={"Content-Type": "application/json"})
+        return connection.getresponse().status
+    finally:
+        connection.close()
+
+
+async def recipients() -> dict:
+    rows = {r["tier"]: r for r in await db.fetch_all("SELECT * FROM alert_recipients")}
+    return {tier: ({"name": r["display_name"], "url": mask(r["webhook_url"]), "updated_at": r["updated_at"],
+                    "last_test_at": r["last_test_at"], "last_test_ok": r["last_test_ok"]} if (r := rows.get(tier)) else None)
+            for tier in TIERS}
+
+
+async def set_recipients(primary: dict, secondary: dict | None, actor: str) -> dict:
+    existing = {r["tier"]: r for r in await db.fetch_all("SELECT tier,webhook_url FROM alert_recipients")}
+    wanted = {"primary": primary, "secondary": secondary}
+    rows = {}
+    for tier, item in wanted.items():
+        if item is None:
+            continue
+        url = (item.get("url") or "").strip() or (existing.get(tier) or {}).get("webhook_url", "")
+        if not _config_allowed(url):
+            raise ValueError("웹훅 주소는 HTTPS 주소여야 합니다.")
+        rows[tier] = (item["name"].strip(), url)
+    async with db.transaction() as connection:
+        for tier, (name, url) in rows.items():
+            await connection.execute(
+                """INSERT INTO alert_recipients(tier,display_name,webhook_url,updated_by) VALUES (%s,%s,%s,%s)
+                   ON CONFLICT (tier) DO UPDATE SET display_name=EXCLUDED.display_name,webhook_url=EXCLUDED.webhook_url,
+                     updated_by=EXCLUDED.updated_by,updated_at=now(),last_test_at=NULL,last_test_ok=NULL""",
+                (tier, name, url, actor))
+        if secondary is None:
+            await connection.execute("DELETE FROM alert_recipients WHERE tier='secondary'")
+    return await recipients()
+
+
+async def send_test(tier: str, actor: str) -> dict:
+    row = await db.fetch_one("SELECT display_name,webhook_url FROM alert_recipients WHERE tier=%s", (tier,))
+    if not row:
+        raise LookupError("수신처가 설정되지 않았습니다.")
+    text = f"[MINT 시험 경보] 경보 수신처 시험입니다. 조치가 필요한 경보가 아닙니다.\n수신처: {row['display_name']} ({TIERS[tier]})\n시험자: {actor}"
+    try:
+        status = await asyncio.to_thread(send, row["webhook_url"], text)
+        ok, error = 200 <= status < 300, None if 200 <= status < 300 else f"HTTP-{status}"
+    except Exception as exc:
+        ok, error = False, type(exc).__name__
+    await db.execute("UPDATE alert_recipients SET last_test_at=now(),last_test_ok=%s WHERE tier=%s", (ok, tier))
+    return {"tier": tier, "ok": ok, "error": error}
+
+
+def _clip(value, limit=120):
+    return str(value)[:limit]
+
+
+def message(alert: dict, tier: str, name: str, reason: str, primary_name: str | None) -> str:
+    e = alert.get("evidence") or {}
+    title, default_severity, procedure, path = KINDS.get(alert["kind"], DEFAULT_KIND)
+    severity = SEVERITY.get(e.get("severity") if e.get("severity") in SEVERITY else default_severity)
+    server = alert.get("server_name") or e.get("label") or e.get("server_id") or e.get("hostname") or "확인 불가"
+    tool = e.get("tool_name") or e.get("tool") or ", ".join(map(str, (e.get("added") or [])[:10])) or e.get("package")
+    detail = [e.get("package") and f"{e['package']} {e.get('version') or ''}".strip(), e.get("vuln_id"),
+              e.get("channel"), e.get("place"), *(f"{f} 변경" for f in (e.get("files") or [])[:5]),
+              e.get("policy_id")]
+    public = os.getenv("GATEWAY_PUBLIC_URL", os.getenv("IDP_ISSUER", "")).rstrip("/")
+    link = f"{public}/workspace{path.format(server_id=e.get('server_id') or '')}" if public else "콘솔 주소가 설정되지 않았습니다."
+    lines = []
+    if tier == "secondary":
+        why = "1차 담당자에게 전달하지 못해" if reason == "delivery-failed" else "1차 담당자가 시간 안에 확인하지 않아"
+        lines.append(f"[상위 전달] {why} 전달합니다." + (f" 1차 담당자: {primary_name}" if primary_name else ""))
+    lines += [f"[MINT 경보] {title} · 심각도 {severity}",
+              f"서버·도구: {_clip(server)}" + (f" · {_clip(tool)}" if tool else ""),
+              "사유: " + (" · ".join(_clip(x) for x in detail if x) or title),
+              f"담당자: {name} ({TIERS[tier]})", f"조치 절차: {procedure}", f"콘솔: {link}",
+              "확인: 콘솔 → 호출·감사 → 경보에서 「확인」을 누르면 상위 전달이 중지됩니다."]
+    return "\n".join(lines)
+
+
+async def _enqueue(recipient_tiers: set) -> None:
+    if "primary" in recipient_tiers:
+        await db.execute(
+            """INSERT INTO alert_deliveries(alert_id,tier,reason)
+               SELECT a.id,'primary','new' FROM ops_alerts a
+                WHERE NOT a.synthetic AND a.acked_at IS NULL AND a.created_at>now()-interval '1 day'
+               ON CONFLICT DO NOTHING""")
+    if "secondary" in recipient_tiers:
+        await db.execute(
+            """INSERT INTO alert_deliveries(alert_id,tier,reason)
+               SELECT d.alert_id,'secondary',CASE WHEN d.delivered_at IS NULL THEN 'delivery-failed' ELSE 'unacknowledged' END
+                 FROM alert_deliveries d JOIN ops_alerts a ON a.id=d.alert_id
+                WHERE d.tier='primary' AND a.acked_at IS NULL AND d.created_at>now()-interval '1 day'
+                  AND (d.failed_at IS NOT NULL OR d.created_at<now()-make_interval(secs=>%s))
+               ON CONFLICT DO NOTHING""", (ESCALATE_SECONDS,))
+
+
+async def deliver_one() -> bool:
+    async with db.transaction() as connection:
+        row = await (await connection.execute(
+            """SELECT d.*,r.display_name,r.webhook_url,a.kind,a.evidence,s.display_name AS server_name,
+                      (SELECT display_name FROM alert_recipients WHERE tier='primary') AS primary_name
+                 FROM alert_deliveries d JOIN ops_alerts a ON a.id=d.alert_id
+                 LEFT JOIN alert_recipients r ON r.tier=d.tier
+                 LEFT JOIN mcp_servers s ON s.id=a.evidence->>'server_id'
+                WHERE d.delivered_at IS NULL AND d.failed_at IS NULL AND d.next_attempt_at<=now() AND a.acked_at IS NULL
+                ORDER BY d.next_attempt_at,d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED""")).fetchone()
+        if not row:
+            return False
+        error = None
+        try:
+            if not row["webhook_url"]:
+                raise LookupError
+            text = message(row, row["tier"], row["display_name"], row["reason"], row["primary_name"])
+            status = await asyncio.to_thread(send, row["webhook_url"], text)
+            if not 200 <= status < 300:
+                error = f"HTTP-{status}"
+        except Exception as exc:
+            error = type(exc).__name__
+        if not error:
+            await connection.execute(
+                "UPDATE alert_deliveries SET attempts=attempts+1,last_error=NULL,delivered_at=now() WHERE id=%s", (row["id"],))
+        else:
+            LOG.info("Alert delivery retry alert_id=%s tier=%s error=%s", row["alert_id"], row["tier"], error)
+            final = row["attempts"] + 1 >= MAX_ATTEMPTS
+            await connection.execute(
+                """UPDATE alert_deliveries SET attempts=attempts+1,last_error=%s,
+                          failed_at=CASE WHEN %s THEN now() END,next_attempt_at=now()+make_interval(secs=>%s) WHERE id=%s""",
+                (error, final, min(600, 5 * 2 ** min(row["attempts"], 7)), row["id"]))
+    return True
+
+
+async def sweep() -> None:
+    tiers = {r["tier"] for r in await db.fetch_all("SELECT tier FROM alert_recipients")}
+    await _enqueue(tiers)
+    for _ in range(50):
+        if not await deliver_one():
+            break
+    # A failure in the last attempts can make the primary row final; escalate in the same sweep.
+    await _enqueue(tiers)
+    for _ in range(50):
+        if not await deliver_one():
+            break
+
+
+async def watch() -> None:
+    while True:
+        try:
+            await sweep()
+        except Exception as exc:
+            LOG.warning("Alert delivery worker unavailable: %s", type(exc).__name__)
+        await asyncio.sleep(5)
+
+
+async def health() -> dict:
+    tiers = {r["tier"] for r in await db.fetch_all("SELECT tier FROM alert_recipients")}
+    if "primary" not in tiers:
+        return {"configured": False, "secondary": "secondary" in tiers, "undelivered": 0,
+                "problem": "경보 수신처가 설정되지 않았습니다."}
+    row = await db.fetch_one(
+        """SELECT count(*) AS n FROM ops_alerts a
+            WHERE NOT a.synthetic AND a.acked_at IS NULL AND a.created_at>now()-interval '1 day'
+              AND NOT EXISTS (SELECT 1 FROM alert_deliveries d WHERE d.alert_id=a.id AND d.delivered_at IS NOT NULL)
+              AND EXISTS (SELECT 1 FROM alert_deliveries p WHERE p.alert_id=a.id AND p.tier='primary'
+                           AND (p.failed_at IS NOT NULL OR p.created_at<now()-make_interval(secs=>%s)))""", (ESCALATE_SECONDS,))
+    return {"configured": True, "secondary": "secondary" in tiers, "undelivered": row["n"],
+            "problem": "경보 전달 실패" if row["n"] else None}
+
+
+async def attach(rows: list[dict]) -> None:
+    """Delivery state per alert for the console list."""
+    ids = [r["id"] for r in rows]
+    found: dict[int, list] = {}
+    if ids:
+        for d in await db.fetch_all(
+                """SELECT d.alert_id,d.tier,d.reason,d.attempts,d.created_at,d.delivered_at,d.failed_at,r.display_name AS recipient
+                     FROM alert_deliveries d LEFT JOIN alert_recipients r ON r.tier=d.tier
+                    WHERE d.alert_id=ANY(%s) ORDER BY d.id""", (ids,)):
+            found.setdefault(d.pop("alert_id"), []).append(d)
+    for row in rows:
+        row["deliveries"] = found.get(row["id"], [])
+
+
+async def acknowledge(ids: list[int], actor: str) -> int:
+    done = await db.fetch_all(
+        """UPDATE ops_alerts SET acked_at=now(),acked_by=%s WHERE id=ANY(%s) AND NOT synthetic AND acked_at IS NULL RETURNING id""",
+        (actor, ids))
+    for row in done:
+        await review.record_event("alert-ack", "recorded", "alert", row["id"], actor)
+    return len(done)

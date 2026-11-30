@@ -41,7 +41,7 @@ from .mcp_facade import build_mcp, transport_security
 from .agent_contract import CONSOLE_SCOPE, ResidencyFields, ToolReview, authenticate, authenticated_user
 from .release import build_info, policy_info
 from . import organization_policy
-from . import activity, audit, incidents, registry, residency, retention, review, risk_tier, siem, supplier_assurance, tool_sunset
+from . import activity, alert_delivery, audit, incidents, registry, residency, retention, review, risk_tier, siem, supplier_assurance, tool_sunset, vuln_scan
 
 AGENT_SERVICE_URL = os.getenv("AGENT_SERVICE_URL", "http://agent-service:8000")
 # "오늘" is the operator's day. The DB session runs in UTC, so date_trunc('day', now())
@@ -301,6 +301,8 @@ async def lifespan(_: FastAPI):
     pool_watcher = asyncio.create_task(upstream.maintain_pool())
     operations = asyncio.create_task(ops_response.watch(OPA_URL))
     tombstones = asyncio.create_task(disposal.watch())
+    delivery = asyncio.create_task(alert_delivery.watch())
+    vulnerabilities = asyncio.create_task(vuln_scan.watch())
     from . import litellm_sync
     synchronization = asyncio.create_task(litellm_sync.watch())
     try:
@@ -312,8 +314,11 @@ async def lifespan(_: FastAPI):
         pool_watcher.cancel()
         operations.cancel()
         tombstones.cancel()
+        delivery.cancel()
+        vulnerabilities.cancel()
         synchronization.cancel()
-        await asyncio.gather(watcher, managed_sources, pool_watcher, operations, tombstones, synchronization, return_exceptions=True)
+        await asyncio.gather(watcher, managed_sources, pool_watcher, operations, tombstones, delivery, vulnerabilities,
+                             synchronization, return_exceptions=True)
         await upstream.close_pool()
         await db.close()
 
@@ -945,6 +950,18 @@ async def registry_approve_contract(server_id: str, request: ContractApproval,
         raise HTTPException(502, f"catalog를 다시 읽지 못했습니다: {exc}") from exc
 
 
+@app.post("/api/registry/{server_id}/approve-baseline")
+async def registry_approve_baseline(server_id: str, request: ContractApproval,
+                                    user: dict = Depends(admin_caller)) -> dict:
+    """승인 기준(서버 판본·보안 설정)이 달라져 멈춘 서버를 검토 뒤 새 값으로 채택한다 (POL-O-09)."""
+    try:
+        return await core.approve_baseline(server_id, user["principal"], request.note)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, f"catalog를 다시 읽지 못했습니다: {exc}") from exc
+
+
 @app.post("/api/registry/{server_id}/check")
 async def registry_check(server_id: str, user: dict = Depends(admin_caller)) -> dict:
     """지금 MCP 세션을 열 수 있는지만 본다. 계약·상태·감사는 건드리지 않는다."""
@@ -1213,6 +1230,62 @@ async def audit_events(limit: int = Query(100, ge=1, le=500), filters: dict = De
 async def audit_export(limit: int = Query(500, ge=1, le=5000), filters: dict = Depends(audit_filters),
                        user: dict = Depends(admin_caller)) -> dict:
     return await audit.export(limit=limit, **filters)
+
+
+class AlertRecipient(StrictModel):
+    name: str = Field(min_length=1, max_length=60)
+    url: str | None = Field(default=None, max_length=500)
+
+
+class AlertRecipients(StrictModel):
+    primary: AlertRecipient
+    secondary: AlertRecipient | None = None
+
+
+@app.get("/api/ops/alert-recipients")
+async def alert_recipients(_: dict = Depends(admin_caller)) -> dict:
+    return await alert_delivery.recipients()
+
+
+@app.put("/api/ops/alert-recipients")
+async def alert_recipients_update(request: AlertRecipients, user: dict = Depends(admin_caller)) -> dict:
+    try:
+        return await alert_delivery.set_recipients(request.primary.model_dump(),
+                                                   request.secondary.model_dump() if request.secondary else None, user["principal"])
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+class AlertTest(StrictModel):
+    tier: Literal["primary", "secondary"]
+
+
+@app.post("/api/ops/alert-recipients/test")
+async def alert_recipients_test(request: AlertTest, user: dict = Depends(admin_caller)) -> dict:
+    try:
+        return await alert_delivery.send_test(request.tier, user["principal"])
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+class AlertAck(StrictModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+
+
+@app.post("/api/audit/alerts/ack")
+async def audit_alerts_ack(request: AlertAck, user: dict = Depends(admin_caller)) -> dict:
+    return {"acknowledged": await alert_delivery.acknowledge(request.ids, user["principal"])}
+
+
+@app.get("/api/ops/vuln-scan")
+async def ops_vuln_scan(_: dict = Depends(admin_caller)) -> dict:
+    return await vuln_scan.latest()
+
+
+@app.post("/api/ops/vuln-scan/run", status_code=202)
+async def ops_vuln_scan_run(_: dict = Depends(admin_caller)) -> dict:
+    asyncio.create_task(vuln_scan.run_scan())
+    return {"started": True}
 
 
 @app.get("/api/audit/siem")
@@ -1869,7 +1942,7 @@ async def endpoint_heartbeat(request: ManagedHeartbeat,
 
 
 class LocalJobDiagnostics(BaseModel):
-    kind: Literal['permission','exited','timeout','failed','contract']
+    kind: Literal['permission','exited','timeout','failed','contract','isolation']
     exit_code: int | None = Field(default=None, ge=0, le=255)
     stderr_tail: str = Field(default='', max_length=500)
     # The MCP's own JSON-RPC error message; older runners leave it out and older gateways ignore it.

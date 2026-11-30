@@ -30,7 +30,7 @@ from referencing import Registry
 from . import classify, connections, consent, db, dispatch, disposal, endpoint_plane, local_jobs, ops_response, pac, poisoning, privacy, registry, retention, risk_tier, secret_scan, supplier_assurance, upstream, user_credentials, user_suspend
 from .destination import DestinationBlocked, _endpoint_host, registration_endpoint, transport_secure
 from .outcomes import outcome_axes
-from . import flow_fingerprint, high_impact, output_contract, residency, selective, tool_sunset
+from . import audit_minimize, baseline, call_replay, file_scope, flow_fingerprint, high_impact, output_contract, requester_acl, residency, selective, self_confirm, tool_sunset, transfer_controls, volume
 from .contract import (  # re-exported: older callers import these from core
     AUDIT_COLUMNS, CHAIN_VERSION, GENESIS, POLICY_RESULT, canonical_hash,
     audit_fingerprint as _audit_fingerprint, walk_chain,
@@ -77,7 +77,7 @@ DEFAULT_ENFORCEMENT = os.getenv("GATEWAY_ENFORCEMENT", "enforce")
 # ceiling at all for as long as observation lasts.
 # P-CHAIN- (PDF integration): a read-then-export chain is a disclosure, not a permission
 # opinion; observing it would let the export through while "measuring".
-ALWAYS_ENFORCED = ("MCP-", "PAC-", "INPUT_CONTRACT", "POLICY_BUNDLE", "P-CONTROL-", "P-INPUT-", "P-RATE-", "P-CHAIN-", "P-FLOW-", "P-HIGH-IMPACT-", "P-RESIDENCY-")
+ALWAYS_ENFORCED = ("MCP-", "PAC-", "INPUT_CONTRACT", "POLICY_BUNDLE", "P-CONTROL-", "P-INPUT-", "P-RATE-", "P-CHAIN-", "P-FLOW-", "P-HIGH-IMPACT-", "P-RESIDENCY-", "POL-O-09", "POL-R-16", "POL-E-")
 CHAIN_WINDOW_MINUTES = int(os.getenv("CHAIN_WINDOW_MINUTES", "10"))
 
 
@@ -126,6 +126,15 @@ def check_auto_suspend_settings(threshold: int, window_seconds: int, duration_se
 
 check_auto_suspend_settings(AUTO_SUSPEND_THRESHOLD, AUTO_SUSPEND_WINDOW_SECONDS,
                             AUTO_SUSPEND_DURATION_SECONDS, AUTO_SUSPEND_POLICIES)
+
+
+class VolumeRejected(Exception):
+    """POL-E-17: the answer would take the window past its document limit; it is not handed over."""
+
+    def __init__(self, reason: str, payload: Any = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.evidence = {**response_evidence(payload, "withheld"), "sha256": None} if payload is not None else None
 
 
 class ResultRejected(RuntimeError):
@@ -297,6 +306,16 @@ async def refresh_catalog(server_id: str) -> dict:
     # deploy) and change helpers nobody enabled; pinning those takes figma and github down every few
     # days with no reviewed tool changed. Those changes are still recorded below as findings.
     enabled = {name for name, row in registered.items() if row["enabled"]}
+    # POL-O-09: a changed server version or security setting is a change of the approved baseline even
+    # when every description and schema is the same. Only a server with no recorded version takes the
+    # first one it reports.
+    spec = registry.server(server_id) or {}
+    approved_versions = {row["approved_server_version"] for row in registered_rows if baseline.known(row["approved_server_version"])}
+    version_drift = (baseline.version_change(spec, next(iter(sorted(approved_versions)), None), discovered["version"])
+                     if approved_versions else None)
+    baseline_changes = [version_drift] if version_drift else []
+    baseline_changes += await baseline.security_changes(
+        server_id, (await db.fetch_one("SELECT approved_security FROM mcp_servers WHERE id=%s", (server_id,)))["approved_security"])
     enabled_missing = sorted(enabled - set(observed))
     hashes_match = not enabled_missing
     version_only = []
@@ -310,7 +329,7 @@ async def refresh_catalog(server_id: str) -> dict:
             mismatches.append("schema")
         if not output_contract.matches(row, tool.get("output_schema")):
             mismatches.append("output_schema")
-        if row["approved_server_version"] != discovered["version"]:
+        if row["approved_server_version"] != discovered["version"] and not version_drift:
             mismatches.append("version")
         if mismatches:
             findings.append({"type": "contract-drift", "tool": name, "fields": mismatches, "enabled": name in enabled})
@@ -323,17 +342,24 @@ async def refresh_catalog(server_id: str) -> dict:
     # Same reviewed description and schema under whatever build id answered: the approval carries
     # over. Both columns, every refresh: the observed ones are otherwise rewritten only when the
     # tool list changes, and the per-call contract compares the two (version_match).
-    await db.execute(
-        """UPDATE mcp_tools SET approved_server_version=%s, observed_server_version=%s WHERE server_id=%s
-             AND (approved_server_version IS DISTINCT FROM %s OR observed_server_version IS DISTINCT FROM %s)
-             AND approved_description_hash=observed_description_hash AND approved_schema_hash=observed_schema_hash
-             AND (approved_output_schema_hash IS NULL OR approved_output_schema_hash=observed_output_schema_hash)""",
-        (discovered["version"], discovered["version"], server_id, discovered["version"], discovered["version"]))
+    if version_drift:
+        # Shown beside the approved one until an administrator approves the change.
+        await db.execute("UPDATE mcp_tools SET observed_server_version=%s WHERE server_id=%s",
+                         (discovered["version"], server_id))
+    else:
+        await db.execute(
+            """UPDATE mcp_tools SET approved_server_version=%s, observed_server_version=%s WHERE server_id=%s
+                 AND (approved_server_version IS DISTINCT FROM %s OR observed_server_version IS DISTINCT FROM %s)
+                 AND approved_description_hash=observed_description_hash AND approved_schema_hash=observed_schema_hash
+                 AND (approved_output_schema_hash IS NULL OR approved_output_schema_hash=observed_output_schema_hash)""",
+            (discovered["version"], discovered["version"], server_id, discovered["version"], discovered["version"]))
+    if baseline_changes:
+        findings.append({"type": "baseline-drift", "changes": baseline_changes, "tools": sorted(enabled)})
     if version_only:
         findings.append({"type": "version-carried", "to": discovered["version"], "tools": sorted(version_only)})
 
     # Exactness describes the whole catalog; only a proven affected tool is restricted.
-    exact_match = metadata_safe and hashes_match
+    exact_match = metadata_safe and hashes_match and not baseline_changes
     restricted = selective.restricted_tools(findings)
     previous = await db.fetch_one(
         "SELECT catalog_hash, exact_match, restricted_tools, server_version FROM catalog_snapshots WHERE server_id=%s ORDER BY id DESC LIMIT 1",
@@ -359,7 +385,9 @@ async def refresh_catalog(server_id: str) -> dict:
                AND lifecycle NOT IN ('TERMINATING','RETIRED')""",
             (
                 "READY" if exact_match else "DRIFT",
-                "승인 계약과 일치" if exact_match else "도구 계약 변화가 탐지됨",
+                "승인 계약과 일치" if exact_match else (
+                    "승인 기준과 다름, 재검토 필요: " + " / ".join(baseline_changes) if baseline_changes
+                    else "도구 계약 변화가 탐지됨"),
                 discovered.get("advertised_name") or None,
                 server_id,
             ),
@@ -439,7 +467,9 @@ async def approve_contract(server_id: str, actor: str, note: str) -> dict:
                    "schema": row["observed_schema_hash"], "output_schema": row.get("observed_output_schema_hash"),
                    "version": row["observed_server_version"]},
         })
-    if not changes:
+    security = await baseline.security_changes(server_id, (await db.fetch_one(
+        "SELECT approved_security FROM mcp_servers WHERE id=%s", (server_id,)))["approved_security"])
+    if not changes and not security:
         return {"server_id": server_id, "changed": [], "status": server["status"],
                 "note": "승인본과 관측값이 이미 같습니다."}
 
@@ -451,6 +481,8 @@ async def approve_contract(server_id: str, actor: str, note: str) -> dict:
                  approved_output_schema_hash = COALESCE(observed_output_schema_hash, approved_output_schema_hash),
                  approved_server_version = COALESCE(observed_server_version, approved_server_version)
                WHERE server_id=%s""", (server_id,))
+        await connection.execute("UPDATE mcp_servers SET approved_security=%s WHERE id=%s",
+                                 (Jsonb(baseline.profile(server_id)), server_id))
         # 재승인 자체가 기록이다. 무엇을 무엇으로 바꿨는지가 없으면 나중에 "그때
         # 승인한 것이 지금 도는 것과 같은가"에 답할 수 없다.
         await connection.execute(
@@ -470,6 +502,39 @@ async def approve_contract(server_id: str, actor: str, note: str) -> dict:
     await upstream.release_pool(server["endpoint"], None, "contract-reapproved")
     return {"server_id": server_id, "changed": changes, "status": refreshed["status"],
             "actor": actor, "note": note}
+
+
+async def approve_baseline(server_id: str, actor: str, note: str) -> dict:
+    """POL-O-09: adopt a changed server version and security settings as the approved baseline.
+
+    Descriptions and schemas are not touched: a Console registration whose tools changed is reviewed
+    again through a new intake (approve_contract refuses it), while a version or a setting that moved
+    under the same reviewed tools is accepted here, on the record."""
+    server = await db.fetch_one("SELECT * FROM mcp_servers WHERE id=%s", (server_id,))
+    if not server:
+        raise ValueError(f"등록되지 않은 서버입니다: {server_id}")
+    if server["status"] in {"BLOCKED_SUPPLY_CHAIN"} or (server.get("lifecycle") or "OPERATING") in {"TERMINATING", "RETIRED"}:
+        raise ValueError("공급망 차단 또는 종료 절차에 들어간 서버는 변경을 승인할 수 없습니다.")
+    if server["status"] != "DISABLED":
+        await refresh_catalog(server_id)
+    rows = await db.fetch_all("SELECT name, approved_server_version, observed_server_version FROM mcp_tools WHERE server_id=%s", (server_id,))
+    versions = [r for r in rows if r["approved_server_version"] != r["observed_server_version"] and baseline.known(r["observed_server_version"])]
+    old = (await db.fetch_one("SELECT approved_security FROM mcp_servers WHERE id=%s", (server_id,)))["approved_security"]
+    security = await baseline.security_changes(server_id, old)
+    if not versions and not security:
+        return {"server_id": server_id, "changed": [], "status": server["status"], "note": "승인 기준과 관측값이 이미 같습니다."}
+    changed = ([f"서버 판본 {versions[0]['approved_server_version']} → {versions[0]['observed_server_version']}"] if versions else []) + security
+    async with db.transaction() as connection:
+        await connection.execute(
+            "UPDATE mcp_tools SET approved_server_version=observed_server_version WHERE server_id=%s AND observed_server_version IS NOT NULL",
+            (server_id,))
+        await connection.execute("UPDATE mcp_servers SET approved_security=%s WHERE id=%s",
+                                 (Jsonb(baseline.profile(server_id)), server_id))
+        await review.record_event("baseline-reapprove", "approved", "server", server_id, actor, reason=note,
+                                  scope={"changes": changed}, connection=connection)
+    refreshed = await refresh_catalog(server_id) if server["status"] != "DISABLED" else {"status": server["status"]}
+    await upstream.release_pool(server["endpoint"], None, "baseline-reapproved")
+    return {"server_id": server_id, "changed": changed, "status": refreshed["status"], "actor": actor, "note": note}
 
 
 async def bootstrap() -> None:
@@ -605,6 +670,8 @@ async def discover_for_registration(endpoint: str, local: dict | None = None, in
         namespace_name = {"podman-auto": "자동 사용자 공간", "docker-remap": "사용자 재매핑"}.get(namespace)
         if namespace == "host":
             isolation_scope = "탈출 시 호스트 root"
+        elif namespace == 'process' and isolation.get('sandbox') == 'appcontainer':
+            isolation_scope = f"{isolation.get('scope') or '격리 실행(AppContainer)'} · 네트워크 {isolation.get('network') or '확인 안 됨'} · 직원 프로필 접근 불가"
         elif namespace == 'process':
             isolation_scope = '프로세스 · 호스트 네트워크'
         elif namespace_name:
@@ -613,7 +680,8 @@ async def discover_for_registration(endpoint: str, local: dict | None = None, in
             isolation_scope = "확인 안 됨"
         local_view = {"observer_device": local["observer_device"], "observer_uid": observer["local_uid"],
                       "image_signature": "확인 안 됨", "isolation_scope": isolation_scope,
-                      "user_mapping": isolation.get("uid_map") or "확인 안 됨"}
+                      "user_mapping": isolation.get("uid_map") or (
+                          f"AppContainer {isolation['profile']}" if isolation.get("sandbox") == "appcontainer" and isolation.get("profile") else "확인 안 됨")}
     return {**local_view,
             "endpoint": endpoint.strip(), "server_name": found["advertised_name"], "version": found["version"],
             "protocol_version": found["protocol_version"], "catalog_hash": canonical_hash(found["tools"]),
@@ -1073,7 +1141,7 @@ async def review_server_residency(server_id: str, location: dict, actor: str) ->
 
 
 RENEW_WINDOW_DAYS = int(os.getenv("APPROVAL_RENEW_WINDOW_DAYS", "7"))
-RENEW_CONTRACT = ("registered", "enabled", "schema_hash_match", "description_hash_match", "known_tools_only",
+RENEW_CONTRACT = ("registered", "enabled", "schema_hash_match", "description_hash_match", "baseline_match", "known_tools_only",
                   "metadata_safe", "supplier_approved", "transport_secure", "endpoint_allowed")
 
 
@@ -1270,6 +1338,10 @@ async def catalog_watch() -> None:
             await _cleanup_expired_flow_fingerprints()
         except Exception:
             logging.getLogger(__name__).warning("expired flow fingerprint cleanup failed", exc_info=True)
+        try:
+            await call_replay.cleanup()
+        except Exception:
+            logging.getLogger(__name__).warning("expired replay result cleanup failed", exc_info=True)
         await asyncio.sleep(CATALOG_REFRESH_SECONDS)
 
 
@@ -1292,6 +1364,8 @@ async def _contract(server_id: str, tool_name: str) -> dict:
             "schema_hash_match": False,
             "description_hash_match": False,
             "version_match": False,
+            "baseline_match": False,
+            "baseline_changes": [],
             "known_tools_only": False,
             "metadata_safe": False,
             "supplier_approved": False,
@@ -1316,6 +1390,9 @@ async def _contract(server_id: str, tool_name: str) -> dict:
         ((registry.server(server_id) or {}).get("intake_id"), server["source_ref"]),
     )
     raw_critical = int(critical["critical_count"]) if critical else 0
+    spec = registry.server(server_id) or {}
+    changes = [c for c in [baseline.version_change(spec, tool["approved_server_version"], tool["observed_server_version"])] if c]
+    changes += await baseline.security_changes(server_id, server.get("approved_security"))
     return {
         "registered": True,
         "enabled": bool(tool["enabled"] and server["status"] != "DISABLED"
@@ -1325,6 +1402,8 @@ async def _contract(server_id: str, tool_name: str) -> dict:
                                   and output_contract.observed_matches(tool)),
         "description_hash_match": bool(tool["approved_description_hash"] and tool["approved_description_hash"] == tool["observed_description_hash"]),
         "version_match": bool(tool["approved_server_version"] and tool["approved_server_version"] == tool["observed_server_version"]),
+        "baseline_match": not changes,
+        "baseline_changes": changes,
         "known_tools_only": selective.available(latest, tool_name),
         "metadata_safe": selective.available(latest, tool_name),
         "supplier_approved": server["status"] != "BLOCKED_SUPPLY_CHAIN",
@@ -1339,7 +1418,7 @@ async def _contract(server_id: str, tool_name: str) -> dict:
         "lifecycle": server.get("lifecycle") or "OPERATING",
         # CTL-24·CTL-25. 등록되어 있다는 사실이 "안전한 경로로 붙는다"를 뜻하지는
         # 않는다. 전송 보호와 목적지 허용 여부는 계약의 일부이지 배포 설정이 아니다.
-        "transport_secure": transport_secure(server.get("endpoint")),
+        "transport_secure": transport_secure(server.get("endpoint"), registered=server.get("endpoint") in registry.runtime_endpoints()),
         "endpoint_allowed": await egress_allowed(server.get("endpoint")),
     }
 
@@ -1518,6 +1597,17 @@ async def _dispatch_flow_recheck(connection, user_token: str, server_id: str, po
                                   flow_fingerprint.leaf_text(arguments, keys=True), connection=connection)
     if set(sources) - set(policy_input["request"]["flow_sources"]):
         return "flow"
+    if sources:
+        # POL-E-11: what the decision approved can change before the send. The reviewed terms are read again,
+        # and the text that is about to leave is checked again for credentials.
+        terms = ((registry.server(server_id) or {}).get("tool_reviews") or {}).get(tool["name"]) or {}
+        if terms and set(sources) - set(terms.get("accepts_from") or []):
+            return "flow"
+        # Pattern scan only: the full scan already ran on these arguments at decision time (request.dlp) and
+        # this runs under the dispatch lock.
+        found = classify.dlp_scan(arguments) + list(policy_input["request"].get("dlp") or [])
+        if classify.credential_labels(found):
+            return "flow"
     return None
 
 
@@ -1807,6 +1897,9 @@ async def _call_upstream(server_id: str, tool: str, arguments: dict, approval_id
             listed = await upstream.list_all_tools(client)
             registered = await db.fetch_all("SELECT * FROM mcp_tools WHERE server_id=%s", (server_id,))
             observed = {t.name: upstream.tool_view(t) for t in listed}
+            info = getattr(client, "server_info", None)
+            moved = baseline.version_change(spec, next((r["approved_server_version"] for r in registered), None),
+                                            (info.version if info else "") or "unknown")
             # Same rule as refresh_catalog: the reviewed contract is what a client can reach — the
             # enabled tools' descriptions and schemas. Hosted servers answer from pods with different build
             # ids, so the version string is not part of it; unexposed helpers may change without blocking.
@@ -1825,7 +1918,10 @@ async def _call_upstream(server_id: str, tool: str, arguments: dict, approval_id
                 if (problem is None and not registry.review_matches(reviewed.get(tool), observed[tool])
                         and poisoning.findings(observed[tool])):
                     problem = "MCP tool metadata is unsafe"
-            if problem:
+            if problem is None and moved:
+                problem = "MCP server version changed before execution"
+                blocked_verdict = local_verdict("POL-O-09", "Block", f"승인 기준과 달라진 서버입니다({moved}). 관리자가 변경 내용을 검토해 승인하기 전에는 사용할 수 없습니다.")
+            elif problem:
                 blocked_verdict = local_verdict("MCP-CATALOG-001", "Block", "요청한 도구의 승인 계약을 확인할 수 없습니다.")
             if problem is None and not Draft202012Validator(observed[tool]["input_schema"]).is_valid(arguments):
                 problem = "Arguments do not match the approved input schema"
@@ -1926,7 +2022,7 @@ async def _call_upstream(server_id: str, tool: str, arguments: dict, approval_id
                     problem = "Approval expired or was withdrawn before execution"
                 elif refused == "duplicate":
                     problem, blocked_verdict = "Duplicate write at dispatch", local_verdict(
-                        "P-RATE-003", "Block", "같은 변경 호출의 전송 이력이 있어 다시 실행하지 않습니다.")
+                        "P-RATE-003", "Block", "같은 요청이 아직 처리 중이거나 결과를 확인하지 못해 다시 실행하지 않았습니다.")
                 elif refused:
                     problem = "call reservation expired before dispatch"
                 laps.lap("intent")
@@ -2025,7 +2121,7 @@ def _upstream_failure(exc: Exception, event: dict) -> dict:
         if isinstance(error, httpx.HTTPStatusError):
             event["upstream_http_status"] = error.response.status_code
         if isinstance(error, DestinationBlocked):
-            return local_verdict(error.policy_id, "Block", "연결 목적지 주소 검사에 실패하여 연결을 차단했습니다.",
+            return local_verdict(error.policy_id, "Block", str(error) if str(error) else "연결 목적지 주소 검사에 실패하여 연결을 차단했습니다.",
                                  upstream_executed=executed, upstream_attempted=attempted, result=None,
                                  result_evidence={"disposition": "withheld" if executed else "unknown" if attempted else "not_executed"},
                                  error=_root_cause(error))
@@ -2114,20 +2210,8 @@ async def _inspected_result(payload: dict, ignore: privacy.Ignore | None = None)
 
 
 def _audit_payload(payload: dict) -> dict:
-    """Structure stays readable; long text becomes a digest.
-
-    Mail bodies, file contents and SQL results are evidence of *what kind* of call it
-    was, not something the audit table should hold a second copy of.
-    """
-    def shrink(value: Any, depth: int = 0) -> Any:
-        if isinstance(value, str) and len(value) > 300:
-            return {"sha256": canonical_hash(value), "chars": len(value), "head": value[:120]}
-        if isinstance(value, dict) and depth < 4:
-            return {k: shrink(v, depth + 1) for k, v in value.items()}
-        if isinstance(value, list) and depth < 4:
-            return [shrink(v, depth + 1) for v in value[:50]]
-        return value
-    return shrink(payload)
+    """Which call it was, not what it carried (POL-E-28): argument keys, value lengths and a keyed digest."""
+    return audit_minimize.payload(payload)
 
 
 # The chain is appended under a row lock, so decision writes serialise on one row.
@@ -2146,7 +2230,7 @@ async def _record_decision(event: dict) -> int:
         "upstream_attempted": bool(event.get("upstream_attempted", event["upstream_executed"])),
         "restrictions": event.get("restrictions") or {},
         "approval_id": event.get("approval_id"),
-        "request_payload": _audit_payload(event.get("request_payload") or {}),
+        "request_payload": event.get("request_payload") or {},
         # The response itself is not kept: digest, size, content types and what happened to it.
         "result_preview": event.get("result_evidence") or {"disposition": response_disposition(event)},
         "error": event.get("error"),
@@ -2169,6 +2253,9 @@ async def _record_decision(event: dict) -> int:
         "sequence_flags": event.get("sequence_flags") or [],
         "outcome": event["outcome"],
     }
+    # POL-E-28: argument values, credentials and mailbox names leave every stored field before the
+    # fingerprint, so the chain covers exactly what the ledger holds.
+    record = audit_minimize.record(record, (event.get("request_payload") or {}).get("arguments"))
     # An upstream answer or error text can carry U+0000, which PostgreSQL refuses: the row would be
     # lost after the call ran. It is replaced before the fingerprint, so the chain covers what is stored.
     record = _storable(record)
@@ -2376,7 +2463,7 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
             "resource_id": cls.primary.id, "destinations": [d.view() for d in cls.destinations],
             "client": payload.get("client") or {}, "summary": cls.summary(),
             "classification": {"resources": [r.view() for r in cls.resources], "dlp": cls.dlp,
-                               "notes": cls.notes, "base_action": cls.base_action},
+                               "notes": cls.notes, "base_action": cls.base_action, "intent": getattr(cls, "intent", "")},
             "upstream_executed": False, "upstream_attempted": False,
             "enforcement": "enforce", "would_decision": None, "would_policy_id": None,
             "approval_id": approval_id, "request_payload": {"server_id": server_id, "tool": tool, "arguments": arguments},
@@ -2445,6 +2532,27 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
             return await _decision_payload(base_event, laps)
         laps.lap("reserve")
 
+        # POL-E-22: a write that already completed for this principal is answered from its stored
+        # result. A store that cannot answer leaves the call to the dispatch duplicate check, which blocks it.
+        replay_key = payload.get("idempotency_key")
+        replay_fingerprint = canonical_hash({"server": server_id, "tool": tool, "arguments": arguments})
+        if cls.action in {"w", "x"}:
+            try:
+                kind, stored = await call_replay.lookup(user_token, replay_fingerprint, replay_key)
+            except Exception:
+                kind, stored = "none", None
+                logging.getLogger(__name__).warning("replay lookup failed", exc_info=True)
+            if kind == "conflict":
+                base_event.update(local_verdict("POL-E-22", "Block", call_replay.CONFLICT_REASON))
+                return await _decision_payload(base_event, laps)
+            if kind == "replay":
+                masked = list(stored["masked_types"] or [])
+                base_event.update(local_verdict(
+                    "POL-E-22", "Allow", call_replay.REPLAY_REASON, result=stored["result"], replayed=True,
+                    result_evidence={**response_evidence(stored["result"], "masked" if masked else "returned", masked),
+                                     "replay_of": str(stored["request_id"])}))
+                return await _decision_payload(base_event, laps)
+
         # A schema rarely bounds length, and the arguments go to the provider as they are:
         # a 200 KB string can reach an outside provider before it refuses it.
         if len(json.dumps(arguments, ensure_ascii=False).encode()) > MAX_ARGUMENT_BYTES:
@@ -2486,9 +2594,38 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
             return await _decision_payload(base_event, laps)
         laps.lap("schema")
 
+        # POL-E-09 / POL-E-18 are judged on what the call names, before anything is sent or opened.
+        scope_spec = registry.server(server_id) or {}
+        try:
+            reason = file_scope.check(scope_spec, principal, cls, tool_row, arguments)
+            policy_id = "POL-E-09"
+            if not reason:
+                reason = await requester_acl.check(scope_spec, principal, cls, tool_row, arguments)
+                policy_id = "POL-E-18"
+        except Exception as exc:
+            reason, policy_id = "요청 대상의 권한을 확인하지 못해 실행하지 않았습니다.", "POL-E-18"
+            base_event["error"] = _root_cause(exc)
+        if reason:
+            base_event.update(local_verdict(policy_id, "Block", reason))
+            return await _decision_payload(base_event, laps)
+
         if cls.action == "r" and (reason := classify.bulk_read_reason(server_id, tool, arguments, MAX_RESULT_ITEMS)):
             base_event.update(local_verdict("P-VOLUME-002", "Block", reason))
             return await _decision_payload(base_event, laps)
+
+        # POL-E-17: a window that is already full is not asked again; what the answer adds is judged below.
+        window_limit, window_minutes = volume.terms(tool_review)
+        if cls.action == "r":
+            try:
+                window_used = await volume.used(user_token, server_id, tool, window_minutes)
+            except Exception as exc:
+                window_used = None
+                if volume.fails_closed(cls.data_class):
+                    base_event.update(local_verdict("POL-E-17", "Block", volume.UNAVAILABLE, error=_root_cause(exc)))
+                    return await _decision_payload(base_event, laps)
+            if window_used is not None and window_used >= window_limit:
+                base_event.update(local_verdict("POL-E-17", "Block", volume.full_reason(window_used, window_limit, window_minutes)))
+                return await _decision_payload(base_event, laps)
 
         # What leaves the organisation is inspected before the policy sees
         # the call; if the inspection cannot run, the call does not either.
@@ -2531,6 +2668,12 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                                                  privacy_types, sequence_flags + flow_sources))
 
         contract = await _contract(server_id, tool)
+        if contract.get("baseline_changes"):
+            base_event.update(local_verdict(
+                "POL-O-09", "Block",
+                "승인 기준과 달라진 서버입니다(" + " / ".join(contract.get("baseline_changes"))
+                + "). 관리자가 변경 내용을 검토해 승인하기 전에는 이 서버를 사용할 수 없습니다."))
+            return await _decision_payload(base_event, laps)
         policy_input = {
             # 환경정보와 상황정보. 시각은 Gateway가 재고 정책이 판단한다.
             "environment": GATEWAY_ENVIRONMENT,
@@ -2608,6 +2751,23 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
         span.set_attribute("mcp.decision", result["decision"])
         span.set_attribute("mcp.policy_id", result["policy_id"])
 
+        # POL-E-04 / POL-E-08 / POL-E-11: the approval record's purposes, the source of the content and the
+        # credentials in it, judged in either enforcement mode. A cross-server flow the engine already
+        # refused (P-FLOW-001) is named by the team's number.
+        requested_purpose = transfer_controls.requested_purpose(payload.get("request_meta"), arguments)
+        if purpose_record := transfer_controls.transfer_record(cls, tool_review, requested_purpose):
+            policy_input["request"]["transfer_purpose"] = purpose_record  # kept with the decision's policy input
+        found = (transfer_controls.verdict(cls=cls, terms=tool_review, requested=requested_purpose,
+                                           untrusted_markers=policy_input["request"]["untrusted_markers"],
+                                           flow_sources=flow_sources, flow_observed=flow_observed)
+                 if result["decision"] != "Block" or result["policy_id"] == "P-FLOW-001" else None)
+        if found:
+            result = local_verdict(found["policy_id"], "Block", found["reason"], conditions=found["conditions"],
+                                   conflicts=[policy_basis])
+            base_event.update(result)
+            span.set_attribute("mcp.decision", result["decision"])
+            span.set_attribute("mcp.policy_id", result["policy_id"])
+
         # POL-08: asked only when the call would otherwise run, in either enforcement mode.
         if result["decision"] in {"Allow", "Alert", "Restrict"} and tool_review.get("consent"):
             try:
@@ -2630,6 +2790,23 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                     and high_impact.live(approved, datetime.now(UTC))):
                 result = local_verdict("P-HIGH-IMPACT-001", "Approval", "중대 영향 호출은 개별 사람 승인이 필요합니다.",
                                        conflicts=[policy_basis])
+                base_event.update(result)
+                span.set_attribute("mcp.decision", result["decision"])
+                span.set_attribute("mcp.policy_id", result["policy_id"])
+
+        # POL-E-20: asked whenever the call would otherwise run, in either enforcement mode, and judged here
+        # rather than by OPA so that a policy-engine outage or monitoring cannot lift it.
+        if result["decision"] in {"Allow", "Alert", "Restrict"}:
+            try:
+                state, confirmation_id = await self_confirm.gate(user_token, cls, tool_review, arguments)
+            except Exception as exc:
+                result = local_verdict("P-CONTROL-FAIL-CLOSED", "Block", "본인 확인 상태를 확인할 수 없어 실행하지 않았습니다.",
+                                       error=_root_cause(exc))
+            else:
+                if state in {"pending", "mismatch"}:
+                    result = local_verdict(self_confirm.POLICY_ID, "Block", self_confirm.REASON[state],
+                                           confirmation_id=confirmation_id, conflicts=[policy_basis])
+            if result["decision"] == "Block":
                 base_event.update(result)
                 span.set_attribute("mcp.decision", result["decision"])
                 span.set_attribute("mcp.policy_id", result["policy_id"])
@@ -2701,6 +2878,17 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                     await asyncio.to_thread(_validate_output, base_event["result"], base_event.pop("_output_schema", None))
                     released = output_contract.for_protocol(base_event["result"], payload.get("_response_protocol"))
                     base_event["result"] = await asyncio.to_thread(_guarded_result, released, payload.get("_response_protocol"))
+                    delivered = volume.delivered_items(base_event["result"]) if cls.action == "r" else None
+                    if cls.action == "r":
+                        counted = delivered is not None
+                        try:
+                            window_now = await volume.used(user_token, server_id, tool, window_minutes) if counted else None
+                        except Exception:
+                            window_now = None
+                        if (not counted or window_now is None) and volume.fails_closed(cls.data_class):
+                            raise VolumeRejected(volume.UNAVAILABLE, raw_result)
+                        if counted and window_now is not None and window_now + delivered > window_limit:
+                            raise VolumeRejected(volume.over_reason(window_now, delivered, window_limit, window_minutes), raw_result)
                 except privacy.InspectionUnavailable as exc:
                     # Executed, answer withheld: MCP-OUTPUT-001 below records exactly that.
                     base_event["control_failure"] = True
@@ -2709,6 +2897,8 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                 # The digest is of what the client receives (masked), not of the raw answer.
                 base_event["result_evidence"] = response_evidence(
                     base_event["result"], "masked" if output_types else "returned", output_types)
+                if cls.action == "r" and delivered is not None:
+                    base_event["result_evidence"]["items"] = delivered  # the window sum of POL-E-17 reads this
                 base_event["privacy_types"] = sorted(set(privacy_types) | set(output_types))
                 base_event["effective_arguments"] = effective
                 classify.remember_navigation(user_token, cls, True)
@@ -2728,6 +2918,13 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                     await refresh_catalog(server_id)
                 except Exception:
                     pass
+            except VolumeRejected as exc:
+                # The call ran upstream; its answer is not handed over, and it adds nothing to the window.
+                base_event.update(local_verdict(
+                    "POL-E-17", "Block", exc.reason, restrictions=base_event.get("restrictions") or {},
+                    upstream_executed=True, result=None, error=None,
+                    result_evidence=exc.evidence or {"disposition": "withheld"}))
+                span.record_exception(RuntimeError(_root_cause(exc)))
             except ResultRejected as exc:
                 # The call did run upstream; only the answer is withheld.
                 base_event.update(local_verdict(
@@ -2745,6 +2942,14 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
 
         base_event.pop("_output_schema", None)
         response = await _decision_payload(base_event, laps)
+        if (cls.action in {"w", "x"} and response.get("upstream_executed") and isinstance(response.get("result"), dict)
+                and response["decision"] in {"Allow", "Alert", "Restrict"} and not response["result"].get("is_error")):
+            try:
+                await call_replay.keep(user_token, replay_fingerprint, replay_key, request_id, server_id, tool,
+                                       response["result"], (response.get("result_evidence") or {}).get("masked_types") or [],
+                                       _storable)
+            except Exception:
+                logging.getLogger(__name__).warning("replay result not stored for request %s", request_id, exc_info=True)
         if approval_id and response.get("upstream_executed"):
             try:  # a one-use approval was marked UNCONFIRMED at dispatch; it is now known to have run
                 await db.execute("UPDATE approvals SET status='EXECUTED', executed_decision_id=%s WHERE id=%s AND status='UNCONFIRMED'",

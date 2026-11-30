@@ -42,6 +42,8 @@ class ToolReview(StrictModel):
     """What a person approved one tool for: why, on which asset, reaching which outside hosts."""
     purpose: str = Field(min_length=4, max_length=200)
     asset: str = Field(min_length=2, max_length=200)
+    # POL-E-08: further business purposes this tool's transfers are approved for; a request then names one of them.
+    purposes: list[str] = Field(default_factory=list, max_length=10)
     destinations: list[str] = Field(default_factory=list, max_length=10)
     # POL-31: the argument names this tool may carry (None = every advertised one) and whether
     # detected personal data in them is masked before it leaves.
@@ -55,6 +57,11 @@ class ToolReview(StrictModel):
     consent: bool = False
     # 도입 승인 기본 통과: 목적지를 적지 않은 주소 인자는 HTTPS를 받고 전송 정책이 판정한다.
     open_addresses: bool = False
+    # POL-E-17: documents this tool may deliver to one person within window_minutes (None = gateway default).
+    window_document_limit: int | None = Field(default=None, ge=1, le=1_000_000, strict=True)
+    window_minutes: int | None = Field(default=None, ge=1, le=1440, strict=True)
+    # POL-E-20: every call of this tool needs the requester's own confirmation, whatever its action.
+    confirm: bool = False
     high_impact: bool = Field(default=False, strict=True)
     impact_domains: list[Literal["employment", "credit", "legal", "benefits", "contract", "service_access"]] = Field(default_factory=list, max_length=6)
 
