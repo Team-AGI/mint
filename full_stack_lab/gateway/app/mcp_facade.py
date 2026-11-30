@@ -30,7 +30,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from pydantic import model_serializer
 
-from . import db, local_jobs, output_contract, pac, registry, tool_sunset, upstream_sessions
+from . import call_replay, db, local_jobs, output_contract, pac, registry, tool_sunset, upstream_sessions
 from .agent_contract import authenticated_user
 from .core import execute_call, response_disposition
 
@@ -222,13 +222,14 @@ def _render(outcome: dict, protocol_version: str | None = None) -> types.CallToo
         "response_disposition": response_disposition(outcome),
         "response_withheld": response_disposition(outcome) == "withheld",
         "restrictions_applied": outcome.get("restrictions_applied") or [],
+        **({"replay_of": outcome["result_evidence"].get("replay_of")} if outcome.get("replayed") else {}),
     }
     # The supplier did not answer: the ledger keeps Block (fail-closed), but "차단" reads as a policy refusal
     # and the model then stops or reports a block, so the employee sees an error instead.
     unanswered = decision == "Block" and outcome.get("policy_id") == "MCP-UPSTREAM-001" and not outcome.get("upstream_executed")
     header = f"[MCP Gateway · {'오류' if unanswered else DECISION_LABEL.get(decision, decision)} · {outcome.get('policy_id')}] {outcome.get('reason', '')}"
     result = outcome.get("result")
-    if (outcome.get("upstream_executed") and result and decision in {"Allow", "Alert", "Restrict"}
+    if ((outcome.get("upstream_executed") or outcome.get("replayed")) and result and decision in {"Allow", "Alert", "Restrict"}
             and gateway["response_disposition"] in {"returned", "masked"}):
         result = output_contract.for_protocol(result, protocol_version)
         # The tool's own output comes first. A notice at the top of an allowed result
@@ -289,6 +290,7 @@ def build_mcp() -> Server:
                 payload = {
                     "server_id": server_id, "tool": tool, "arguments": dict(params.arguments or {}),
                     "_response_protocol": getattr(ctx, "protocol_version", None),
+                    "idempotency_key": call_replay.explicit_key(params.meta),
                     "user_token": user["principal"], "client": _client_context(ctx, user), "transport_claims": user.get("claims") or {},
                 }
                 outcome = await execute_call(payload)

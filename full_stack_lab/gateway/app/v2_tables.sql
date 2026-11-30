@@ -501,3 +501,21 @@ CREATE TABLE IF NOT EXISTS user_upstream_credentials (
   last_used_at timestamptz,
   PRIMARY KEY (principal, endpoint)
 );
+
+-- POL-E-22: the answer a completed write gave, kept so that the same request sent again
+-- is answered from here instead of being run twice. Operational data, not audit: the
+-- ledger keeps only the digest of the answer. Rows are removed when they expire.
+CREATE TABLE IF NOT EXISTS call_replays (
+  user_token   text NOT NULL,
+  replay_key   text NOT NULL,
+  fingerprint  text NOT NULL,
+  request_id   uuid NOT NULL,
+  server_id    text NOT NULL,
+  tool_name    text NOT NULL,
+  result       jsonb NOT NULL,
+  masked_types jsonb NOT NULL DEFAULT '[]',
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  expires_at   timestamptz NOT NULL,
+  PRIMARY KEY (user_token, replay_key)
+);
+CREATE INDEX IF NOT EXISTS call_replays_expiry_idx ON call_replays(expires_at);
