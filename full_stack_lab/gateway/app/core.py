@@ -30,7 +30,7 @@ from referencing import Registry
 from . import classify, connections, consent, db, dispatch, disposal, endpoint_plane, local_jobs, ops_response, pac, poisoning, privacy, registry, retention, risk_tier, secret_scan, supplier_assurance, upstream, user_credentials, user_suspend
 from .destination import DestinationBlocked, _endpoint_host, registration_endpoint, transport_secure
 from .outcomes import outcome_axes
-from . import flow_fingerprint, high_impact, output_contract, residency, selective, tool_sunset
+from . import file_scope, flow_fingerprint, high_impact, output_contract, residency, selective, tool_sunset
 from .contract import (  # re-exported: older callers import these from core
     AUDIT_COLUMNS, CHAIN_VERSION, GENESIS, POLICY_RESULT, canonical_hash,
     audit_fingerprint as _audit_fingerprint, walk_chain,
@@ -2485,6 +2485,18 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                 "P-INPUT-FIELD-001", "Block", "승인된 입력 항목 밖의 인자는 보내지 않습니다: " + ", ".join(outside[:10])))
             return await _decision_payload(base_event, laps)
         laps.lap("schema")
+
+        # POL-E-09 is judged on what the call names, before anything is sent or opened.
+        scope_spec = registry.server(server_id) or {}
+        try:
+            reason = file_scope.check(scope_spec, principal, cls, tool_row, arguments)
+            policy_id = "POL-E-09"
+        except Exception as exc:
+            reason, policy_id = "요청 대상의 경로를 확인하지 못해 실행하지 않았습니다.", "POL-E-09"
+            base_event["error"] = _root_cause(exc)
+        if reason:
+            base_event.update(local_verdict(policy_id, "Block", reason))
+            return await _decision_payload(base_event, laps)
 
         if cls.action == "r" and (reason := classify.bulk_read_reason(server_id, tool, arguments, MAX_RESULT_ITEMS)):
             base_event.update(local_verdict("P-VOLUME-002", "Block", reason))
