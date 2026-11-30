@@ -231,7 +231,7 @@ def digest(document: dict) -> str:
     r, f = document["request"], document["facts"]
     binding = {key: r[key] for key in ("server_id", "feature_type", "feature_id", "action", "arguments",
                                       "targets", "data", "transfer", "environment", "automated", "on_behalf_of", "high_risk")}
-    binding.update(request_id=r.get("approval_nonce", r["id"]), **{key: f["identity"][key] for key in ("user_id", "agent_id", "session_id")},
+    binding.update(request_id=r.get("approval_nonce", r["id"]), **{key: f["identity"][key] for key in ("user_id", "agent_id")},
                    endpoint_id=f["connection"]["endpoint_id"], final_target_id=f["connection"]["final_target_id"],
                    final_destination_id=r["transfer"]["destination_id"] if r["transfer"]["enabled"] else "",
                    baseline=f["approval"]["baseline"])

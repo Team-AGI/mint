@@ -292,7 +292,9 @@ approval_binding := {
     "request_id": object.get(input.request, "approval_nonce", input.request.id),
     "user_id": input.facts.identity.user_id,
     "agent_id": input.facts.identity.agent_id,
-    "session_id": input.facts.identity.session_id,
+    # Not the transport session: a PC's harness token is renewed every minute, so an approval bound to it
+    # could never be used by the retry that follows an administrator's decision. The nonce, the requester,
+    # the exact arguments and single use bind the approval to this request.
     "server_id": input.request.server_id,
     "feature_type": input.request.feature_type,
     "feature_id": input.request.feature_id,
