@@ -36,7 +36,8 @@ def exposure(server: dict) -> bool | None:
     PC-local (stdio) and company-internal addresses are not; no usable address is unknown."""
     if server.get("deployment") == "provider":
         return True
-    if server.get("transport") == "stdio":
+    # A server the employee's PC runs (stdio, or the Gateway's local:<id> address for it) has no network address.
+    if server.get("transport") == "stdio" or server.get("deployment") == "local" or str(server.get("endpoint") or "").startswith("local:"):
         return False
     host = urlsplit(server.get("endpoint") or "").hostname
     if not host:
@@ -183,6 +184,8 @@ async def check_server(row: dict, client, kev: set | None, cache: dict, gate) ->
         reasons.append("저장된 패키지 목록이 일부만 보관됨")
     if (open_items := sum(not f["confirmed"] for f in found)):
         reasons.append(f"필수 정보가 비어 있는 항목 {open_items}개")
+    if exposed is None:
+        reasons.append("외부 노출 여부를 판단할 수 없음")  # a required field: not complete without it (QA-SA-016)
     if not reasons:
         check["status"] = "checked"
     check["reason"] = " · ".join(reasons) or None

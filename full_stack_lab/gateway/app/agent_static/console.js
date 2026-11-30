@@ -215,7 +215,7 @@ const APPROVAL_STATUS = {
 const REVIEW_KIND = {
   "user-consent": "사용자 동의", "self-confirm": "본인 확인", "self-confirm-use": "본인 확인 사용", "self-confirm-mismatch": "본인 확인 불일치", "intake-approve": "운영자 승인", "intake-source-approve": "소스 승인", "contract-review": "계약 검토", "risk-accept": "위험 수용",
   "risk-lapse": "위험 수용 만료", "intake-reject": "거부", "intake-hold": "보류", "provenance-mismatch": "보류",
-  "server-register": "게이트웨이 등록", "tool-scope-review": "범위 심사", "tool-block": "도구 차단", "tool-unblock": "도구 차단 해제", "residency-review": "처리 위치 검토", "intake-cosign": "1차 승인", "risk-input": "영향평가 입력",
+  "server-register": "게이트웨이 등록", "tool-scope-review": "범위 심사", "tool-block": "도구 차단", "tool-unblock": "도구 차단 해제", "tool-confirm-on": "본인 확인 켜기", "tool-confirm-off": "본인 확인 끄기", "residency-review": "처리 위치 검토", "intake-cosign": "1차 승인", "risk-input": "영향평가 입력",
   "tool-sunset": "자동 비활성", "tool-sunset-extension": "이용 기간 연장", "tool-sunset-review": "도구 재심사",
   "tool-sunset-check": "이용 상태 확인", "tool-approval-extension": "승인 기간 연장",
   "auto-suspend-count-failed": "자동 중지 집계 실패",
@@ -1671,7 +1671,7 @@ async function showServer(id) {
       ["마지막 확인", s.last_seen_at ? `${when(s.last_seen_at)} · ${ago(s.last_seen_at)}` : ""]]) },
     { key: "tools", label: "도구·범위", n: tools.length, body: html`<div class="stack"><table class="data"><thead><tr><th>도구</th><th>행위</th><th>상태</th><th>마지막 사용</th><th>기한</th><th>이용 상태</th></tr></thead><tbody>
       ${tools.map((t) => { const [lastUse, deadline, sunsetStatus] = toolSunsetRow(id, t.name); const blocked = (registration?.blocked_tools || []).includes(t.name);
-        return html`<tr><td><code>${t.name}</code>${registration?.intake_id && registration.tools?.[t.name] ? html`<div class="row-actions"><button class="btn sm ${blocked ? "" : "danger"}" type="button" data-act="tool-block" data-id="${s.id}" data-tool="${t.name}" data-blocked="${blocked ? "" : "1"}">${blocked ? "차단 해제" : "차단"}</button></div>` : ""}</td><td>${chip({ r: "allow", w: "alert", x: "block" }[t.action] || "", ACTION[t.action] || t.action)}</td>
+        return html`<tr><td><code>${t.name}</code>${registration?.intake_id && registration.tools?.[t.name] ? html`<div class="row-actions"><button class="btn sm ${blocked ? "" : "danger"}" type="button" data-act="tool-block" data-id="${s.id}" data-tool="${t.name}" data-blocked="${blocked ? "" : "1"}">${blocked ? "차단 해제" : "차단"}</button>${registration.tool_reviews?.[t.name] ? html`<button class="btn sm" type="button" data-act="tool-confirm" data-id="${s.id}" data-tool="${t.name}" data-confirm="${registration.tool_reviews[t.name].confirm ? "" : "1"}" title="호출마다 요청자 본인의 확인을 받습니다">${registration.tool_reviews[t.name].confirm ? "본인 확인 끄기" : "본인 확인 켜기"}</button>` : ""}</div>` : ""}${registration?.tool_reviews?.[t.name]?.confirm ? html`<span class="sub">호출마다 본인 확인</span>` : ""}</td><td>${chip({ r: "allow", w: "alert", x: "block" }[t.action] || "", ACTION[t.action] || t.action)}</td>
         <td>${blocked ? chip("block", "차단") : !t.enabled ? (registration?.tools?.[t.name] ? chip("block", "범위 미심사") : chip("outline", "미승인")) : t.contract_ok ? chip("allow", "일치") : chip("alert", "불일치")}</td>
         <td>${lastUse}</td><td>${deadline}</td><td>${blocked ? chip("block", "사용 불가") : sunsetStatus}</td></tr>`; })}</tbody></table>
       ${registration ? scopeTable(registration.tools, registration.tool_reviews, registration.data_class, registration.intake_id ? s.id : null, registration.address_tools || []) : ""}</div>` },
@@ -2598,7 +2598,7 @@ async function intakeDetail(id, tab) {
         ${viewer.admin && published ? html`<button class="btn" data-act="intake-reject" data-id="${id}" data-withdraw="1">승인 취소</button>` : ""}
         ${reviewable && report.gate?.critical?.count && !report.gate.critical.covered && ["HOLD", "VALIDATED"].includes(r.status) ? html`
           <button class="btn" data-act="intake-accept-risk" data-id="${id}" data-name="${r.display_name}">위험 수용</button>` : ""}
-        ${reviewable && !sourceRelease && !(out && !needLocal) && ["HOLD", "VALIDATED", "FAILED", "REMOTE_REVIEWED"].includes(r.status) ? html`
+        ${reviewable && !(out && !needLocal) && !(sourceRelease && r.status === "VALIDATED") && ["HOLD", "VALIDATED", "FAILED", "REMOTE_REVIEWED"].includes(r.status) ? html`
           <button class="btn" data-act="intake-reject" data-id="${id}">거부</button>` : ""}
         <button class="btn" data-act="save-json" data-name="intake-${id}-report.json">보고서 JSON 저장</button>` }),
     kpis: kpiStrip([["위험 등급", tier?.[1] || "—", tier?.[0] || ""],
@@ -4144,6 +4144,11 @@ const ACTIONS = {
     const blocked = el.dataset.blocked === "1";
     await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/tools/${encodeURIComponent(el.dataset.tool)}/block`, { method: "POST", body: { blocked } });
     closeDrawer(); toast(blocked ? "도구를 차단했습니다." : "도구 차단을 해제했습니다."); reload();
+  },
+  async "tool-confirm"(el) {
+    const confirm = el.dataset.confirm === "1";
+    await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/tools/${encodeURIComponent(el.dataset.tool)}/confirm`, { method: "POST", body: { confirm } });
+    closeDrawer(); toast(confirm ? "이 도구는 호출마다 요청자 본인의 확인을 받습니다." : "이 도구의 본인 확인을 껐습니다."); reload();
   },
   async "server-resume"(el) {
     const fd = await ask({ title: `재개 · ${el.dataset.name}`, fields: field.text("note", "확인 내용", 'required minlength="4" maxlength="500"'), confirm: "재개" });

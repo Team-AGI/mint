@@ -1089,6 +1089,20 @@ async def registry_residency_review(server_id: str, request: ResidencyReview,
         raise HTTPException(422, str(exc)) from exc
 
 
+class ToolConfirm(StrictModel):
+    confirm: bool
+
+
+@app.post("/api/registry/servers/{server_id}/tools/{tool}/confirm")
+async def registry_tool_confirm(server_id: str, tool: str, request: ToolConfirm, user: dict = Depends(admin_caller)) -> dict:
+    try:
+        return await core.set_tool_confirm(server_id, tool, request.confirm, user["principal"])
+    except LookupError as exc:
+        raise HTTPException(404, "도입 승인으로 Console에서 등록한 서버가 아닙니다.") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 class ServerAudience(StrictModel):
     audience: Literal["all", "requester", "selected"]
     users: list[str] = Field(default_factory=list, max_length=100)

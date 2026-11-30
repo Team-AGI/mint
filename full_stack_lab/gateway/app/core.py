@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import time
 import uuid
@@ -629,9 +630,19 @@ async def check_server(server_id: str) -> dict:
 REGISTER_LOCK = asyncio.Lock()
 
 
-def suggested_action(annotations: dict | None) -> str:
+# A tool that publishes no behaviour hints and whose name starts with one of these verbs is suggested as a read
+# (QA-SA-014: list_notes classed as a write was answered from a stored earlier result under POL-E-22).
+READ_VERBS = {"get", "list", "search", "read", "query", "find", "fetch", "describe", "show", "count", "lookup",
+              "resolve", "view", "browse", "check", "inspect", "summarize", "summarise"}
+
+
+def suggested_action(annotations: dict | None, name: str = "") -> str:
     # upstream.tool_view stores the SDK's field names (read_only_hint); the wire form is readOnlyHint.
     hints = {key.replace("_", "").lower(): value for key, value in (annotations or {}).items()}
+    if not any(key in hints for key in ("readonlyhint", "destructivehint", "openworldhint")):
+        first = re.split(r"[_\-\s.]|(?<=[a-z])(?=[A-Z])", str(name or ""), maxsplit=1)[0].lower()
+        if first in READ_VERBS:
+            return "r"
     return "r" if hints.get("readonlyhint") else "x" if hints.get("destructivehint") or hints.get("openworldhint") else "w"
 
 
@@ -688,7 +699,7 @@ async def discover_for_registration(endpoint: str, local: dict | None = None, in
     return {**local_view,
             "endpoint": endpoint.strip(), "server_name": found["advertised_name"], "version": found["version"],
             "protocol_version": found["protocol_version"], "catalog_hash": canonical_hash(found["tools"]),
-            "tools": [{**tool, "suggested": suggested_action(tool.get("annotations")), "warnings": poisoning.findings(tool)}
+            "tools": [{**tool, "suggested": suggested_action(tool.get("annotations"), tool.get("name")), "warnings": poisoning.findings(tool)}
                       for tool in found["tools"]]}
 
 
@@ -1067,6 +1078,30 @@ async def set_tool_blocked(server_id: str, tool: str, blocked: bool, actor: str)
         registry.save_runtime(doc)
         await registry.sync()
     return {"server_id": server_id, "blocked_tools": spec["blocked_tools"]}
+
+
+async def set_tool_confirm(server_id: str, tool: str, confirm: bool, actor: str) -> dict:
+    """POL-E-20 after approval (QA-SA-015): every call of one tool needs the requester's own confirmation, or no
+    longer does. Tools reviewed automatically at approval have no scope form, so this is the switch for them."""
+    async with REGISTER_LOCK:
+        doc = registry.runtime()
+        spec = doc["servers"].get(server_id)
+        if not spec or not spec.get("intake_id"):
+            raise LookupError(server_id)
+        review_item = (spec.get("tool_reviews") or {}).get(tool)
+        if review_item is None:
+            raise ValueError(f"범위가 승인된 도구가 아닙니다: {tool}")
+        if confirm:
+            review_item["confirm"] = True
+        else:
+            review_item.pop("confirm", None)  # absent, so the reviewed terms read as before
+        await review.record_event("tool-confirm-on" if confirm else "tool-confirm-off", "approved", "server", server_id,
+                                  actor, scope={"tool": tool})
+        doc["history"].append({"type": "tool-confirm-on" if confirm else "tool-confirm-off", "server_id": server_id,
+                               "tool": tool, "actor": actor, "at": datetime.now(UTC).isoformat(timespec="seconds")})
+        registry.save_runtime(doc)
+        await registry.sync()
+    return {"server_id": server_id, "tool": tool, "confirm": confirm}
 
 
 async def update_server_audience(server_id: str, audience: str, users: list[str], actor: str) -> dict:

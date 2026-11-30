@@ -64,8 +64,10 @@ def action(tool: dict) -> str:
     arguments = " ".join((tool.get("input_schema") or {}).get("properties") or {})
     if hints.get("destructivehint") is True or re.search(r"command|script|shell|exec", arguments, re.I):
         return "x"
-    return tool.get("suggested") if tool.get("suggested") in {"r", "w", "x"} else (
-        "r" if hints.get("readonlyhint") is True else "x" if hints.get("openworldhint") is True else "w")
+    if tool.get("suggested") in {"r", "w", "x"}:
+        return tool["suggested"]
+    from .core import suggested_action  # the same rule as observation, including the read-verb names
+    return suggested_action(tool.get("annotations"), tool.get("name") or "")
 
 
 def risk_input(row: dict, tools: list[dict]) -> dict:
