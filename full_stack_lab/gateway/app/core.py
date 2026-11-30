@@ -2654,10 +2654,10 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                                                  privacy_types, sequence_flags + flow_sources))
 
         contract = await _contract(server_id, tool)
-        if contract["baseline_changes"]:
+        if contract.get("baseline_changes"):
             base_event.update(local_verdict(
                 "POL-O-09", "Block",
-                "승인 기준과 달라진 서버입니다(" + " / ".join(contract["baseline_changes"])
+                "승인 기준과 달라진 서버입니다(" + " / ".join(contract.get("baseline_changes"))
                 + "). 관리자가 변경 내용을 검토해 승인하기 전에는 이 서버를 사용할 수 없습니다."))
             return await _decision_payload(base_event, laps)
         policy_input = {

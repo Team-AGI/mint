@@ -116,9 +116,12 @@ async def main_flow() -> None:
     CHECKS.ok("the confirmed request runs once", ran["decision"] == "Allow" and ran["upstream_executed"] and state["upstream"] == 1,
               decision=ran["decision"], upstream=state["upstream"])
     second = await call("delete_note", args)
+    # The identical request again is answered with the first run's result (POL-E-22) or refused; it never runs again.
     CHECKS.ok("the same confirmation does not run a second time (one-use)",
-              second["decision"] == "Block" and second["policy_id"] == "POL-E-20" and state["upstream"] == 1
-              and (await rows())[0]["status"] == "USED")
+              ((second["decision"] == "Block" and second["policy_id"] == "POL-E-20")
+               or (second["policy_id"] == "POL-E-22" and not second["upstream_executed"]))
+              and state["upstream"] == 1 and (await rows())[0]["status"] == "USED",
+              decision=second["decision"], policy=second["policy_id"])
     kinds = [e["kind"] for e in await db.fetch_all("SELECT kind FROM approval_events WHERE kind LIKE 'self-confirm%' ORDER BY id")]
     CHECKS.ok("request, confirmation and use are in the ledger", {"self-confirm", "self-confirm-use"} <= set(kinds), kinds=kinds)
     await call("delete_note", {"path": "/notes/q5.txt", "body": "BODY-TEXT-NOT-FOR-LEDGER"})
@@ -237,7 +240,7 @@ async def concurrent_use() -> None:
     await call("delete_note", {"path": "/f.txt"})
     await self_confirm.decide(str((await rows())[0]["id"]), OWNER, "confirm")
     results = await asyncio.gather(*(call("delete_note", {"path": "/f.txt"}) for _ in range(4)), return_exceptions=True)
-    ran = [r for r in results if isinstance(r, dict) and r["decision"] == "Allow"]
+    ran = [r for r in results if isinstance(r, dict) and r["decision"] == "Allow" and r.get("upstream_executed")]
     CHECKS.ok("four simultaneous requests spend one confirmation: one runs", len(ran) == 1 and state["upstream"] == 1,
               ran=len(ran), upstream=state["upstream"])
 
