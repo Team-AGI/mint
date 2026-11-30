@@ -1026,7 +1026,7 @@ def serve(args):
         subprocess.run(['icacls', str(path), '/grant:r', f"*{config['sid']}:(OI)(CI)RX", '/Q'],
                        check=True, capture_output=True)
         return source_protected(path)
-    runner_config={**config, "uid":None, "source_root":str(source_root),
+    runner_config={**config, "uid":None, "source_root":str(source_root), "sandbox_root":str(STATE / "sandbox" / config["sid"]), "sandbox_root":str(STATE / "sandbox" / config["sid"]),
                    "source_protected":source_protected, "source_seal":source_seal}
     for target in (runner.run, runner.prepare):
         threading.Thread(target=target, args=(runner_config, request, record), daemon=True).start()
@@ -1174,6 +1174,15 @@ def rollback(args):
         keep_backup(path)
         raise
     powershell(STOP_SERVICE, {"name": TASK.format(user=args.user.lower()), "rules": [f"MCPGW-{args.user}-{r}" for r in RULES]})
+    sandbox = STATE / "sandbox" / config["sid"]
+    if sandbox.is_dir():
+        # 로컬 MCP 서버용 AppContainer 프로필과 그 SID에 준 폴더 권한을 되돌린다.
+        spec = importlib.util.spec_from_file_location("stdio_windows", Path(__file__).with_name("stdio_windows.py"))
+        stdio = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(stdio)
+        if not stdio.release_all(sandbox):
+            raise OSError("로컬 MCP 격리 프로필 또는 폴더 권한을 되돌리지 못했습니다")
+        shutil.rmtree(sandbox, ignore_errors=True)
     tray = PROGRAM_DATA / "MCPGatewayManagedTray" / config["sid"]
     if tray.is_dir():
         from windows_status import publish

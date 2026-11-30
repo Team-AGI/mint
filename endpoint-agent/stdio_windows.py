@@ -1,4 +1,4 @@
-"""Windows OpenSSL verification and a kill-on-close job, with no third party Python modules."""
+"""Windows OpenSSL verification, an AppContainer sandbox and a kill-on-close job, with no third party Python modules."""
 import base64
 import ctypes as C
 from ctypes import wintypes as W
@@ -6,8 +6,10 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import json
 import os
 import re
+import shutil
 
 
 def signed(body, signature, pem):
@@ -77,6 +79,14 @@ class ProcessInfo(C.Structure):
     _fields_ = [('process', W.HANDLE), ('thread', W.HANDLE), ('pid', W.DWORD), ('tid', W.DWORD)]
 
 
+class SidAndAttributes(C.Structure):
+    _fields_ = [('sid', C.c_void_p), ('attributes', W.DWORD)]
+
+
+class SecurityCapabilities(C.Structure):
+    _fields_ = [('container', C.c_void_p), ('capabilities', C.c_void_p), ('count', W.DWORD), ('reserved', W.DWORD)]
+
+
 # 직원 프로필의 위치 값만 물려준다. 이게 없으면 Java·Python 서버가 설정·임시 폴더를 못 정해 죽는다
 # 직원이 바꿀 수 있는 실행 경로·옵션(PATH, PYTHON*, JAVA_TOOL_OPTIONS 등)은
 # 승인한 코드 밖을 실행하게 하므로 넣지 않는다.
@@ -85,6 +95,153 @@ PROFILE_KEYS = {k.upper() for k in (
     'COMPUTERNAME', 'ProgramData', 'ALLUSERSPROFILE', 'PUBLIC', 'SystemDrive', 'windir', 'ProgramFiles',
     'ProgramFiles(x86)', 'ProgramW6432', 'CommonProgramFiles', 'CommonProgramFiles(x86)', 'CommonProgramW6432',
     'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS', 'OS')}
+
+
+# 서버마다 AppContainer를 만든다. 직원의 문서·바탕화면·다른 앱 데이터에는 권한이 없고, 아래 목록의 폴더만 접근한다.
+# 격리를 만들거나 권한을 주지 못하면 서버를 시작하지 않는다. 직원 권한 그대로 실행하는 대체 경로는 없다.
+INTERNET_CLIENT = 'S-1-15-3-1'
+ALREADY_EXISTS = 0x800700B7
+MODES = {'RX': '(OI)(CI)(RX)', 'M': '(OI)(CI)(M)'}
+# 직원 프로필 위치를 알려 주는 값은 서버에 넘기지 않고 서버 전용 작업 폴더로 바꾼다.
+PERSONAL_KEYS = {'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'HOMEDRIVE', 'HOMEPATH', 'USERNAME', 'USERDOMAIN'}
+
+
+class SandboxUnavailable(OSError):
+    refusal = '격리 실행 환경을 준비하지 못해 로컬 MCP를 시작하지 않았습니다'
+
+
+def profile_name(server_id):
+    """mint.<서버>: 같은 서버는 같은 프로필(같은 SID)이라 한 번 준 권한이 다음 호출에도 이어진다. 이름 한도는 64자."""
+    return 'mint.' + re.sub(r'[^A-Za-z0-9_-]', '_', str(server_id))[:48]
+
+
+def capabilities(internet):
+    return [INTERNET_CLIENT] if internet else []
+
+
+def sandbox_environment(profile, work):
+    """직원 프로필 값에서 개인 경로를 빼고 서버 작업 폴더로 대신한다."""
+    env = {k: v for k, v in profile.items() if k.upper() not in PERSONAL_KEYS}
+    temp = str(Path(work) / 'tmp')
+    env.update(TEMP=temp, TMP=temp, USERPROFILE=str(work), APPDATA=str(work), LOCALAPPDATA=str(work))
+    return env
+
+
+def icacls(path, sid, mode):
+    """mode가 None이면 그 SID의 항목을 지운다."""
+    args = ['icacls', str(path), '/remove', '*' + sid, '/Q'] if mode is None else \
+        ['icacls', str(path), '/grant', f'*{sid}:{MODES[mode]}', '/Q']
+    try:
+        return subprocess.run(args, capture_output=True, timeout=600, creationflags=subprocess.CREATE_NO_WINDOW).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+class ContainerApi:
+    def __init__(self):
+        self.userenv = C.WinDLL('userenv')
+        self.security = C.WinDLL('advapi32', use_last_error=True)
+        if not hasattr(self.userenv, 'CreateAppContainerProfile'):
+            raise SandboxUnavailable('AppContainer를 지원하지 않는 Windows입니다')
+        self.userenv.CreateAppContainerProfile.argtypes = [W.LPCWSTR, W.LPCWSTR, W.LPCWSTR, C.c_void_p, W.DWORD, C.c_void_p]
+        self.userenv.DeriveAppContainerSidFromAppContainerName.argtypes = [W.LPCWSTR, C.c_void_p]
+        self.userenv.DeleteAppContainerProfile.argtypes = [W.LPCWSTR]
+        self.security.ConvertSidToStringSidW.argtypes = [C.c_void_p, C.c_void_p]
+        self.security.FreeSid.argtypes = [C.c_void_p]
+        self.kernel = C.WinDLL('kernel32')
+        self.kernel.LocalFree.argtypes = [C.c_void_p]
+
+    def create(self, name):
+        sid = C.c_void_p()
+        result = self.userenv.CreateAppContainerProfile(name, name, 'MINT local MCP server', None, 0, C.byref(sid)) & 0xFFFFFFFF
+        if result == ALREADY_EXISTS:
+            result = self.userenv.DeriveAppContainerSidFromAppContainerName(name, C.byref(sid)) & 0xFFFFFFFF
+        if result:
+            raise SandboxUnavailable(f'AppContainer 프로필 생성 실패: {result:#x}')
+        text = C.c_void_p()
+        try:
+            if not self.security.ConvertSidToStringSidW(sid, C.byref(text)):
+                raise SandboxUnavailable('AppContainer SID 변환 실패')
+            return C.wstring_at(text)
+        finally:
+            if text:
+                self.kernel.LocalFree(text)
+            self.security.FreeSid(sid)
+
+    def delete(self, name):
+        self.userenv.DeleteAppContainerProfile(name)
+
+
+class Sandbox:
+    """서버 하나의 AppContainer 프로필과 그 SID에 준 권한(ACE) 기록. 기록은 폐기 때 되돌리는 근거다."""
+
+    def __init__(self, root, server_id, read=(), *, api=None, grant=icacls):
+        self.root, self.name = Path(root), profile_name(server_id)
+        self.read, self.api, self.grant = [Path(p) for p in read], api, grant
+        self.work = self.root / 'work' / self.name
+        self.track = self.root / 'track' / (self.name + '.json')
+        self.sid = None
+
+    def prepare(self):
+        """프로필을 만들고(있으면 재사용) 읽기·실행 폴더와 작업 폴더의 권한을 준다. 하나라도 못 하면 SandboxUnavailable."""
+        try:
+            for path in self.read:
+                if not path.exists():
+                    raise SandboxUnavailable(f'격리 대상 폴더가 없습니다: {path}')
+            self.api = self.api or ContainerApi()
+            self.sid = self.api.create(self.name)
+            self.track.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                record = json.loads(self.track.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                record = {}
+            if record.get('sid') != self.sid:
+                record = {'sid': self.sid, 'paths': {}, 'done': {}}
+            self.track.write_text(json.dumps(record), encoding='utf-8')  # 프로필이 생겼으면 실패해도 폐기 때 지울 수 있게 먼저 남긴다
+            (self.work / 'tmp').mkdir(parents=True, exist_ok=True)
+            for path, mode in [(p, 'RX') for p in self.read] + [(self.work, 'M')]:
+                key, mark = str(path), f'{mode}:{path.stat().st_ino}'  # 폴더가 새로 만들어졌으면 다시 준다
+                if record['done'].get(key) == mark:
+                    continue
+                record['paths'][key] = mode
+                self.track.write_text(json.dumps(record), encoding='utf-8')
+                if not self.grant(path, self.sid, mode):
+                    raise SandboxUnavailable(f'AppContainer 권한 설정 실패: {path}')
+                record['done'][key] = mark
+            self.track.write_text(json.dumps(record), encoding='utf-8')
+            return self.sid
+        except SandboxUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 어떤 실패든 서버를 시작하지 않는다
+            raise SandboxUnavailable(f'AppContainer 준비 실패: {type(exc).__name__}') from exc
+
+    def mapping(self, internet=False):
+        return {'sandbox': 'appcontainer', 'profile': self.name, 'sid': self.sid,
+                'network': '인터넷 클라이언트' if capabilities(internet) else '차단', 'scope': '격리 실행(AppContainer)'}
+
+
+def release(root, name, api=None, grant=icacls):
+    """프로필과 준 권한을 지운다. 되돌리지 못한 권한이 있으면 기록을 남기고 False."""
+    track = Path(root) / 'track' / (name + '.json')
+    try:
+        record = json.loads(track.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        record = {}
+    except (OSError, ValueError):
+        return False
+    if any(Path(path).exists() and not grant(path, record['sid'], None) for path in record.get('paths', {})):
+        return False
+    try:
+        (api or ContainerApi()).delete(name)
+    except OSError:
+        return False
+    shutil.rmtree(Path(root) / 'work' / name, ignore_errors=True)
+    track.unlink(missing_ok=True)
+    return True
+
+
+def release_all(root, api=None, grant=icacls):
+    return all([release(root, p.stem, api, grant) for p in sorted((Path(root) / 'track').glob('mint.*.json'))])
 
 
 def profile_environment(token):
@@ -211,7 +368,8 @@ class Job:
                 self.kernel.CloseHandle(self.handle)
             raise OSError('Windows 작업 개체 생성 실패')
 
-    def start(self, args, *, sid, cwd, env, **kwargs):
+    def start(self, args, *, sid, cwd, env, sandbox, internet=False, **kwargs):
+        """sandbox is required: there is no way to start a server with the employee's own rights."""
         import msvcrt
         kernel = self.kernel
         security = C.WinDLL('advapi32', use_last_error=True)
@@ -223,6 +381,7 @@ class Job:
             (security, 'GetTokenInformation', [W.HANDLE, C.c_int, C.c_void_p, W.DWORD, C.c_void_p], W.BOOL),
             (security, 'ConvertSidToStringSidW', [C.c_void_p, C.c_void_p], W.BOOL),
             (security, 'DuplicateTokenEx', [W.HANDLE, W.DWORD, C.c_void_p, C.c_int, C.c_int, C.c_void_p], W.BOOL),
+            (security, 'ConvertStringSidToSidW', [W.LPCWSTR, C.c_void_p], W.BOOL),
             (security, 'CreateProcessAsUserW', [W.HANDLE, W.LPCWSTR, W.LPWSTR, C.c_void_p, C.c_void_p,
                                              W.BOOL, W.DWORD, C.c_void_p, W.LPCWSTR, C.c_void_p, C.c_void_p], W.BOOL),
             (kernel, 'LocalFree', [C.c_void_p], C.c_void_p),
@@ -238,10 +397,19 @@ class Job:
             function = getattr(dll, name)
             function.argtypes, function.restype = types, result
         token, descriptors, streams, attributes = None, [], [], None
+        sids = []
         initialized, created = False, False
         info = ProcessInfo()
         try:
             token = user_token(sid, kernel, security, sessions)
+            container = sandbox.prepare()
+            for text in [container, *capabilities(internet)]:
+                pointer = C.c_void_p()
+                if not security.ConvertStringSidToSidW(text, C.byref(pointer)):
+                    raise SandboxUnavailable('AppContainer SID 변환 실패')
+                sids.append(pointer)
+            wanted = (SidAndAttributes * max(len(sids) - 1, 1))(*[SidAndAttributes(p, 4) for p in sids[1:]])  # 4 = SE_GROUP_ENABLED
+            confinement = SecurityCapabilities(sids[0], C.cast(wanted, C.c_void_p) if len(sids) > 1 else None, len(sids) - 1, 0)
             child = []
             for index in range(3):
                 read, write = os.pipe()
@@ -252,30 +420,33 @@ class Job:
                 streams.append(os.fdopen(own, 'wb' if index == 0 else 'rb', buffering=0))
                 descriptors.remove(own)
             size = C.c_size_t()
-            kernel.InitializeProcThreadAttributeList(None, 1, 0, C.byref(size))
+            kernel.InitializeProcThreadAttributeList(None, 2, 0, C.byref(size))
             if not size.value:
                 raise OSError('표준 입출력 핸들 목록 크기 확인 실패')
             attributes = C.create_string_buffer(size.value)
-            if not kernel.InitializeProcThreadAttributeList(attributes, 1, 0, C.byref(size)):
+            if not kernel.InitializeProcThreadAttributeList(attributes, 2, 0, C.byref(size)):
                 raise OSError('표준 입출력 핸들 목록 초기화 실패')
             initialized = True
             handles = (W.HANDLE * 3)(*child)
             if not kernel.UpdateProcThreadAttribute(attributes, 0, 0x20002, handles, C.sizeof(handles), None, None):
                 raise OSError('표준 입출력 핸들 상속 제한 실패')
+            # 0x20009 = PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES
+            if not kernel.UpdateProcThreadAttribute(attributes, 0, 0x20009, C.byref(confinement), C.sizeof(confinement), None, None):
+                raise SandboxUnavailable('AppContainer 속성 설정 실패')
             startup = StartupEx()
             startup.startup.cb = C.sizeof(startup)
             startup.startup.flags = 0x100
             startup.startup.desktop = 'winsta0\\default'
             startup.startup.stdin, startup.startup.stdout, startup.startup.stderr = child
             startup.attributes = C.cast(attributes, C.c_void_p)
-            env = merged_environment(profile_environment(token), env)
+            env = merged_environment(sandbox_environment(profile_environment(token), sandbox.work), env)
             environment = C.create_unicode_buffer('\0'.join(f'{k}={v}' for k, v in sorted(env.items(), key=lambda kv: kv[0].upper())) + '\0\0')
             command = C.create_unicode_buffer(subprocess.list2cmdline([str(a) for a in args]))
             # The inherited handles are the three pipes only; no service credentials or ambient environment.
             if not security.CreateProcessAsUserW(token, str(args[0]), command, None, None, True,
                     0x4 | 0x80000 | 0x400 | subprocess.CREATE_NO_WINDOW, environment, str(cwd),
                     C.byref(startup), C.byref(info)):
-                raise OSError('직원 권한 프로세스 생성 실패: ' + str(C.get_last_error()))
+                raise SandboxUnavailable('AppContainer 프로세스 생성 실패: ' + str(C.get_last_error()))
             created = True
             if not kernel.AssignProcessToJobObject(self.handle, info.process):
                 raise OSError('Windows 프로세스 결속 실패')
@@ -300,6 +471,8 @@ class Job:
                 os.close(descriptor)
             if token:
                 kernel.CloseHandle(token)
+            for pointer in sids:
+                kernel.LocalFree(pointer)
 
     @classmethod
     def recover(cls, name):

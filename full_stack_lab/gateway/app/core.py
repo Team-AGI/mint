@@ -670,6 +670,8 @@ async def discover_for_registration(endpoint: str, local: dict | None = None, in
         namespace_name = {"podman-auto": "자동 사용자 공간", "docker-remap": "사용자 재매핑"}.get(namespace)
         if namespace == "host":
             isolation_scope = "탈출 시 호스트 root"
+        elif namespace == 'process' and isolation.get('sandbox') == 'appcontainer':
+            isolation_scope = f"{isolation.get('scope') or '격리 실행(AppContainer)'} · 네트워크 {isolation.get('network') or '확인 안 됨'} · 직원 프로필 접근 불가"
         elif namespace == 'process':
             isolation_scope = '프로세스 · 호스트 네트워크'
         elif namespace_name:
@@ -678,7 +680,8 @@ async def discover_for_registration(endpoint: str, local: dict | None = None, in
             isolation_scope = "확인 안 됨"
         local_view = {"observer_device": local["observer_device"], "observer_uid": observer["local_uid"],
                       "image_signature": "확인 안 됨", "isolation_scope": isolation_scope,
-                      "user_mapping": isolation.get("uid_map") or "확인 안 됨"}
+                      "user_mapping": isolation.get("uid_map") or (
+                          f"AppContainer {isolation['profile']}" if isolation.get("sandbox") == "appcontainer" and isolation.get("profile") else "확인 안 됨")}
     return {**local_view,
             "endpoint": endpoint.strip(), "server_name": found["advertised_name"], "version": found["version"],
             "protocol_version": found["protocol_version"], "catalog_hash": canonical_hash(found["tools"]),

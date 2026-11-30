@@ -77,7 +77,8 @@ async def failure_message(error, diagnostics=None):
               'exited':'로컬 MCP가 종료되었습니다',
               'timeout':'로컬 MCP 준비 또는 실행 기한이 지났습니다',
               'failed':'로컬 MCP 실행을 완료하지 못했습니다',
-              'contract':'엔드포인트의 도구 계약이 승인값과 달라 실행하지 않았습니다'}
+              'contract':'엔드포인트의 도구 계약이 승인값과 달라 실행하지 않았습니다',
+              'isolation':'격리 실행 환경을 준비하지 못해 로컬 MCP를 시작하지 않았습니다. 관리자에게 알려 주세요'}
     message=messages.get(diagnostics.get('kind'),messages['failed'])
     code=diagnostics.get('exit_code')
     if type(code) is int and 0<=code<=255:

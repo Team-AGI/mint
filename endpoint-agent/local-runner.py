@@ -494,6 +494,10 @@ class Session:
             return gone
 
 
+def sandbox_root(config):
+    return config.get('sandbox_root') or str(Path(config['source_root']).parent / 'sandbox')
+
+
 def group_stopped(pid):
     if not Path('/proc/self/stat').is_file():
         raise OSError('프로세스 그룹 확인을 위한 procfs가 없습니다')
@@ -508,7 +512,7 @@ def group_stopped(pid):
 
 
 class ProcessSession(Session):
-    def __init__(self, prepared, account, check, identity=None, config=None):
+    def __init__(self, prepared, account, check, identity=None, config=None, server_id=None):
         args, folder, env = prepared
         self.lines = queue.Queue(MAX_QUEUE)
         self.next_id, self.failure, self.exit_code = 0, None, None
@@ -518,15 +522,18 @@ class ProcessSession(Session):
         self.stderr_tail = bytearray()
         self.stderr_lock = threading.Lock()
         self.stderr_done = threading.Event()
-        self.process, self.job = None, None
+        self.process, self.job, self.sandbox = None, None, None
         check()
         options = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        cwd=folder, env=env, bufsize=0)
         if os.name == 'nt':
             if not config or not config.get('sid'):
                 raise ValueError('직원 SID가 없습니다')
-            self.job = helper('stdio_windows').Job('Global\\MINT-'+identity if identity else None)
-            self.process = self.job.start(args, sid=config['sid'], **options)
+            stdio = helper('stdio_windows')
+            self.job = stdio.Job('Global\\MINT-'+identity if identity else None)
+            # 격리를 준비하지 못하면 start가 예외로 끝나 서버는 시작되지 않는다. 직원 권한으로 실행하는 경로는 없다.
+            self.sandbox = stdio.Sandbox(sandbox_root(config), server_id, read=[Path(args[0]).parent, folder])
+            self.process = self.job.start(args, sid=config['sid'], sandbox=self.sandbox, **options)
         else:
             if account.pw_uid <= 0 or account.pw_gid <= 0:
                 raise ValueError('프로세스 실행 계정은 root일 수 없습니다')
@@ -541,6 +548,8 @@ class ProcessSession(Session):
         threading.Thread(target=self._read, daemon=True).start()
 
     def mapping(self, namespace):
+        if self.sandbox:
+            return {'engine':'process', 'namespace':namespace, 'account':'서버 전용 AppContainer', **self.sandbox.mapping()}
         return {'engine':'process', 'namespace':namespace, 'network':'호스트 네트워크',
                 'account':'등록된 직원 계정'}
 
@@ -651,7 +660,7 @@ def execute_job(config, job, request, account):
         threading.Thread(target=stop_at_deadline,daemon=True).start()
         if 'source' in manifest:
             session=ProcessSession.__new__(ProcessSession)
-            session.__init__(prepared,account,check,job["id"],config)
+            session.__init__(prepared,account,check,job["id"],config,job['server_id'])
         else:
             session=Session.__new__(Session)
             session.__init__(engine,manifest,account,namespace,'mcpgw-local-'+job['id'],check,employee_documents(config))
@@ -684,12 +693,13 @@ def execute_job(config, job, request, account):
             raise ValueError('허용하지 않는 로컬 요청')
         answer={'result':result}
     except Exception as exc:
-        reason='timeout' if isinstance(exc,TimeoutError) else 'contract' if isinstance(exc,ContractMismatch) else 'failed'
-        answer={'error':'로컬 MCP 실행을 완료하지 못했습니다','diagnostics':{'kind':reason,'exit_code':None,'stderr_tail':''}}
+        refusal=getattr(exc,'refusal',None)
+        reason='isolation' if refusal else 'timeout' if isinstance(exc,TimeoutError) else 'contract' if isinstance(exc,ContractMismatch) else 'failed'
+        answer={'error':refusal or '로컬 MCP 실행을 완료하지 못했습니다','diagnostics':{'kind':reason,'exit_code':None,'stderr_tail':''}}
         mcp_error=exc.detail if isinstance(exc,McpError) else ''
         # Only to this PC's journal: a failure before the container starts left no cause anywhere.
         # The runner's own ValueError messages carry no data; other exceptions keep their type only.
-        detail=str(exc)[:200] if type(exc) is ValueError else ''
+        detail=str(exc)[:200] if type(exc) is ValueError or getattr(exc,'refusal',None) else ''
         if hasattr(exc,'code') and hasattr(exc,'read'):  # urllib HTTPError: the Gateway's own refusal sentence
             try:
                 detail=f'{exc.code} '+exc.read()[:300].decode(errors='replace')
@@ -710,6 +720,8 @@ def execute_job(config, job, request, account):
                 diagnostic=session.diagnostic(secrets)
                 if answer['diagnostics']['kind']=='timeout' and diagnostic['kind']!='permission':
                     diagnostic['kind']='timeout'
+                if answer['diagnostics']['kind']=='isolation':
+                    diagnostic.update(kind='isolation',exit_code=None,stderr_tail='')
                 if answer['diagnostics']['kind']=='contract':
                     # The runner stopped the process itself; its exit code and start banner say nothing about why.
                     diagnostic.update(kind='contract',exit_code=None,stderr_tail='')
@@ -807,6 +819,36 @@ def ensure_mounts(manifest, account, documents):
         mounts.close()
 
 
+def release_withdrawn(config, entries, log):
+    """Windows: servers no longer on the approved list lose their AppContainer profile and the access granted to it."""
+    root = Path(sandbox_root(config))
+    if os.name != 'nt' or not (root / 'track').is_dir():
+        return
+    stdio = helper('stdio_windows')
+    keep = {stdio.profile_name(entry['server_id']) for entry in entries}
+    for track in (root / 'track').glob('mint.*.json'):
+        try:
+            if track.stem not in keep and not stdio.release(root, track.stem):
+                log({'local_runner': 'release_failed', 'profile': track.stem})
+        except OSError:
+            log({'local_runner': 'release_failed', 'profile': track.stem})
+
+
+def release_withdrawn(config, entries, log):
+    """Windows: servers no longer on the approved list lose their AppContainer profile and the access granted to it."""
+    root = Path(sandbox_root(config))
+    if os.name != 'nt' or not (root / 'track').is_dir():
+        return
+    stdio = helper('stdio_windows')
+    keep = {stdio.profile_name(entry['server_id']) for entry in entries}
+    for track in (root / 'track').glob('mint.*.json'):
+        try:
+            if track.stem not in keep and not stdio.release(root, track.stem):
+                log({'local_runner': 'release_failed', 'profile': track.stem})
+        except OSError:
+            log({'local_runner': 'release_failed', 'profile': track.stem})
+
+
 def prepare_once(config, request, log, account, done, folders, failed):
     """한 바퀴: 승인 목록을 받아 새 서버만 준비하고, 다음 확인까지 기다릴 초를 돌려준다.
     done·folders·failed는 바퀴를 넘겨 쓰는 기억이다. 준비한 서버는 다시 열어 보지 않는다(엔진에서 이미지를 지웠다면
@@ -820,6 +862,8 @@ def prepare_once(config, request, log, account, done, folders, failed):
         if status not in (401,403,404,405,409):
             log({'local_runner':'prepare_error','error':type(exc).__name__})
         return PREPARE_WAITING if status in (401,403,409) else PREPARE_EVERY
+    release_withdrawn(config, entries, log)
+    release_withdrawn(config, entries, log)
     documents=employee_documents(config)
     current={(entry['server_id'],entry['manifest_sha256']) for entry in entries}
     for memory in (folders,failed):
