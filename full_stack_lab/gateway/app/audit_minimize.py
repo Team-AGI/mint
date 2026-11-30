@@ -35,8 +35,9 @@ _ARGUMENT_PATHS = (
 )
 # Argument names whose values are credentials wherever they turn up, identifiers included.
 SECRET_KEY = re.compile(r"token|secret|passw|pwd|api[_-]?key|apikey|auth|credential|cookie|session|private[_-]?key", re.IGNORECASE)
-# Read back by the console (residency view); holds hosts and regions, not argument values.
-_KEEP_PATHS = (("pac", "facts", "residency"),)
+# Read back by the console (residency view) and the audit of the applied transfer purpose (an approval
+# record value): hosts, regions and approved purposes, not argument values.
+_KEEP_PATHS = (("pac", "facts", "residency"), ("request", "transfer_purpose"))
 
 
 def arguments_digest(arguments: dict) -> str:

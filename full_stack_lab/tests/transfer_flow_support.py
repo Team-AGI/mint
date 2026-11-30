@@ -49,6 +49,12 @@ async def call(tool_review: dict, *, tool: str = "send", action: str = "w", dest
         (core.user_suspend, {"expire": AsyncMock(return_value=None)}),
         (core.tool_sunset, {"check": AsyncMock(return_value=None), "call_verdict": Mock(return_value=None)}),
         (core.consent, {"missing": AsyncMock(return_value=None)}),
+        # Controls of other policies on the same path are judged by their own checks.
+        (core.self_confirm, {"gate": AsyncMock(return_value=(None, None))}),
+        (core.requester_acl, {"check": AsyncMock(return_value=None)}),
+        (core.file_scope, {"check": Mock(return_value=None)}),
+        (core.call_replay, {"lookup": AsyncMock(return_value=("none", None)), "keep": AsyncMock()}),
+        (core.volume, {"used": AsyncMock(return_value=0)}),
         (core.privacy, {"analyze": AsyncMock(return_value=[])}),
         (core.secret_scan, {"labels": AsyncMock(return_value=[])}),
         (core, {"policy_ledger": AsyncMock(), "_privacy_ignore": Mock(return_value=None),

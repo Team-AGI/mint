@@ -205,7 +205,8 @@ class Checks(unittest.IsolatedAsyncioTestCase):
             "poisoning": SimpleNamespace(findings=lambda t: []), "_ledger_cache": {}, "GATEWAY_ENVIRONMENT": "prod",
             "_Laps": lambda: SimpleNamespace(lap=lambda name: None), "_guarded_result": lambda payload, *args: payload,
             "_contract": AsyncMock(return_value={}), "pac": SimpleNamespace(build=AsyncMock(return_value={})),
-            "_policy": AsyncMock(return_value={"decision": "Allow", "policy_id": "P-AUTHZ-ALLOW-001"})}
+            "_policy": AsyncMock(return_value={"decision": "Allow", "policy_id": "P-AUTHZ-ALLOW-001"}),
+            "baseline": SimpleNamespace(version_change=lambda *args: None)}
         self.core = production("core.py", {"_flow_sources", "_dispatch_flow_recheck", "_call_upstream", "DispatchRejected", "local_verdict"}, self.ns)
         self.policy = {"tool": {"name": "send", "base_action": "w", "action": "w", "provider_hosted": False},
                        "request": {"flow_sources": []}, "context": {}}
@@ -401,6 +402,7 @@ class Checks(unittest.IsolatedAsyncioTestCase):
             "tool_sunset": SimpleNamespace(invalidate=lambda *_: None),
             "outcome_axes": lambda e: {}, "secret_scan": SimpleNamespace(redact_error=AsyncMock(return_value=None)),
             "GATEWAY_ENVIRONMENT": "prod", "_audit_payload": lambda v: v, "response_disposition": lambda e: "released",
+            "audit_minimize": SimpleNamespace(record=lambda row, arguments: row),
             "hashlib": hashlib, "_audit_fingerprint": lambda r: "fp", "datetime": datetime, "UTC": UTC,
             "Jsonb": lambda v: v, "CHAIN_VERSION": 1, "GENESIS": "genesis"})
         event = {"request_id": "read", "trace_id": "trace", "user_token": "employee", "role": "employee",

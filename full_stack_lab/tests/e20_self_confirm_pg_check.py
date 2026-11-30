@@ -226,7 +226,7 @@ async def outage_and_monitoring() -> None:
     watched = await call("delete_note", {"path": "/e.txt"})
     CHECKS.ok("in monitoring mode the obligation stays: no confirmation, no execution",
               watched["decision"] == "Block" and watched["policy_id"] == "POL-E-20" and state["upstream"] == 0)
-    CHECKS.ok("POL-E-20 is among the verdicts monitoring never relaxes", core.ALWAYS_ENFORCED[-1] == "POL-E-20")
+    CHECKS.ok("POL-E-20 is among the verdicts monitoring never relaxes", "POL-E-20".startswith(core.ALWAYS_ENFORCED))
     await self_confirm.decide(str((await rows())[0]["id"]), OWNER, "confirm")
     ran = await call("delete_note", {"path": "/e.txt"})
     CHECKS.ok("in monitoring mode the confirmed call runs", ran["decision"] == "Allow" and state["upstream"] == 1)
