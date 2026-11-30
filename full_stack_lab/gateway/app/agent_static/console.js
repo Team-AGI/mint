@@ -2220,7 +2220,7 @@ async function consentTabs(query = new URLSearchParams()) {
   const serverButton = (id, rows, decision, label, tone) => html`<button class="btn sm ${tone}" data-act="consent-server" data-id="${id}" data-consents="${rows.map((c) => c.id).join(",")}" data-decision="${decision}">${label}</button>`;
   const table = (rows) => html`<table class="data"><thead><tr><th>도구</th><th>데이터 등급</th><th>목적</th><th>상태</th><th>시각</th><th></th></tr></thead><tbody>
     ${rows.map((c) => html`<tr><td><code>${c.server_id}.${c.tool_name}</code></td><td>${DATA_CLASS[c.grade] || NONE}</td>
-      <td>${c.purpose || NONE}<span class="sub">외부 목적지 ${destinationText(c.terms?.destinations)}${c.terms?.inputs ? ` · 입력 ${c.terms.inputs.join(", ") || "없음"}` : ""}</span></td>
+      <td>${c.purpose || NONE}<span class="sub">제공자 ${c.server_terms?.provider || NONE} · ${c.server_terms?.kind === "local" ? "실행 출처" : "연결 주소"} ${c.server_terms?.address || NONE}</span><span class="sub">외부 목적지 ${destinationText(c.terms?.destinations)}${c.terms?.inputs ? ` · 입력 ${c.terms.inputs.join(", ") || "없음"}` : ""}</span></td>
       <td>${chip(...(CONSENT_STATUS[c.status] || ["", "—"]))}</td>
       <td class="small nowrap">${when(c.decided_at || c.requested_at)}${c.status === "GRANTED" && c.expires_at ? html`<span class="sub">${when(c.expires_at)}까지</span>` : ""}</td>
       <td class="num nowrap">${c.status === "PENDING" ? html`${button(c, "deny", "거부")}${button(c, "grant", "동의")}`

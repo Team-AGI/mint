@@ -8,6 +8,7 @@ changes the purpose, destinations or inputs, the old consent no longer covers th
 from __future__ import annotations
 
 import os
+from urllib.parse import urlsplit
 
 from psycopg.types.json import Jsonb
 
@@ -26,6 +27,22 @@ def terms_hash(tool_review: dict) -> str:
     return canonical_hash(review.scope_terms(tool_review))
 
 
+def server_terms(server_id: str) -> dict:
+    """POL-R-21: which server the employee is agreeing to, as the consent screen shows it: provider and the
+    address actually connected to (a remote endpoint, or the source a PC runs). A consent covers that server only."""
+    spec = registry.server(server_id) or {}
+    endpoint = str(spec.get("endpoint") or "")
+    remote = urlsplit(endpoint).scheme in {"https", "http"}
+    source = str(spec.get("source_url") or spec.get("package") or "")
+    address = endpoint if remote else source
+    provider = str(spec.get("supplier") or urlsplit(address).hostname or "")
+    return {"provider": provider, "address": address, "kind": "remote" if remote else "local"}
+
+
+def server_hash(server_id: str) -> str:
+    return canonical_hash(server_terms(server_id))
+
+
 def _rank(grade: str) -> int:
     return RANK.get(grade, RANK["important"])  # an unknown grade is asked as the highest
 
@@ -33,12 +50,26 @@ def _rank(grade: str) -> int:
 async def missing(user_token: str, server_id: str, tool: str, data_class: str, tool_review: dict,
                   *, principal: dict | None = None) -> str | None:
     """None when a live consent covers this call. Otherwise the reason, with a request left pending."""
-    terms = terms_hash(tool_review)
+    terms, server = terms_hash(tool_review), server_hash(server_id)
+    # A consent given before the server was recorded with it covers the server it is registered as now.
+    await db.execute(
+        """UPDATE user_consents SET server_hash=%s, server_terms=%s
+            WHERE user_token=%s AND server_id=%s AND tool_name=%s AND server_hash IS NULL""",
+        (server, Jsonb(server_terms(server_id)), user_token, server_id, tool))
+    # POL-R-21: a consent to another provider or address is no consent to this one.
+    moved = await db.fetch_all(
+        """UPDATE user_consents SET status='REVOKED', decided_at=now()
+            WHERE user_token=%s AND server_id=%s AND tool_name=%s AND status IN ('GRANTED','PENDING')
+              AND server_hash <> %s RETURNING id""", (user_token, server_id, tool, server))
+    for row in moved:
+        await review.record_event("user-consent", "rejected", "consent", row["id"], user_token,
+                                  reason="연결 서버의 제공자 또는 주소가 바뀌어 기존 동의가 효력을 잃었습니다.",
+                                  scope={"server": server_id, "tool": tool, "server_terms": server_terms(server_id)})
     rows = await db.fetch_all(
         """SELECT grade, status FROM user_consents
-            WHERE user_token=%s AND server_id=%s AND tool_name=%s AND terms_hash=%s
+            WHERE user_token=%s AND server_id=%s AND tool_name=%s AND terms_hash=%s AND server_hash=%s
               AND (status <> 'GRANTED' OR expires_at > now())""",
-        (user_token, server_id, tool, terms))
+        (user_token, server_id, tool, terms, server))
     grade = data_class if data_class in RANK else "important"
     if any(r["status"] == "GRANTED" and _rank(r["grade"]) >= _rank(grade) for r in rows):
         return None
@@ -56,17 +87,20 @@ async def missing(user_token: str, server_id: str, tool: str, data_class: str, t
 async def _request(user_token: str, server_id: str, tool: str, grade: str, tool_review: dict, execute) -> None:
     # Repeated calls must neither reopen a refusal nor create a lower-grade prompt under a live grant.
     await execute(
-        """INSERT INTO user_consents(user_token, server_id, tool_name, grade, terms_hash, purpose, terms)
-           SELECT %s,%s,%s,%s,%s,%s,%s
+        """INSERT INTO user_consents(user_token, server_id, tool_name, grade, terms_hash, purpose, terms,
+                                     server_terms, server_hash)
+           SELECT %s,%s,%s,%s,%s,%s,%s,%s,%s
             WHERE NOT EXISTS (SELECT 1 FROM user_consents
-                   WHERE user_token=%s AND server_id=%s AND tool_name=%s AND terms_hash=%s
+                   WHERE user_token=%s AND server_id=%s AND tool_name=%s AND terms_hash=%s AND server_hash=%s
                      AND grade=ANY(%s) AND status='GRANTED' AND expires_at > now())
            ON CONFLICT (user_token, server_id, tool_name, grade, terms_hash) DO UPDATE
-              SET status='PENDING', requested_at=now(), decided_at=NULL, expires_at=NULL
+              SET status='PENDING', requested_at=now(), decided_at=NULL, expires_at=NULL,
+                  server_terms=EXCLUDED.server_terms, server_hash=EXCLUDED.server_hash
             WHERE user_consents.status='REVOKED'
                OR (user_consents.status='GRANTED' AND user_consents.expires_at <= now())""",
         (user_token, server_id, tool, grade, terms_hash(tool_review), str(tool_review.get("purpose") or "")[:200],
-         Jsonb(review.scope_terms(tool_review)), user_token, server_id, tool, terms_hash(tool_review),
+         Jsonb(review.scope_terms(tool_review)), Jsonb(server_terms(server_id)), server_hash(server_id),
+         user_token, server_id, tool, terms_hash(tool_review), server_hash(server_id),
          [candidate for candidate in RANK if _rank(candidate) >= _rank(grade)]))
 
 
@@ -87,7 +121,7 @@ async def request_server(principal: dict, server_id: str, data_class: str) -> No
 
 async def mine(user_token: str) -> list[dict]:
     return await db.fetch_all(
-        """SELECT id, server_id, tool_name, grade, purpose, terms, requested_at, decided_at, expires_at,
+        """SELECT id, server_id, tool_name, grade, purpose, terms, server_terms, requested_at, decided_at, expires_at,
                   CASE WHEN status='GRANTED' AND expires_at <= now() THEN 'EXPIRED' ELSE status END AS status
              FROM user_consents WHERE user_token=%s
             ORDER BY (status='PENDING') DESC, requested_at DESC, id DESC""", (user_token,))
@@ -99,9 +133,10 @@ async def for_dispatch(connection, user_token: str, server_id: str, tool: str,
     return await (await connection.execute(
         """SELECT id FROM user_consents
             WHERE user_token=%s AND server_id=%s AND tool_name=%s AND terms_hash=%s
+              AND (server_hash IS NULL OR server_hash=%s)
               AND grade=ANY(%s) AND status='GRANTED' AND expires_at > clock_timestamp()
             ORDER BY id LIMIT 1 FOR SHARE""",
-        (user_token, server_id, tool, terms_hash(tool_review),
+        (user_token, server_id, tool, terms_hash(tool_review), server_hash(server_id),
          [grade for grade in RANK if _rank(grade) >= _rank(data_class)]))).fetchone()
 
 

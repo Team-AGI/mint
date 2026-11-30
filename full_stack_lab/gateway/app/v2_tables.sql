@@ -384,6 +384,9 @@ CREATE TABLE IF NOT EXISTS user_consents (
 );
 -- What the employee is shown and agrees to: the reviewed terms the hash stands for.
 ALTER TABLE user_consents ADD COLUMN IF NOT EXISTS terms jsonb NOT NULL DEFAULT '{}'::jsonb;
+-- POL-R-21: the server the employee agreed to, as shown (provider, address). A consent covers that server only.
+ALTER TABLE user_consents ADD COLUMN IF NOT EXISTS server_terms jsonb;
+ALTER TABLE user_consents ADD COLUMN IF NOT EXISTS server_hash text;
 
 -- POL-E-20: the requester's own confirmation of one deleting, sharing or sending call, bound to its values.
 CREATE TABLE IF NOT EXISTS self_confirmations (
