@@ -2598,6 +2598,8 @@ async function intakeDetail(id, tab) {
         ${viewer.admin && published ? html`<button class="btn" data-act="intake-reject" data-id="${id}" data-withdraw="1">승인 취소</button>` : ""}
         ${reviewable && report.gate?.critical?.count && !report.gate.critical.covered && ["HOLD", "VALIDATED"].includes(r.status) ? html`
           <button class="btn" data-act="intake-accept-risk" data-id="${id}" data-name="${r.display_name}">위험 수용</button>` : ""}
+        ${reviewable && !sourceRelease && !(out && !needLocal) && ["HOLD", "VALIDATED", "FAILED", "REMOTE_REVIEWED"].includes(r.status) ? html`
+          <button class="btn" data-act="intake-reject" data-id="${id}">거부</button>` : ""}
         <button class="btn" data-act="save-json" data-name="intake-${id}-report.json">보고서 JSON 저장</button>` }),
     kpis: kpiStrip([["위험 등급", tier?.[1] || "—", tier?.[0] || ""],
       ["치명", evidence.critical ?? "—", "block"], ["높음", evidence.high ?? "—", "alert"],

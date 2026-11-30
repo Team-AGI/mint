@@ -399,6 +399,12 @@ restore() {
 
 upgrade() {
   load_env
+  # 1.0.11: the shipped coarse flow mode blocked an employee's own typed search after an unrelated read
+  # once POL-E-11 is enforced in every mode. The old default moves to content; another value stays as set.
+  if grep -qx 'FLOW_MATCH_MODE=coarse' .env; then
+    sed -i 's/^FLOW_MATCH_MODE=coarse$/FLOW_MATCH_MODE=content/' .env
+    echo "서버 간 전달 판정을 content(내용이 같을 때만 차단)로 바꿨습니다. 이전 방식이 필요하면 .env의 FLOW_MATCH_MODE를 coarse로 두세요."
+  fi
   # 백업이 볼륨을 묶는 이미지는 체크아웃한 새 판본의 것이다. 실행 중인 서비스는 그대로 두고 먼저 만든다.
   dc build -q
   backup

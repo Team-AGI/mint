@@ -82,9 +82,12 @@ CHAIN_WINDOW_MINUTES = int(os.getenv("CHAIN_WINDOW_MINUTES", "10"))
 
 
 def _flow_match_mode(value: str | None) -> str:
-    """The "content" mode narrows P-FLOW-001 to calls whose text matches what was read; anything else,
-    a misspelling included, is "coarse": every call after a read from another server."""
-    return "content" if (value or "").strip().lower() == "content" else "coarse"
+    """"content" (the default) narrows P-FLOW-001 / POL-E-11 to calls whose text matches what was read, or
+    that could not be compared; "coarse", set explicitly, marks every call after a read from another server.
+
+    Coarse is not evidence of a transfer: with POL-E-11 enforced in every mode it refused an employee's own
+    typed search on a provider-hosted server after an unrelated read (QA-SA-011)."""
+    return "coarse" if (value or "").strip().lower() == "coarse" else "content"
 
 
 FLOW_MATCH_MODE = _flow_match_mode(os.getenv("FLOW_MATCH_MODE"))

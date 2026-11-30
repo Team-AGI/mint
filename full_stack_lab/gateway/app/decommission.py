@@ -35,6 +35,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+from jsonschema import Draft202012Validator
 from psycopg.types.json import Jsonb
 
 from . import db, dispatch, disposal, registry, secret_scan, upstream, user_credentials
@@ -420,6 +421,28 @@ SAMPLE_ARGUMENTS = {"repo_path": "/repos/handbook", "url": "http://intranet.mint
                     "owner": "mint", "repo": "handbook", "key": "cache:product:1", "sql": "SELECT 1"}
 
 
+def _sample(schema: dict, depth: int = 0):
+    """A harmless value of the schema's type (QA-SA-012): enough for the Gateway to reach its policy decision."""
+    schema = schema if isinstance(schema, dict) else {}
+    if "const" in schema:
+        return schema["const"]
+    if schema.get("enum"):
+        return schema["enum"][0]
+    kind = schema.get("type")
+    kind = next((k for k in kind if k != "null"), "string") if isinstance(kind, list) else kind or "string"
+    if kind == "string":
+        return "mint-termination-check"[: max(schema.get("maxLength") or 22, schema.get("minLength") or 1)].ljust(schema.get("minLength") or 0, "x")
+    if kind in {"integer", "number"}:
+        return schema.get("minimum", 1 if kind == "integer" else 1.0)
+    if kind == "boolean":
+        return False
+    if kind == "array":
+        return [_sample(schema.get("items") or {}, depth + 1) for _ in range(schema.get("minItems") or 0)] if depth < 3 else []
+    if kind == "object" and depth < 3:
+        return {name: _sample((schema.get("properties") or {}).get(name) or {}, depth + 1) for name in schema.get("required") or []}
+    return {}
+
+
 async def _probe_call(server_id: str) -> tuple[str, dict]:
     """A harmless, schema-valid call for this server, so the Gateway reaches its
     policy decision (and does not stop earlier on an invalid argument)."""
@@ -435,6 +458,11 @@ async def _probe_call(server_id: str) -> tuple[str, dict]:
             best = (row["name"], {name: SAMPLE_ARGUMENTS[name] for name in required})
     if best:
         return best
+    # Any other read tool, called with harmless values of its own argument types.
+    for row in rows:
+        arguments = _sample({"type": "object", **(row["input_schema"] or {})})
+        if isinstance(arguments, dict) and Draft202012Validator(row["input_schema"]).is_valid(arguments):
+            return row["name"], arguments
     raise ValueError("차단 확인에 쓸 수 있는 읽기 도구가 없습니다.")
 
 

@@ -180,8 +180,8 @@ pii_types := object.get(input, ["request", "pii_types"], [])
 sequence_flags := object.get(input, ["request", "sequence_flags"], [])
 
 # POL-33. 같은 주체가 창 안에서 중요정보를 읽은 다른 서버와, 이 도구가 넘겨받아도 된다고 심사된 서버.
-# 앞의 목록은 Gateway의 request.flow_match_mode에 따라 다르다. coarse(기본)는 창 안에서 읽은 모든 서버,
-# content는 이 호출의 내용을 읽기 결과와 대조해 같거나 대조하지 못한 서버만 담는다. 대조 결과는
+# 앞의 목록은 Gateway의 request.flow_match_mode에 따라 다르다. content(기본)는 이 호출의 내용을 읽기 결과와
+# 대조해 같거나 대조하지 못한 서버만 담고, coarse(명시할 때만)는 창 안에서 읽은 모든 서버를 담는다. 대조 결과는
 # request.flow_observed에 기록만 되고 이 정책은 flow_observed와 flow_match_mode를 읽지 않는다.
 flow_sources := object.get(input, ["request", "flow_sources"], [])
 

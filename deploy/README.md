@@ -64,7 +64,7 @@ cd mint/deploy
 | `DB_POOL_MAX`, `DB_ADMIN_POOL_MAX`, `DB_ADMIN_STATEMENT_TIMEOUT_MS` | 게이트웨이의 도구 판정 풀과 콘솔 집계 풀은 기본 최대 10개와 3개의 DB 연결을 사용합니다. 호출 기록 분석·대시보드 요약·지연·상태 조회의 집계 SQL에는 기본 10초 제한이 적용됩니다. |
 | `ROOT_SOLO_APPROVAL` | 기본 `1`(root 단독 승인)입니다. 관리자 여러 명이 서로 승인하게 하려면 `0`으로 둡니다. |
 | `ACCESS_TOKEN_MINUTES`, `REFRESH_TOKEN_HOURS` | 접근 토큰 10분, 갱신 토큰 8시간입니다. |
-| `FLOW_MATCH_MODE` | 기본 `coarse`입니다. 중요정보를 읽은 뒤 다른 서버에 쓰기·실행하는 흐름의 판정 방식입니다. |
+| `FLOW_MATCH_MODE` | 기본 `content`입니다. 다른 서버에서 읽은 중요정보와 이 호출의 내용이 같거나 대조할 수 없을 때만 서버 간 전달(POL-E-11)로 막습니다. `coarse`는 읽은 뒤 10분 안의 다른 서버 호출을 모두 막습니다. 1.0.10 이하에서 `coarse`였던 설치는 `./mint.sh upgrade`가 `content`로 바꿉니다. |
 | `TERMINATION_SLA_DAYS`, `CONNECTOR_REVIEW_DAYS` | 종료 기한과 연결 검토 주기입니다. 각각 기본 14일입니다. |
 | `GITHUB_OAUTH_CLIENT_ID` | GitHub 계정 연결에 사용하는 선택적인 OAuth App client ID입니다. 현 판본의 콘솔에는 직원용 계정 연결 화면이 없으므로 이 값만 설정해도 직원이 연결할 수 없습니다. 아래 운영자 자격 파일을 사용할 수 있습니다. |
 | `OTEL_SDK_DISABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT` | 호출 추적 설정입니다. 기본값은 사용(`false`)이며, 주소를 비우면 함께 설치되는 추적 수집기(Jaeger)로 보냅니다. 외부 OpenTelemetry 수집기를 쓰면 주소를 넣습니다. 추적 화면은 콘솔 관리자로 로그인한 뒤 `https://<사내 IPv4>/jaeger/`에서 엽니다. 추적 정보는 메모리에만 보관하므로 다시 시작하면 비워집니다. |
