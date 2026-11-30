@@ -30,7 +30,7 @@ from referencing import Registry
 from . import classify, connections, consent, db, dispatch, disposal, endpoint_plane, local_jobs, ops_response, pac, poisoning, privacy, registry, retention, risk_tier, secret_scan, supplier_assurance, upstream, user_credentials, user_suspend
 from .destination import DestinationBlocked, _endpoint_host, registration_endpoint, transport_secure
 from .outcomes import outcome_axes
-from . import file_scope, flow_fingerprint, high_impact, output_contract, residency, selective, tool_sunset, volume
+from . import file_scope, flow_fingerprint, high_impact, output_contract, requester_acl, residency, selective, tool_sunset, volume
 from .contract import (  # re-exported: older callers import these from core
     AUDIT_COLUMNS, CHAIN_VERSION, GENESIS, POLICY_RESULT, canonical_hash,
     audit_fingerprint as _audit_fingerprint, walk_chain,
@@ -2495,13 +2495,16 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
             return await _decision_payload(base_event, laps)
         laps.lap("schema")
 
-        # POL-E-09 is judged on what the call names, before anything is sent or opened.
+        # POL-E-09 / POL-E-18 are judged on what the call names, before anything is sent or opened.
         scope_spec = registry.server(server_id) or {}
         try:
             reason = file_scope.check(scope_spec, principal, cls, tool_row, arguments)
             policy_id = "POL-E-09"
+            if not reason:
+                reason = await requester_acl.check(scope_spec, principal, cls, tool_row, arguments)
+                policy_id = "POL-E-18"
         except Exception as exc:
-            reason, policy_id = "요청 대상의 경로를 확인하지 못해 실행하지 않았습니다.", "POL-E-09"
+            reason, policy_id = "요청 대상의 권한을 확인하지 못해 실행하지 않았습니다.", "POL-E-18"
             base_event["error"] = _root_cause(exc)
         if reason:
             base_event.update(local_verdict(policy_id, "Block", reason))
