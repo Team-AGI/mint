@@ -30,7 +30,7 @@ from referencing import Registry
 from . import classify, connections, consent, db, dispatch, disposal, endpoint_plane, local_jobs, ops_response, pac, poisoning, privacy, registry, retention, risk_tier, secret_scan, supplier_assurance, upstream, user_credentials, user_suspend
 from .destination import DestinationBlocked, _endpoint_host, registration_endpoint, transport_secure
 from .outcomes import outcome_axes
-from . import audit_minimize, call_replay, file_scope, flow_fingerprint, high_impact, output_contract, requester_acl, residency, selective, tool_sunset, volume
+from . import audit_minimize, baseline, call_replay, file_scope, flow_fingerprint, high_impact, output_contract, requester_acl, residency, selective, tool_sunset, volume
 from .contract import (  # re-exported: older callers import these from core
     AUDIT_COLUMNS, CHAIN_VERSION, GENESIS, POLICY_RESULT, canonical_hash,
     audit_fingerprint as _audit_fingerprint, walk_chain,
@@ -77,7 +77,7 @@ DEFAULT_ENFORCEMENT = os.getenv("GATEWAY_ENFORCEMENT", "enforce")
 # ceiling at all for as long as observation lasts.
 # P-CHAIN- (PDF integration): a read-then-export chain is a disclosure, not a permission
 # opinion; observing it would let the export through while "measuring".
-ALWAYS_ENFORCED = ("MCP-", "PAC-", "INPUT_CONTRACT", "POLICY_BUNDLE", "P-CONTROL-", "P-INPUT-", "P-RATE-", "P-CHAIN-", "P-FLOW-", "P-HIGH-IMPACT-", "P-RESIDENCY-")
+ALWAYS_ENFORCED = ("MCP-", "PAC-", "INPUT_CONTRACT", "POLICY_BUNDLE", "P-CONTROL-", "P-INPUT-", "P-RATE-", "P-CHAIN-", "P-FLOW-", "P-HIGH-IMPACT-", "P-RESIDENCY-", "POL-O-09", "POL-R-16")
 CHAIN_WINDOW_MINUTES = int(os.getenv("CHAIN_WINDOW_MINUTES", "10"))
 
 
@@ -306,6 +306,16 @@ async def refresh_catalog(server_id: str) -> dict:
     # deploy) and change helpers nobody enabled; pinning those takes figma and github down every few
     # days with no reviewed tool changed. Those changes are still recorded below as findings.
     enabled = {name for name, row in registered.items() if row["enabled"]}
+    # POL-O-09: a changed server version or security setting is a change of the approved baseline even
+    # when every description and schema is the same. Only a server with no recorded version takes the
+    # first one it reports.
+    spec = registry.server(server_id) or {}
+    approved_versions = {row["approved_server_version"] for row in registered_rows if baseline.known(row["approved_server_version"])}
+    version_drift = (baseline.version_change(spec, next(iter(sorted(approved_versions)), None), discovered["version"])
+                     if approved_versions else None)
+    baseline_changes = [version_drift] if version_drift else []
+    baseline_changes += await baseline.security_changes(
+        server_id, (await db.fetch_one("SELECT approved_security FROM mcp_servers WHERE id=%s", (server_id,)))["approved_security"])
     enabled_missing = sorted(enabled - set(observed))
     hashes_match = not enabled_missing
     version_only = []
@@ -319,7 +329,7 @@ async def refresh_catalog(server_id: str) -> dict:
             mismatches.append("schema")
         if not output_contract.matches(row, tool.get("output_schema")):
             mismatches.append("output_schema")
-        if row["approved_server_version"] != discovered["version"]:
+        if row["approved_server_version"] != discovered["version"] and not version_drift:
             mismatches.append("version")
         if mismatches:
             findings.append({"type": "contract-drift", "tool": name, "fields": mismatches, "enabled": name in enabled})
@@ -332,17 +342,24 @@ async def refresh_catalog(server_id: str) -> dict:
     # Same reviewed description and schema under whatever build id answered: the approval carries
     # over. Both columns, every refresh: the observed ones are otherwise rewritten only when the
     # tool list changes, and the per-call contract compares the two (version_match).
-    await db.execute(
-        """UPDATE mcp_tools SET approved_server_version=%s, observed_server_version=%s WHERE server_id=%s
-             AND (approved_server_version IS DISTINCT FROM %s OR observed_server_version IS DISTINCT FROM %s)
-             AND approved_description_hash=observed_description_hash AND approved_schema_hash=observed_schema_hash
-             AND (approved_output_schema_hash IS NULL OR approved_output_schema_hash=observed_output_schema_hash)""",
-        (discovered["version"], discovered["version"], server_id, discovered["version"], discovered["version"]))
+    if version_drift:
+        # Shown beside the approved one until an administrator approves the change.
+        await db.execute("UPDATE mcp_tools SET observed_server_version=%s WHERE server_id=%s",
+                         (discovered["version"], server_id))
+    else:
+        await db.execute(
+            """UPDATE mcp_tools SET approved_server_version=%s, observed_server_version=%s WHERE server_id=%s
+                 AND (approved_server_version IS DISTINCT FROM %s OR observed_server_version IS DISTINCT FROM %s)
+                 AND approved_description_hash=observed_description_hash AND approved_schema_hash=observed_schema_hash
+                 AND (approved_output_schema_hash IS NULL OR approved_output_schema_hash=observed_output_schema_hash)""",
+            (discovered["version"], discovered["version"], server_id, discovered["version"], discovered["version"]))
+    if baseline_changes:
+        findings.append({"type": "baseline-drift", "changes": baseline_changes, "tools": sorted(enabled)})
     if version_only:
         findings.append({"type": "version-carried", "to": discovered["version"], "tools": sorted(version_only)})
 
     # Exactness describes the whole catalog; only a proven affected tool is restricted.
-    exact_match = metadata_safe and hashes_match
+    exact_match = metadata_safe and hashes_match and not baseline_changes
     restricted = selective.restricted_tools(findings)
     previous = await db.fetch_one(
         "SELECT catalog_hash, exact_match, restricted_tools, server_version FROM catalog_snapshots WHERE server_id=%s ORDER BY id DESC LIMIT 1",
@@ -368,7 +385,9 @@ async def refresh_catalog(server_id: str) -> dict:
                AND lifecycle NOT IN ('TERMINATING','RETIRED')""",
             (
                 "READY" if exact_match else "DRIFT",
-                "승인 계약과 일치" if exact_match else "도구 계약 변화가 탐지됨",
+                "승인 계약과 일치" if exact_match else (
+                    "승인 기준과 다름, 재검토 필요: " + " / ".join(baseline_changes) if baseline_changes
+                    else "도구 계약 변화가 탐지됨"),
                 discovered.get("advertised_name") or None,
                 server_id,
             ),
@@ -448,7 +467,9 @@ async def approve_contract(server_id: str, actor: str, note: str) -> dict:
                    "schema": row["observed_schema_hash"], "output_schema": row.get("observed_output_schema_hash"),
                    "version": row["observed_server_version"]},
         })
-    if not changes:
+    security = await baseline.security_changes(server_id, (await db.fetch_one(
+        "SELECT approved_security FROM mcp_servers WHERE id=%s", (server_id,)))["approved_security"])
+    if not changes and not security:
         return {"server_id": server_id, "changed": [], "status": server["status"],
                 "note": "승인본과 관측값이 이미 같습니다."}
 
@@ -460,6 +481,8 @@ async def approve_contract(server_id: str, actor: str, note: str) -> dict:
                  approved_output_schema_hash = COALESCE(observed_output_schema_hash, approved_output_schema_hash),
                  approved_server_version = COALESCE(observed_server_version, approved_server_version)
                WHERE server_id=%s""", (server_id,))
+        await connection.execute("UPDATE mcp_servers SET approved_security=%s WHERE id=%s",
+                                 (Jsonb(baseline.profile(server_id)), server_id))
         # 재승인 자체가 기록이다. 무엇을 무엇으로 바꿨는지가 없으면 나중에 "그때
         # 승인한 것이 지금 도는 것과 같은가"에 답할 수 없다.
         await connection.execute(
@@ -479,6 +502,39 @@ async def approve_contract(server_id: str, actor: str, note: str) -> dict:
     await upstream.release_pool(server["endpoint"], None, "contract-reapproved")
     return {"server_id": server_id, "changed": changes, "status": refreshed["status"],
             "actor": actor, "note": note}
+
+
+async def approve_baseline(server_id: str, actor: str, note: str) -> dict:
+    """POL-O-09: adopt a changed server version and security settings as the approved baseline.
+
+    Descriptions and schemas are not touched: a Console registration whose tools changed is reviewed
+    again through a new intake (approve_contract refuses it), while a version or a setting that moved
+    under the same reviewed tools is accepted here, on the record."""
+    server = await db.fetch_one("SELECT * FROM mcp_servers WHERE id=%s", (server_id,))
+    if not server:
+        raise ValueError(f"등록되지 않은 서버입니다: {server_id}")
+    if server["status"] in {"BLOCKED_SUPPLY_CHAIN"} or (server.get("lifecycle") or "OPERATING") in {"TERMINATING", "RETIRED"}:
+        raise ValueError("공급망 차단 또는 종료 절차에 들어간 서버는 변경을 승인할 수 없습니다.")
+    if server["status"] != "DISABLED":
+        await refresh_catalog(server_id)
+    rows = await db.fetch_all("SELECT name, approved_server_version, observed_server_version FROM mcp_tools WHERE server_id=%s", (server_id,))
+    versions = [r for r in rows if r["approved_server_version"] != r["observed_server_version"] and baseline.known(r["observed_server_version"])]
+    old = (await db.fetch_one("SELECT approved_security FROM mcp_servers WHERE id=%s", (server_id,)))["approved_security"]
+    security = await baseline.security_changes(server_id, old)
+    if not versions and not security:
+        return {"server_id": server_id, "changed": [], "status": server["status"], "note": "승인 기준과 관측값이 이미 같습니다."}
+    changed = ([f"서버 판본 {versions[0]['approved_server_version']} → {versions[0]['observed_server_version']}"] if versions else []) + security
+    async with db.transaction() as connection:
+        await connection.execute(
+            "UPDATE mcp_tools SET approved_server_version=observed_server_version WHERE server_id=%s AND observed_server_version IS NOT NULL",
+            (server_id,))
+        await connection.execute("UPDATE mcp_servers SET approved_security=%s WHERE id=%s",
+                                 (Jsonb(baseline.profile(server_id)), server_id))
+        await review.record_event("baseline-reapprove", "approved", "server", server_id, actor, reason=note,
+                                  scope={"changes": changed}, connection=connection)
+    refreshed = await refresh_catalog(server_id) if server["status"] != "DISABLED" else {"status": server["status"]}
+    await upstream.release_pool(server["endpoint"], None, "baseline-reapproved")
+    return {"server_id": server_id, "changed": changed, "status": refreshed["status"], "actor": actor, "note": note}
 
 
 async def bootstrap() -> None:
@@ -1082,7 +1138,7 @@ async def review_server_residency(server_id: str, location: dict, actor: str) ->
 
 
 RENEW_WINDOW_DAYS = int(os.getenv("APPROVAL_RENEW_WINDOW_DAYS", "7"))
-RENEW_CONTRACT = ("registered", "enabled", "schema_hash_match", "description_hash_match", "known_tools_only",
+RENEW_CONTRACT = ("registered", "enabled", "schema_hash_match", "description_hash_match", "baseline_match", "known_tools_only",
                   "metadata_safe", "supplier_approved", "transport_secure", "endpoint_allowed")
 
 
@@ -1305,6 +1361,8 @@ async def _contract(server_id: str, tool_name: str) -> dict:
             "schema_hash_match": False,
             "description_hash_match": False,
             "version_match": False,
+            "baseline_match": False,
+            "baseline_changes": [],
             "known_tools_only": False,
             "metadata_safe": False,
             "supplier_approved": False,
@@ -1329,6 +1387,9 @@ async def _contract(server_id: str, tool_name: str) -> dict:
         ((registry.server(server_id) or {}).get("intake_id"), server["source_ref"]),
     )
     raw_critical = int(critical["critical_count"]) if critical else 0
+    spec = registry.server(server_id) or {}
+    changes = [c for c in [baseline.version_change(spec, tool["approved_server_version"], tool["observed_server_version"])] if c]
+    changes += await baseline.security_changes(server_id, server.get("approved_security"))
     return {
         "registered": True,
         "enabled": bool(tool["enabled"] and server["status"] != "DISABLED"
@@ -1338,6 +1399,8 @@ async def _contract(server_id: str, tool_name: str) -> dict:
                                   and output_contract.observed_matches(tool)),
         "description_hash_match": bool(tool["approved_description_hash"] and tool["approved_description_hash"] == tool["observed_description_hash"]),
         "version_match": bool(tool["approved_server_version"] and tool["approved_server_version"] == tool["observed_server_version"]),
+        "baseline_match": not changes,
+        "baseline_changes": changes,
         "known_tools_only": selective.available(latest, tool_name),
         "metadata_safe": selective.available(latest, tool_name),
         "supplier_approved": server["status"] != "BLOCKED_SUPPLY_CHAIN",
@@ -1352,7 +1415,7 @@ async def _contract(server_id: str, tool_name: str) -> dict:
         "lifecycle": server.get("lifecycle") or "OPERATING",
         # CTL-24·CTL-25. 등록되어 있다는 사실이 "안전한 경로로 붙는다"를 뜻하지는
         # 않는다. 전송 보호와 목적지 허용 여부는 계약의 일부이지 배포 설정이 아니다.
-        "transport_secure": transport_secure(server.get("endpoint")),
+        "transport_secure": transport_secure(server.get("endpoint"), registered=server.get("endpoint") in registry.runtime_endpoints()),
         "endpoint_allowed": await egress_allowed(server.get("endpoint")),
     }
 
@@ -1820,6 +1883,9 @@ async def _call_upstream(server_id: str, tool: str, arguments: dict, approval_id
             listed = await upstream.list_all_tools(client)
             registered = await db.fetch_all("SELECT * FROM mcp_tools WHERE server_id=%s", (server_id,))
             observed = {t.name: upstream.tool_view(t) for t in listed}
+            info = getattr(client, "server_info", None)
+            moved = baseline.version_change(spec, next((r["approved_server_version"] for r in registered), None),
+                                            (info.version if info else "") or "unknown")
             # Same rule as refresh_catalog: the reviewed contract is what a client can reach — the
             # enabled tools' descriptions and schemas. Hosted servers answer from pods with different build
             # ids, so the version string is not part of it; unexposed helpers may change without blocking.
@@ -1838,7 +1904,10 @@ async def _call_upstream(server_id: str, tool: str, arguments: dict, approval_id
                 if (problem is None and not registry.review_matches(reviewed.get(tool), observed[tool])
                         and poisoning.findings(observed[tool])):
                     problem = "MCP tool metadata is unsafe"
-            if problem:
+            if problem is None and moved:
+                problem = "MCP server version changed before execution"
+                blocked_verdict = local_verdict("POL-O-09", "Block", f"승인 기준과 달라진 서버입니다({moved}). 관리자가 변경 내용을 검토해 승인하기 전에는 사용할 수 없습니다.")
+            elif problem:
                 blocked_verdict = local_verdict("MCP-CATALOG-001", "Block", "요청한 도구의 승인 계약을 확인할 수 없습니다.")
             if problem is None and not Draft202012Validator(observed[tool]["input_schema"]).is_valid(arguments):
                 problem = "Arguments do not match the approved input schema"
@@ -2585,6 +2654,12 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                                                  privacy_types, sequence_flags + flow_sources))
 
         contract = await _contract(server_id, tool)
+        if contract["baseline_changes"]:
+            base_event.update(local_verdict(
+                "POL-O-09", "Block",
+                "승인 기준과 달라진 서버입니다(" + " / ".join(contract["baseline_changes"])
+                + "). 관리자가 변경 내용을 검토해 승인하기 전에는 이 서버를 사용할 수 없습니다."))
+            return await _decision_payload(base_event, laps)
         policy_input = {
             # 환경정보와 상황정보. 시각은 Gateway가 재고 정책이 판단한다.
             "environment": GATEWAY_ENVIRONMENT,

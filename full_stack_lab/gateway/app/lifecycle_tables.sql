@@ -430,3 +430,7 @@ CREATE TABLE IF NOT EXISTS local_jobs (
   finished_at timestamptz
 );
 CREATE INDEX IF NOT EXISTS local_jobs_queued ON local_jobs (device_id, created_at) WHERE state = 'queued';
+
+-- POL-O-09: 승인 시점의 보안 설정(연결 주소·전송·인증·TLS, 로컬은 실행 명령·격리). NULL인 기존 서버는
+-- 업그레이드 뒤 첫 관측값을 기준으로 채택한다.
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS approved_security jsonb;
