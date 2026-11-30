@@ -42,6 +42,8 @@ class ToolReview(StrictModel):
     """What a person approved one tool for: why, on which asset, reaching which outside hosts."""
     purpose: str = Field(min_length=4, max_length=200)
     asset: str = Field(min_length=2, max_length=200)
+    # POL-E-08: further business purposes this tool's transfers are approved for; a request then names one of them.
+    purposes: list[str] = Field(default_factory=list, max_length=10)
     destinations: list[str] = Field(default_factory=list, max_length=10)
     # POL-31: the argument names this tool may carry (None = every advertised one) and whether
     # detected personal data in them is masked before it leaves.

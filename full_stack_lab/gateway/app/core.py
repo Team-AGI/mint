@@ -30,7 +30,7 @@ from referencing import Registry
 from . import classify, connections, consent, db, dispatch, disposal, endpoint_plane, local_jobs, ops_response, pac, poisoning, privacy, registry, retention, risk_tier, secret_scan, supplier_assurance, upstream, user_credentials, user_suspend
 from .destination import DestinationBlocked, _endpoint_host, registration_endpoint, transport_secure
 from .outcomes import outcome_axes
-from . import flow_fingerprint, high_impact, output_contract, residency, selective, tool_sunset
+from . import flow_fingerprint, high_impact, output_contract, residency, selective, tool_sunset, transfer_controls
 from .contract import (  # re-exported: older callers import these from core
     AUDIT_COLUMNS, CHAIN_VERSION, GENESIS, POLICY_RESULT, canonical_hash,
     audit_fingerprint as _audit_fingerprint, walk_chain,
@@ -77,7 +77,7 @@ DEFAULT_ENFORCEMENT = os.getenv("GATEWAY_ENFORCEMENT", "enforce")
 # ceiling at all for as long as observation lasts.
 # P-CHAIN- (PDF integration): a read-then-export chain is a disclosure, not a permission
 # opinion; observing it would let the export through while "measuring".
-ALWAYS_ENFORCED = ("MCP-", "PAC-", "INPUT_CONTRACT", "POLICY_BUNDLE", "P-CONTROL-", "P-INPUT-", "P-RATE-", "P-CHAIN-", "P-FLOW-", "P-HIGH-IMPACT-", "P-RESIDENCY-")
+ALWAYS_ENFORCED = ("MCP-", "PAC-", "INPUT_CONTRACT", "POLICY_BUNDLE", "P-CONTROL-", "P-INPUT-", "P-RATE-", "P-CHAIN-", "P-FLOW-", "P-HIGH-IMPACT-", "P-RESIDENCY-", "POL-E-")
 CHAIN_WINDOW_MINUTES = int(os.getenv("CHAIN_WINDOW_MINUTES", "10"))
 
 
@@ -1518,6 +1518,18 @@ async def _dispatch_flow_recheck(connection, user_token: str, server_id: str, po
                                   flow_fingerprint.leaf_text(arguments, keys=True), connection=connection)
     if set(sources) - set(policy_input["request"]["flow_sources"]):
         return "flow"
+    if sources:
+        # POL-E-11: what the decision approved can change before the send. The reviewed terms are read again,
+        # and the text that is about to leave is scanned again for credentials.
+        terms = ((registry.server(server_id) or {}).get("tool_reviews") or {}).get(tool["name"]) or {}
+        if set(sources) - set(terms.get("accepts_from") or []):
+            return "flow"
+        try:
+            found = classify.dlp_scan(arguments) + await secret_scan.labels(json.dumps(arguments, ensure_ascii=False))
+        except privacy.InspectionUnavailable:
+            return "flow"
+        if transfer_controls.credential_labels(found):
+            return "flow"
     return None
 
 
@@ -2025,7 +2037,7 @@ def _upstream_failure(exc: Exception, event: dict) -> dict:
         if isinstance(error, httpx.HTTPStatusError):
             event["upstream_http_status"] = error.response.status_code
         if isinstance(error, DestinationBlocked):
-            return local_verdict(error.policy_id, "Block", "연결 목적지 주소 검사에 실패하여 연결을 차단했습니다.",
+            return local_verdict(error.policy_id, "Block", str(error) if str(error) else "연결 목적지 주소 검사에 실패하여 연결을 차단했습니다.",
                                  upstream_executed=executed, upstream_attempted=attempted, result=None,
                                  result_evidence={"disposition": "withheld" if executed else "unknown" if attempted else "not_executed"},
                                  error=_root_cause(error))
@@ -2376,7 +2388,7 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
             "resource_id": cls.primary.id, "destinations": [d.view() for d in cls.destinations],
             "client": payload.get("client") or {}, "summary": cls.summary(),
             "classification": {"resources": [r.view() for r in cls.resources], "dlp": cls.dlp,
-                               "notes": cls.notes, "base_action": cls.base_action},
+                               "notes": cls.notes, "base_action": cls.base_action, "intent": cls.intent},
             "upstream_executed": False, "upstream_attempted": False,
             "enforcement": "enforce", "would_decision": None, "would_policy_id": None,
             "approval_id": approval_id, "request_payload": {"server_id": server_id, "tool": tool, "arguments": arguments},
@@ -2607,6 +2619,23 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
         span.set_attribute("mcp.enforcement", mode)
         span.set_attribute("mcp.decision", result["decision"])
         span.set_attribute("mcp.policy_id", result["policy_id"])
+
+        # POL-E-04 / POL-E-08 / POL-E-11: the approval record's purposes, the source of the content and the
+        # credentials in it, judged in either enforcement mode. A cross-server flow the engine already
+        # refused (P-FLOW-001) is named by the team's number.
+        requested_purpose = transfer_controls.requested_purpose(payload.get("request_meta"), arguments)
+        if purpose_record := transfer_controls.transfer_record(cls, tool_review, requested_purpose):
+            policy_input["request"]["transfer_purpose"] = purpose_record  # kept with the decision's policy input
+        found = (transfer_controls.verdict(cls=cls, terms=tool_review, requested=requested_purpose,
+                                           untrusted_markers=policy_input["request"]["untrusted_markers"],
+                                           flow_sources=flow_sources, flow_observed=flow_observed)
+                 if result["decision"] != "Block" or result["policy_id"] == "P-FLOW-001" else None)
+        if found:
+            result = local_verdict(found["policy_id"], "Block", found["reason"], conditions=found["conditions"],
+                                   conflicts=[policy_basis])
+            base_event.update(result)
+            span.set_attribute("mcp.decision", result["decision"])
+            span.set_attribute("mcp.policy_id", result["policy_id"])
 
         # POL-08: asked only when the call would otherwise run, in either enforcement mode.
         if result["decision"] in {"Allow", "Alert", "Restrict"} and tool_review.get("consent"):
