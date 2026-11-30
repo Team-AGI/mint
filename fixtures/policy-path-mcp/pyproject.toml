@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mint-path-fixture"
+version = "1.0.0"
+description = "Path-argument MCP fixture for MINT POL-E-09"
+license = {text = "MIT"}
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+mint-path-fixture = "mint_path_fixture.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
