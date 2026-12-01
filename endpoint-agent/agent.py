@@ -711,6 +711,29 @@ def _approved_local_run(pid_dir: Path, seen: dict) -> bool:
     return seen[container]
 
 
+RUNNER_SERVICE = re.compile(r"/mcpgw-managed/managed-linux\.py\s+serve(?:\s|$)")
+
+
+def _runner_started(pid_dir: Path, depth: int = 8) -> bool:
+    """A source-mode approved local MCP (or its child): the kit's root service starts it as a plain process.
+
+    The container check above does not see these, so every call to an approved source server such as
+    Time raised MCP-SHADOW-002 for its own process. An employee cannot make a process a descendant of a
+    root-owned service, so the ancestry is the evidence."""
+    try:
+        for _ in range(depth):
+            ppid = (pid_dir / "stat").read_text(errors="replace").rsplit(")", 1)[1].split()[1]
+            if ppid in ("0", "1"):
+                return False
+            pid_dir = Path("/proc") / ppid
+            if pid_dir.stat().st_uid == 0 and RUNNER_SERVICE.search(
+                    (pid_dir / "cmdline").read_bytes().replace(b"\x00", b" ").decode(errors="replace")):
+                return True
+    except (OSError, IndexError):
+        pass
+    return False
+
+
 # A harness's own command line carries the employee's prompt (`claude -p "…modelcontextprotocol/python-sdk…"`): matching
 # the markers there reported the harness itself as a stdio MCP server. The servers it starts are
 # separate processes and are still checked.
@@ -773,7 +796,8 @@ def stdio_processes() -> list[dict]:
         except OSError:
             SCAN_ERRORS.add("process_unreadable")
             continue
-        if not raw or not PROCESS_MARKERS.search(raw) or harness_process(raw) or _approved_local_run(pid_dir, containers):
+        if (not raw or not PROCESS_MARKERS.search(raw) or harness_process(raw) or _approved_local_run(pid_dir, containers)
+                or _runner_started(pid_dir)):
             continue
         found.append(sealed_listener({"source": "stdio-process", "address": "local-process", "port": None,
                       "process_name": raw.split(" ")[0].rsplit("/", 1)[-1][:120],
