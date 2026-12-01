@@ -1652,7 +1652,8 @@ async function showServer(id) {
         : html`<button class="btn sm danger" type="button" data-act="server-suspend" data-id="${s.id}" data-name="${s.display_name}">긴급 중지</button>`) : ""}
       ${startable ? html`<button class="btn sm danger" type="button" data-act="open-termination" data-id="${rel.id}" data-name="${rel.display_name}" data-grade="${rel.readiness?.best_attainable_grade || ""}">종료·폐기</button>`
         : rel?.latest_case ? html`<a class="btn sm" href="#/termination/${rel.latest_case}">종료 처리</a>` : ""}</div>
-    ${s.status_reason ? html`<p class="note ${s.status !== "READY" ? "warn" : ""}">${s.status_reason}</p>` : ""}`, [
+    ${s.status_reason ? html`<p class="note ${s.status !== "READY" ? "warn" : ""}">${s.status_reason}</p>` : ""}
+    ${registration?.intake_id && s.lifecycle === "OPERATING" && s.status !== "DISABLED" ? html`<div data-rollout></div>` : ""}`, [
     { key: "info", label: "개요", body: kv([["ID", html`<code>${s.id}</code>`], ["게이트웨이 경로", html`<code>/mcp/${s.id}/</code>`],
       ["패키지", html`<code>${s.source_ref || `${s.package}@${s.version}`}</code>`], ["원격 주소", html`<code>${s.endpoint}</code>`],
       ["공급자", s.supplier], ["라이선스", s.license], ["하위 시스템", downstreamText(s.downstream)],
@@ -1690,6 +1691,18 @@ async function showServer(id) {
   ]);
   charts.register({ "c-server-trend": () => charts.decisionColumns(series.map(label), series) });
   charts.mountVisible($("#drawer-body"));
+  serverRollout(id, detailSeq);
+}
+// An approved server reaches a PC with its next heartbeat: shown per PC until every one has it.
+async function serverRollout(id, detail) {
+  const data = await gw(`endpoint/rollout/${encodeURIComponent(id)}`).catch(() => null);
+  const box = $("#drawer-body [data-rollout]");
+  if (!data || !box || detail !== detailSeq || !$("#drawer").classList.contains("open")) return;
+  const list = data.devices, applied = list.filter((d) => d.applied).length;
+  box.innerHTML = String(html`<div class="note ${applied < list.length ? "warn" : ""}"><b>직원 PC 반영 · ${list.length ? `${applied}/${list.length}대` : "대상 PC 없음"}</b>
+    ${list.length ? html`<ul class="small">${list.map((d) => html`<li>${d.hostname}${d.owner_name ? ` · ${d.owner_name}` : ""} · ${d.applied ? "반영됨" : "반영 대기"}${d.heartbeat_at ? ` · 최근 보고 ${ago(d.heartbeat_at)}` : ""}</li>`)}</ul>` : ""}
+    <div class="small">직원 PC는 ${Math.round(data.heartbeat_seconds / 60) || 1}분마다 보내는 점검 보고 때 새 설정을 받습니다. 직원은 내 MCP → 사용 가능한 MCP 또는 PC의 <code>mint servers</code>에서 확인하고, 새로 시작한 Claude Code·Codex 세션부터 사용합니다.</div></div>`);
+  if (applied < list.length) setTimeout(() => serverRollout(id, detail), 10000);
 }
 const resourceName = (a) => (typeof a === "string" ? a : a?.name || JSON.stringify(a));
 function downstreamText(d) {
@@ -1745,14 +1758,19 @@ function builtinTabs(conn, items) {
   const extraFeatures = reported.filter((g) => g.builtin && g.kinds.includes("feature"));
   const connectors = reported.filter((g) => g.builtin && !g.kinds.includes("feature"));
   const review = reported.filter((g) => !g.builtin);
+  // No report at all and a report listing nothing are different answers: say which, and when PCs last reported.
+  const reports = conn.reports || {};
+  const reportSub = reports.last ? `엔드포인트 ${reports.pcs}대 · 마지막 보고 ${ago(reports.last)}` : "";
+  const none = (what) => reports.last ? empty(`보고한 엔드포인트에 ${what} 없음`)
+    : empty("커넥터 목록 보고 없음 · 엔드포인트가 Claude Code·Codex의 커넥터 목록을 보고하면 표시됩니다");
   return html`<div class="stack">
     <div class="row-actions connector-tab-actions"><button class="btn" type="button" data-act="connector-policy">커넥터 설정 내보내기</button></div>
     ${panel("기본 기능", html`<table class="data">${BUILTIN_HEAD("기능")}<tbody>${features.map(builtinRow)}</tbody></table>
       ${extraFeatures.length ? html`<table class="data">${GROUP_HEAD}<tbody>${extraFeatures.map((g) => groupRow(g, items))}</tbody></table>` : ""}`, { flush: true })}
     ${panel("커넥터 전체 사용 설정", switches.length ? html`<table class="data">${BUILTIN_HEAD("커넥터")}<tbody>${switches.map(builtinRow)}</tbody></table>` : empty("항목 없음"), { flush: true })}
-    ${panel("개별 커넥터", connectors.length ? html`<table class="data">${GROUP_HEAD}<tbody>${connectors.map((g) => groupRow(g, items, off.has(g.harness)))}</tbody></table>` : empty("보고된 항목 없음"), { flush: true })}
+    ${panel("개별 커넥터", connectors.length ? html`<table class="data">${GROUP_HEAD}<tbody>${connectors.map((g) => groupRow(g, items, off.has(g.harness)))}</tbody></table>` : none("개별 커넥터"), { flush: true, sub: reportSub })}
     ${panel("추가 연결 승인 관리", review.length ? html`<table class="data">${GROUP_HEAD}<tbody>${review.map((g) => groupRow(g, items))}</tbody></table>`
-      : empty("보고된 항목 없음"), { flush: true, sub: conn.review_days ? `검토 기한 ${conn.review_days}일` : "" })}</div>`;
+      : none("추가 연결"), { flush: true, sub: [conn.review_days ? `검토 기한 ${conn.review_days}일` : "", reportSub].filter(Boolean).join(" · ") })}</div>`;
 }
 let connectorGroups = [], connectorItems = [];
 
@@ -2300,6 +2318,7 @@ function intakeNewBody(query, catalog) {
           <label>사용 목적<textarea name="purpose" aria-invalid="false" aria-describedby="intake-purpose-error" required minlength="10" maxlength="1000">${pre.purpose}</textarea><span id="intake-purpose-error" data-field-error="purpose" role="alert"></span></label>
           ${pre.asked ? html`<input type="hidden" name="endpoint_request_id" value="${pre.asked}" />` : ""}
           <fieldset data-intake-field="remote-endpoint" ${fromRepo ? raw("hidden disabled") : ""}><legend>필요한 도구</legend>
+            <p class="small muted">MCP 주소를 입력하면 이 서버가 제공하는 도구를 자동으로 불러와 모두 선택합니다. 쓰지 않을 도구만 선택을 해제하세요. 선택한 도구만 승인 심사를 거쳐 사용할 수 있으며, 하나 이상 선택해야 합니다.</p>
             <button class="btn" type="button" data-act="intake-discover">도구 불러오기</button>
             <div data-requested-tools></div><span id="intake-requested_tool-error" data-field-error="requested_tool" role="alert"></span>
           </fieldset>
@@ -2342,7 +2361,7 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
       tabs: [
         ...(viewer.admin ? [{ key: "review", label: "심사 대기", n: waiting.length, hot: waiting.length > 0, body: panel("심사 대기", waiting.length ? html`<table class="data"><thead><tr><th>서비스</th><th>신청자</th><th>위험 등급</th><th>검사</th><th class="num">대기</th><th>승인</th><th></th></tr></thead><tbody>
           ${waiting.map((r) => html`<tr class="clickable" tabindex="0" data-act="goto" data-href="#/intake/${r.id}"><td><b>${r.display_name}</b></td>
-            <td>${r.submitter_name || r.submitted_by || "—"}</td><td>${r.risk?.status === "ok" ? chip(...RISK_TIER[r.risk.tier]) : chip("alert", "보류")}</td><td>${intakeSignals(r)}</td>
+            <td>${r.submitter_name || r.submitted_by || "—"}</td><td>${r.risk?.status === "ok" ? chip(...RISK_TIER[r.risk.tier]) : chip("alert", "미산정")}${r.risk?.defaulted ? html`<span class="sub">기본값 산정</span>` : ""}</td><td>${intakeSignals(r)}</td>
             <td class="num">${waited(r)}일</td><td class="small">${r.risk?.status === "ok" ? `${r.risk.approvals}/${r.risk.required}` : "—"}</td>
             <td class="num"><a class="btn sm" href="#/intake/${r.id}">검토</a></td></tr>`)}</tbody></table>` : html`<div class="idle-state"><p class="empty" role="status">심사 대기 없음</p>${requests.length ? html`<a class="btn sm" href="#/intake?t=list">전체 신청 ${requests.length}건 보기</a>` : ""}</div>`, { flush: true }) }] : []),
         { key: "list", label: viewer.admin ? "전체 신청" : "내 신청", n: requests.length, body: html`<div class="stack">
@@ -2442,9 +2461,9 @@ function riskCell(r) {
   const k = r.risk;
   if (!k) return NONE;
   let waiting = ["HOLD", "VALIDATED", "REMOTE_REVIEWED"].includes(r.status) && viewer.admin;
-  if (k.status !== "ok") return html`${chip("alert", "보류")}${waiting ? html`<span class="sub">승인 —</span>` : ""}`;
+  if (k.status !== "ok") return html`${chip("alert", "미산정")}${waiting ? html`<span class="sub">승인 —</span>` : ""}`;
   waiting &&= k.required > 1;
-  return html`${chip(...RISK_TIER[k.tier])}${waiting ? html`<span class="sub">승인 ${k.approvals}/${k.required}</span>` : ""}`;
+  return html`${chip(...RISK_TIER[k.tier])}${k.defaulted ? html`<span class="sub">기본값 산정</span>` : ""}${waiting ? html`<span class="sub">승인 ${k.approvals}/${k.required}</span>` : ""}`;
 }
 // proposed: the tier the approval will record (shown in the header card). When the request's own impact
 // inputs are incomplete, that is the tier shown here too, so the two never disagree.
@@ -2538,8 +2557,11 @@ function intakeDock(out, id) {
 
 const APPROVABLE = ["HOLD", "VALIDATED", "REMOTE_REVIEWED", "APPROVED"];
 let intakeApproval = null;
+// A remote service has no code to scan: what is checked is the tool contract read from it at submission.
+const remoteContract = (r) => r.evidence?.intake_contract || r.evidence?.approval_proposal?.catalog || null;
 const intakeSignals = (r) => {
-  if (r.intake_kind === "remote-endpoint") return NONE;
+  if (r.intake_kind === "remote-endpoint") return remoteContract(r)
+    ? html`${chip("allow", "계약 수집")}<span class="sub">도구 ${(r.requested_tools || []).length}개</span>` : NONE;
   const scan = scanSummary(r.evidence);
   if (!scan.critical && !scan.high && !scan.failed) return chip("allow", "이상 없음");
   return html`${scan.critical ? chip("block", `치명 ${scan.critical}`) : ""}${scan.high ? chip("alert", `높음 ${scan.high}`) : ""}${scan.failed ? chip("alert", "검사 실패") : ""}`;
@@ -2565,8 +2587,10 @@ async function intakeDetail(id, tab) {
   lastDocument = report;
   intakeApproval = out ? { id, out } : null;
   const needLocal = out && r.intake_kind === "repository" && out.proposal.blockers.some((b) => b.code === "execution-missing");
-  const tabs = intakeTabsOf(id, report, registered, out?.proposal.blockers.length === 0 ? out.proposal.risk : null),
+  const tabs = intakeTabsOf(id, report, registered, out?.proposal.blockers.length === 0 ? out.proposal.risk : null,
+      out?.proposal || evidence.approval_proposal || null),
     by = Object.fromEntries(tabs.map((t) => [t.key, t]));
+  const remote = r.intake_kind === "remote-endpoint";
   const part = (keys) => html`<div class="stack">${keys.filter((k) => by[k]).map((k) => html`<section><h3>${by[k].label}</h3>${by[k].body}</section>`)}</div>`;
   const assurance = out?.pending?.scope?.supplier_assurance || out?.proposal.supplier_assurance || registered?.supplier_assurance || {};
   const supplier = assuranceRows(assurance).filter(([, v]) => v !== UNCONFIRMED);
@@ -2604,7 +2628,8 @@ async function intakeDetail(id, tab) {
           <button class="btn" data-act="intake-reject" data-id="${id}">거부</button>` : ""}
         <button class="btn" data-act="save-json" data-name="intake-${id}-report.json">보고서 JSON 저장</button>` }),
     kpis: kpiStrip([["위험 등급", tier?.[1] || "—", tier?.[0] || ""],
-      ["치명", evidence.critical ?? "—", "block"], ["높음", evidence.high ?? "—", "alert"],
+      ...(remote ? [["도구 계약", remoteContract(r) ? "수집 완료" : "—"], ["신청 도구", `${(r.requested_tools || []).length}개`]]
+        : [["치명", evidence.critical ?? "—", "block"], ["높음", evidence.high ?? "—", "alert"]]),
       ["승인", approvalCount ?? "—"]]),
     tabs: view, active: view.some((t) => t.key === tab) ? tab : "summary" });
   return { html: body, dock: out && !needLocal ? intakeDock(out, id) : "" };
@@ -2713,27 +2738,38 @@ function gateView(gate) {
     ${gate.blockers.length ? html`<div class="pill-list">${gate.blockers.map((b) => chip("block", b.message))}</div>` : ""}</div>`;
 }
 
-function intakeTabsOf(id, report, registered, proposedRisk = null) {
+function intakeTabsOf(id, report, registered, proposedRisk = null, proposal = null) {
   const r = report.request, evidence = r.evidence || {}, investigation = report.exit_terms_discovery;
   const accepted = report.risk_acceptances || [];
   if (r.intake_kind === "remote-endpoint") {
     const review = evidence.remote_contract, approval = evidence.remote_approval;
+    // Before a contract review, the scope shown is the one the approval screen proposes, from the same contract.
+    const offered = !review && Object.keys(proposal?.tools || {}).length ? proposal : null;
+    const catalog = proposal?.catalog || evidence.intake_contract || null;
+    const requested = r.requested_tools || [];
+    const hosted = r.provenance?.kind ? r.provenance : proposal?.provenance?.kind ? proposal.provenance
+      : catalog ? { kind: "provider-hosted", source_url: r.endpoint_url, version: catalog.version } : null;
     return [
       {key: "contract", label: "계약·범위", body: html`<div class="stack">
         ${panel("서비스", kv([["MCP 주소", html`<span class="mono">${r.endpoint_url}</span>`], ["사용 목적", r.purpose]]))}
-        ${panel("계약 검토", review ? kv([["검토 내용", review.review_note], ["검토자", `${review.reviewed_by} · ${when(review.reviewed_at)}`],
+        ${review ? panel("계약 검토", kv([["검토 내용", review.review_note], ["검토자", `${review.reviewed_by} · ${when(review.reviewed_at)}`],
           ["허용 사용자", audienceText(review.allowed_principals)], ["사용 기한", when(review.valid_until)],
           ["서버", `${review.advertised_name} ${review.version}`], ["계약 해시", html`<code>${review.registration.catalog_hash}</code>`],
-          ["승인 도구", Object.keys(review.registration.tools || {}).join(", ")]]) : empty("검토 전"))}
-        ${panel("허용 인자 범위", review ? html`<pre>${JSON.stringify(review.parameter_constraints || {}, null, 2)}</pre>` : empty("검토 전"))}
+          ["승인 도구", Object.keys(review.registration.tools || {}).join(", ")]]))
+          : panel("수집한 계약", catalog ? kv([["서버", [catalog.server_name, catalog.version].filter(Boolean).join(" ") || NONE],
+            ["계약 지문", catalog.catalog_hash ? html`<code>${catalog.catalog_hash}</code>` : NONE], ["신청 도구", requested.join(", ") || NONE],
+            ...(evidence.intake_contract?.collected_at ? [["수집 시각", when(evidence.intake_contract.collected_at)]] : [])]) : empty("수집 전"))}
+        ${panel("허용 인자 범위", review || offered ? html`<pre>${JSON.stringify((review || offered).parameter_constraints || {}, null, 2)}</pre>` : empty("검토 전"))}
         ${panel("도입 승인", approval ? kv([["승인", `${approval.actor} · ${when(approval.at)}`], ["위험 수용", approval.risk_acceptance],
           ["검토 해시", html`<code>${approval.review_digest}</code>`]]) : empty("승인 전"))}
       </div>`},
-      {key: "scope", label: "범위", body: review ? scopeTable(review.registration.tools, review.registration.tool_reviews, review.registration.data_class) : empty("검토 전")},
+      {key: "scope", label: "범위", body: review ? scopeTable(review.registration.tools, review.registration.tool_reviews, review.registration.data_class)
+        : offered ? scopeTable(offered.tools, offered.tool_reviews, offered.data_class) : empty("검토 전")},
       {key: "risk", label: "영향평가", body: riskView(report.risk, proposedRisk)},
-      {key: "provenance", label: "출처", body: intakeProvenanceView(r.provenance)},
+      {key: "provenance", label: "출처", body: intakeProvenanceView(hosted)},
       {key: "records", label: "승인 기록", body: reviewRecords(report.events || [], r)},
-      {key: "definitions", label: "승인 도구 계약", body: review ? html`<pre>${JSON.stringify(review.tools, null, 2)}</pre>` : empty("검토 전")},
+      {key: "definitions", label: "승인 도구 계약", body: review ? html`<pre>${JSON.stringify(review.tools, null, 2)}</pre>`
+        : catalog?.tools ? html`<pre>${JSON.stringify(catalog.tools.filter((t) => !requested.length || requested.includes(t.name)), null, 2)}</pre>` : empty("검토 전")},
     ];
   }
   const scanners = Object.entries(evidence.scanners || {});
@@ -3502,6 +3538,7 @@ const ACTIONS = {
       current.query = q; history.replaceState(history.state, "", routeHash(q));
     }
     charts.mountVisible(scope);
+    if (current.page === "my" && key !== "new" && !el.closest(".drawer")) refreshMy().catch(() => {});
     if (key === "new" && ["intake", "my"].includes(current.page)) {
       scope.querySelector('[data-form="intake"] [name="display_name"]')?.focus();
       const input = scope.querySelector("[data-catalog-search]");
@@ -4119,6 +4156,8 @@ const ACTIONS = {
     const generation = form.dataset.discoveryGeneration || "0";
     form.dataset.discoverBusy = "true"; el.disabled = true;
     intakeStatus(form, "도구 조회 중");
+    let done;
+    form.discovering = new Promise((resolve) => { done = resolve; });
     try {
       const found = await api("/api/mcp-requests/discover", { method: "POST", body: { endpoint } });
       if ((form.dataset.discoveryGeneration || "0") !== generation || form.elements.endpoint_url.value.trim() !== endpoint) return;
@@ -4133,7 +4172,7 @@ const ACTIONS = {
       intakeStatus(form, found.tools.length ? "도구 조회 완료" : "도구 없음");
     } catch (error) {
       if ((form.dataset.discoveryGeneration || "0") === generation) intakeStatus(form, "도구 조회 실패", "endpoint_url");
-    } finally { form.dataset.discoverBusy = "false"; el.disabled = false; }
+    } finally { form.dataset.discoverBusy = "false"; el.disabled = false; done(); }
   },
   async "server-suspend"(el) {
     const fd = await ask({ title: `긴급 중지 · ${el.dataset.name}`, body: "이 서버의 호출이 즉시 차단됩니다.", fields: field.text("reason", "사유 (선택)", 'maxlength="500"'),
@@ -4485,7 +4524,8 @@ const FORMS = {
     if (form.dataset.submitting === "true") return;
     const fd = new FormData(form);
     const intake_kind = fd.get("intake_kind"), remote = intake_kind === "remote-endpoint";
-    if (remote && form.dataset.discoverBusy === "true") { intakeStatus(form, "도구 조회 중"); return; }
+    // The lookup the address started on leaving the field: the request goes on once it is in.
+    if (remote && form.dataset.discoverBusy === "true") await form.discovering;
     const address = remote ? "endpoint_url" : "repository_url";
     const target = String(fd.get(address) || "").trim();
     if (!target) { intakeStatus(form, "주소 입력 필요", address); return; }
@@ -4545,7 +4585,40 @@ const myContext = () => ({ html, chip, when, ago, short, empty, panel, head, pag
   consentTabs, consentRows: () => consentRows, approvedMcpTable, approvedMcpSearch: () => approvedMcpSearch, listToolbar, intakeNewBody });
 ROUTES.connections = ROUTES.connections || ((arg, tab, query) => ROUTES.servers(arg, tab || "items", query));
 
-ROUTES.my = (arg, tab, query) => myRoute(myContext(), tab, query);
+// An approval made elsewhere reaches the employee's lists without a browser reload: every 15 seconds and on each
+// tab switch the lists are fetched again and only the parts that changed are replaced (the new request form stays).
+let myTimer = null;
+const myParts = new Map();
+const MY_PARTS = [".kpis", ...["available", "consent", "confirm", "mine"].flatMap((key) => [`#p-panel-${key}`, `#p-tab-${key}`])];
+function patchMy(markup, apply = true) {
+  const next = document.createElement("div");
+  next.innerHTML = markup;
+  for (const selector of MY_PARTS) {
+    const fresh = next.querySelector(selector), old = $(`#view ${selector}`);
+    if (!fresh || !old || myParts.get(selector) === fresh.innerHTML) continue;
+    myParts.set(selector, fresh.innerHTML);
+    if (apply) old.replaceChildren(...fresh.childNodes);
+  }
+}
+async function refreshMy() {
+  const seq = routeSeq, tab = parseHash().query.get("t") || "";
+  const out = await myRoute(myContext(), tab === "new" ? "" : tab, parseHash().query);
+  if (seq === routeSeq && current.page === "my") patchMy(String(out.html));
+}
+ROUTES.my = async (arg, tab, query) => {
+  const out = await myRoute(myContext(), tab, query);
+  return { ...out, after: () => {
+    myParts.clear();
+    patchMy(String(out.html), false);
+    clearInterval(myTimer);
+    myTimer = setInterval(() => {
+      if (current.page !== "my") { clearInterval(myTimer); return; }
+      if (document.hidden || $("#drawer").classList.contains("open") || $("#dialog").open
+        || document.activeElement?.matches?.("#view input, #view textarea, #view select")) return;
+      refreshMy().catch(() => {});
+    }, 15000);
+  } };
+};
 Object.assign(ACTIONS, inboxActions(inboxContext()));
 
 document.addEventListener("click", (event) => {
@@ -4636,6 +4709,11 @@ document.addEventListener("change", (event) => {
     } else if (name.startsWith("destinations_")) {
       $("[data-intake-hosts]", event.target.closest(".intake-tool")).textContent = destinationText(hostList(value));
     }
+    return;
+  }
+  if (event.target.form?.dataset.form === "intake" && event.target.name === "endpoint_url") {
+    // The address is enough: its tools are looked up as soon as it is entered, without a separate button press.
+    if (/^https:\/\//.test(event.target.value.trim())) ACTIONS["intake-discover"](event.target.form.querySelector('[data-act="intake-discover"]'));
     return;
   }
   if (event.target.matches("[data-intake-kind]")) {

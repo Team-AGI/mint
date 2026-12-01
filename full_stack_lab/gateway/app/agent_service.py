@@ -1308,13 +1308,19 @@ async def with_risk(rows: list[dict], counted: bool = False) -> list[dict]:
             firsts.setdefault(event["target_id"], set()).add((event["actor"], event["digest"]))
     for row in rows:
         stated = risk_tier.assess(row.get("risk_input"))
+        defaulted = stated["status"] != "ok"
         suggested = (row.get("evidence") or {}).get("approval_proposal") or {}
-        if stated["status"] != "ok" and suggested.get("blockers") == [] and suggested.get("tools"):
+        collected = ((row.get("evidence") or {}).get("intake_contract") or {}).get("tools")
+        if defaulted and suggested.get("blockers") == [] and suggested.get("tools"):
             # 근거 입력도 제안도 없으면 등급을 매기지 않고 보류로 둔다. 산정하지 않은 값을 결과처럼 적지 않는다.
             stated = suggested.get("risk") or stated
+        elif defaulted and collected:
+            # 신청 때 수집한 원격 계약: 승인 화면이 쓰는 같은 기본값 산정이다.
+            stated = risk_tier.assess(intake_proposal.risk_input(row, collected))
         rule = risk_tier.APPROVAL.get(stated["tier"])
         pending = (row.get("evidence") or {}).get("one_click_pending")
         row["risk"] = {"status": stated["status"], "tier": stated["tier"], "score": stated["score"],
+                       "defaulted": defaulted and stated["status"] == "ok",
                        "missing": stated["missing"], "required": rule and rule["approvers"], "reason": rule and rule["reason"],
                        "approvals": len(pending["approvers"]) if pending else len({actor for actor, digest in firsts.get(str(row["id"]), ())
                                          if digest == stated.get("input_sha256")})}
@@ -1511,25 +1517,32 @@ async def create_mcp_request(request: McpIntake, authorization: str | None = Hea
         if not asked or not asked["owner_token"]:
             raise HTTPException(409, "이미 처리된 엔드포인트 요청입니다.")
         applicant = asked["owner_token"]
+    collected = {}
     if endpoint:
         found = await gateway_proxy("/api/registry/intake-discover", authorization, "POST", {"endpoint": endpoint}, timeout=45)
         if not request.requested_tools or not set(request.requested_tools) <= {t["name"] for t in found["tools"]}:
             raise HTTPException(422, "필요한 도구를 하나 이상 선택하세요. 도구 목록을 다시 불러오세요.")
+        # The contract read at submission stays with the request, so the review list rates and shows it on
+        # the same basis as the approval screen before anyone opens it (QA-UX-003).
+        collected = {"intake_contract": {
+            "server_name": found.get("server_name"), "version": found.get("version"), "catalog_hash": found.get("catalog_hash"),
+            "collected_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "tools": [t for t in found["tools"] if t["name"] in set(request.requested_tools)]}}
     # Submitting is the applicant's own consent to use this service for this purpose; it is recorded as
     # such, apart from the operator approval that may follow.
     async with db.transaction() as connection:
         row = await (await connection.execute(
             """INSERT INTO mcp_intake_requests(
                      id, submitted_by, display_name, repository_url, requested_transport,
-                     purpose, exit_terms, status, intake_kind, endpoint_url, risk_input, requested_tools, repository_path
-                 ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                     purpose, exit_terms, status, intake_kind, endpoint_url, risk_input, requested_tools, repository_path, evidence
+                 ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                  RETURNING id, display_name, repository_url, repository_path, requested_transport, purpose,
                            status, risk_level, exit_terms, created_at, intake_kind, endpoint_url""",
             (uuid4(), applicant, display_name, repository_url,
              transport, request.purpose, Jsonb({}),
              "HOLD" if endpoint else "VALIDATION_QUEUED", request.intake_kind, endpoint,
              Jsonb(applicant_input), Jsonb(sorted(set(request.requested_tools))),
-             "" if endpoint else repository_path))).fetchone()
+             "" if endpoint else repository_path, Jsonb(collected)))).fetchone()
         if row and request.endpoint_request_id:
             await connection.execute(
                 "UPDATE endpoint_mcp_requests SET status='CLOSED', intake_id=%s, closed_by=%s, closed_at=now() WHERE id=%s AND status='OPEN'",
@@ -2201,7 +2214,7 @@ async def list_approved_mcp(user: dict = Depends(caller)):
                 source_available = True
             except HTTPException:
                 pass
-        servers.append({key: row[key] for key in ("server_id", "display_name", "commit_sha", "valid_until", "execution")}
+        servers.append({key: row[key] for key in ("server_id", "intake_id", "display_name", "commit_sha", "valid_until", "execution")}
                        | {"source_url": row["endpoint_url"] if row["intake_kind"] == "remote-endpoint" else row["repository_url"],
                           "connection_url": None if row["execution"] == "source" else f"/mcp/{row['server_id']}/",
                           "source_available": source_available,

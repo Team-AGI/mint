@@ -193,6 +193,11 @@ async def ingest(principal: str, workstation: str, harnesses: list[str], items: 
                        active=EXCLUDED.active, last_seen=now()""",
                 (principal, workstation, item.harness, item.kind, item.name,
                  key_of(item.harness, item.kind, item.name, item.target), item.target, item.status, item.active))
+        for harness in set(harnesses):
+            await connection.execute(
+                """INSERT INTO harness_reports(principal, workstation, harness, items) VALUES (%s,%s,%s,%s)
+                   ON CONFLICT (principal, workstation, harness) DO UPDATE SET items=EXCLUDED.items, reported_at=now()""",
+                (principal, workstation, harness, sum(i.harness == harness for i in items)))
     all_groups = await groups()
     mine = {key_of(i.harness, i.kind, i.name, i.target) for i in items}
     return {"accepted": len(items), "policy": policy(all_groups, gateway_host()),
@@ -235,7 +240,10 @@ async def list_connectors(summary: bool = False, authorization: str | None = Hea
         g["violation"] = g["state"] in BLOCKING and g["active_pcs"] > 0
     rows.sort(key=lambda g: ({"pending": 0, "expired": 1, "denied": 2, "default": 3, "approved": 4}[g["state"]],
                              -g["active_pcs"], g["key"]))
+    reports = await db.fetch_one(
+        "SELECT count(DISTINCT (principal, workstation)) AS pcs, max(reported_at) AS last FROM harness_reports")
     return {"items": rows, "builtins": await builtins(rows), "review_days": REVIEW_DAYS,
+            "reports": {"pcs": reports["pcs"], "last": reports["last"].isoformat() if reports["last"] else None},
             "summary": counts | {"violations": sum(g["violation"] for g in rows)}}
 
 

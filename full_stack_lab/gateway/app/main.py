@@ -1876,6 +1876,12 @@ async def endpoint_device_list(user: dict = Depends(admin_caller)) -> dict:
     return {"devices": await endpoint_plane.devices()}
 
 
+@app.get("/api/endpoint/rollout/{server_id}")
+async def endpoint_server_rollout(server_id: str, user: dict = Depends(admin_caller)) -> dict:
+    """승인한 서버가 직원 PC의 관리형 설정에 들어갔는지(장치마다 마지막 점검 보고 기준)."""
+    return await endpoint_plane.server_rollout(server_id)
+
+
 @app.get("/api/endpoint/managed-policy")
 async def endpoint_managed_policy(device: dict = Depends(endpoint_device("enforcement"))) -> dict:
     try:

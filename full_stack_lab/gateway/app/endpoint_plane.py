@@ -1393,6 +1393,25 @@ def held_servers(device: dict, policy: dict) -> list:
     return (device.get("detail") or {}).get("policy_servers") or []
 
 
+async def server_rollout(server_id: str) -> dict:
+    """An approved server on employees' PCs: each active managed device whose configuration should list it, and
+    whether its last heartbeat confirmed a configuration that does (held_servers)."""
+    rows = await db.fetch_all(
+        """SELECT a.*, p.display_name AS owner_name FROM endpoint_agents a LEFT JOIN principals p ON p.token=a.owner_token
+           WHERE a.status='active' AND a.managed_state='active' AND a.device_epoch IS NOT NULL ORDER BY a.hostname""")
+    devices = []
+    for device in rows:  # ponytail: one policy rendering per device; a cached rendering when fleets reach hundreds
+        try:
+            policy = await managed_policy(device)
+        except (PermissionError, ValueError):
+            continue
+        if server_id in policy["servers"]:
+            devices.append({"hostname": device["hostname"], "owner_name": device["owner_name"],
+                            "applied": server_id in held_servers(device, policy),
+                            "heartbeat_at": device["heartbeat_at"].isoformat() if device["heartbeat_at"] else None})
+    return {"devices": devices, "heartbeat_seconds": HEARTBEAT_INTERVAL}
+
+
 async def policy_accepted(device: dict, policy: dict | None = None, *, connection=None) -> bool:
     return policy_installed(policy or await managed_policy(device, connection=connection), device.get("policy_hash"), device.get("configuration_hashes"))
 

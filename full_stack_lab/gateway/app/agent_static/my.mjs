@@ -28,6 +28,21 @@ export function confirmPanel(c, rows) {
 const CONSENT = { granted: ["allow", "동의함"], pending: ["alert", "동의 필요"], denied: ["block", "거부"], revoked: ["outline", "철회"],
   before: ["outline", "동의 전"], none: ["outline", "동의 불필요"], unknown: ["outline", "확인 불가"] };
 
+// 「검토 대기」 alone said nothing about who holds the request: the stage says who, the next step what follows.
+const STAGE = { check: ["approval", "검사 중"], review: ["approval", "관리자 심사 대기"], action: ["alert", "직원 조치 필요"],
+  approved: ["allow", "승인"], rejected: ["block", "거부"] };
+function requestStage(c, r, servers, rows) {
+  if (["VALIDATION_QUEUED", "VALIDATING"].includes(r.status)) return ["check", "자동 검사가 끝나면 관리자 심사로 넘어갑니다."];
+  if (["HOLD", "VALIDATED", "REMOTE_REVIEWED"].includes(r.status)) return ["review", "할 일 없음 · 승인되면 「사용 가능한 MCP」에 표시됩니다."];
+  if (r.status === "FAILED") return ["action", "검사를 마치지 못했습니다. 주소를 확인해 새로 신청하세요."];
+  if (r.status !== "APPROVED") return ["rejected", "사유를 확인하고 필요하면 새로 신청하세요."];
+  const server = servers.find((s) => String(s.intake_id) === String(r.id));
+  if (!server) return ["approved", "현재 사용 가능한 MCP에 없습니다. 사용 기한·대상은 관리자에게 문의하세요."];
+  if (["pending", "denied", "revoked"].includes(consentState(server, rows))) return ["action",
+    c.html`도구 사용에 본인 동의가 필요합니다. <a class="btn sm" href="#/my?t=consent&server=${encodeURIComponent(server.server_id)}">동의 검토</a>`];
+  return ["approved", c.html`PC의 Claude Code·Codex에서 사용할 수 있습니다. <button class="btn sm" type="button" data-act="available-mcp" data-id="${server.server_id}">이용 방법</button>`];
+}
+
 const consentChip = (c, rows, server) => {
   const state = consentState(server, rows);
   const [tone, label] = CONSENT[state];
@@ -64,9 +79,10 @@ export async function myRoute(c, tab, query) {
         tools: servers.length ? c.listToolbar("available-mcp", "이름 또는 기능 검색", c.approvedMcpSearch()) : "" }) },
     { key: "consent", label: "내 동의", n: pending.n || null, hot: pending.hot, body: c.html`<div class="stack">${pending.body}${history.body}</div>` },
     { key: "confirm", label: "확인 요청", n: confirm.n || null, hot: confirm.n > 0, body: confirm.body },
-    { key: "mine", label: "전체 신청", n: requests.length, body: c.panel("내 신청", requests.length ? c.html`<table class="data"><thead><tr><th>서비스</th><th>상태</th><th>신청</th></tr></thead><tbody>
-      ${requests.map((r) => c.html`<tr><td><b>${r.display_name}</b></td><td>${c.chip(...(c.INTAKE_STATUS[r.status] || ["", r.status]))}${r.status === "HOLD" && r.review_note ? c.html`<span class="sub">${c.short(r.review_note, 90)}</span>` : ""}</td>
-        <td class="small nowrap">${c.when(r.created_at)}</td></tr>`)}</tbody></table>` : c.empty("신청 없음"), { flush: true }) },
+    { key: "mine", label: "전체 신청", n: requests.length, body: c.panel("내 신청", requests.length ? c.html`<table class="data"><thead><tr><th>서비스</th><th>상태</th><th>다음 단계</th><th>신청</th></tr></thead><tbody>
+      ${requests.map((r) => { const [stage, next] = requestStage(c, r, servers, rows); return c.html`<tr><td><b>${r.display_name}</b></td><td class="nowrap">${c.chip(...STAGE[stage])}</td>
+        <td class="small">${next}${["HOLD", "FAILED", "REJECTED"].includes(r.status) && r.review_note ? c.html`<span class="sub">${c.short(r.review_note, 90)}</span>` : ""}</td>
+        <td class="small nowrap">${c.when(r.created_at)}</td></tr>`; })}</tbody></table>` : c.empty("신청 없음"), { flush: true }) },
     { key: "new", label: "새 신청", body: c.intakeNewBody(query, catalog) },
   ];
   const cards = c.html`<div class="kpis kpis-4 compact">${deviceCard(c)}

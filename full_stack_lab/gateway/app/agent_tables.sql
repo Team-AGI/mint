@@ -328,6 +328,15 @@ CREATE TABLE IF NOT EXISTS harness_items (
   PRIMARY KEY (principal, workstation, harness, kind, name)
 );
 CREATE INDEX IF NOT EXISTS harness_items_key ON harness_items(item_key);
+-- 하네스별 마지막 목록 보고. 항목이 하나도 없는 보고도 남겨 「보고 없음」과 「항목 없음」을 가른다.
+CREATE TABLE IF NOT EXISTS harness_reports (
+  principal text NOT NULL,
+  workstation text NOT NULL,
+  harness text NOT NULL,
+  items integer NOT NULL DEFAULT 0,
+  reported_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (principal, workstation, harness)
+);
 CREATE TABLE IF NOT EXISTS harness_decisions (
   item_key text PRIMARY KEY,
   decision text NOT NULL CHECK (decision IN ('approved', 'denied')),
