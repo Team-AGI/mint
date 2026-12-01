@@ -498,6 +498,32 @@ def checks(config, policy, *, findings=None):
     }
 
 
+INVENTORY_BYTES = 256 << 10
+
+
+def report_inventory(config, sent):
+    """The tray's last reading of this account's harnesses (`inventory`), reported once under the device credential.
+    The folder is the employee's: this SYSTEM service only reads there and refuses a linked file or folder."""
+    path = Path(config["profile"]) / "AppData" / "Local" / "MCPGatewaySetup" / ("tray-" + config["sid"]) / "inventory.json"
+    try:
+        with open(path, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if info.st_mtime_ns == sent.get("done") or (info.st_mtime_ns == sent.get("tried") and time.monotonic() < sent["retry"]):
+                return None
+            sent.update(tried=info.st_mtime_ns, retry=time.monotonic() + 900)  # a refused report is tried again later
+            if (info.st_nlink != 1 or info.st_size > INVENTORY_BYTES
+                    or any(p.lstat().st_file_attributes & 0x400 for p in [path, *list(path.parents)[:4]])):
+                raise ValueError("하네스 목록 파일 확인 실패")
+            found = json.loads(handle.read(INVENTORY_BYTES))
+    except FileNotFoundError:
+        return None  # not signed in since the install, or the first reading is still running
+    if not isinstance(found, dict) or set(found) != {"harnesses", "items"} or not found["harnesses"]:
+        raise ValueError("하네스 목록 형식 오류")
+    answer = request(config, "/api/endpoint/harness-inventory", found)
+    sent["done"] = info.st_mtime_ns
+    return {"accepted": answer.get("accepted"), "harnesses": found["harnesses"]}
+
+
 def host_report(config):
     accounts = powershell(HOST, {"sid": config["sid"]}) or []
     accounts = accounts if isinstance(accounts, list) else [accounts]
@@ -1071,6 +1097,7 @@ def serve(args):
                 latest.update(inventory=inventory_status, os=os_observer)
             time.sleep(55)
     threading.Thread(target=observe, daemon=True).start()
+    sent = {}
     while True:
         pause = 10  # until the organization activates the device: the first token follows within seconds
         try:
@@ -1121,6 +1148,12 @@ def serve(args):
                 with lock:
                     cache.clear()
             last_state = report["state"]
+            try:
+                reported = report_inventory(config, sent)
+                if reported:
+                    record({"harness_inventory": "reported", **reported})
+            except (OSError, ValueError, KeyError) as exc:  # never holds back the heartbeat
+                record({"harness_inventory": "failed", "error": type(exc).__name__, "status": getattr(exc, "code", None)})
             with lock:
                 inventory_status, os_observer = latest["inventory"], latest["os"]
             record({"endpoint_id": config["endpoint_id"], "state": report["state"], "checks": health,
@@ -1133,6 +1166,8 @@ def serve(args):
                     details={"state": report["state"], "servers": sorted(policy["servers"]), "user": config.get("username", ""),
                              "server_names": [policy.get("server_names", {}).get(s) or s for s in sorted(policy["servers"])], "mode": config.get("mode", "isolated"),
                              "harnesses": beat.get("host", {}).get("harnesses", {}), "gateway": config["gateway_url"],
+                             # A changed policy has the tray read the harnesses again (Linux: INVENTORY_NOW).
+                             "policy_hash": policy["policy_hash"],
                              "protected_configs": health.get("protected_configs")})
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
             with lock:
@@ -1282,6 +1317,28 @@ def probe(args):
     print(json.dumps(out, ensure_ascii=False))
 
 
+def inventory(args):
+    """The tray's reading of the connectors, plugins and apps this account's harnesses carry, as the signed-in employee
+    (never elevated; the SYSTEM service does not run the employee's executables). One JSON line the service reports."""
+    settings = json.loads(Path(args.settings).read_text(encoding="utf-8"))
+    tools = {}
+    for name in ("claude", "codex"):
+        # On PATH as the employee's terminal finds it, else where the desktop installer put it.
+        found = shutil.which(name) or next((str(path) for tool, pattern in NATIVE_HARNESSES if tool == name
+                                            for path in sorted(Path.home().glob(pattern)) if path.is_file()), None)
+        if found:
+            tools[name] = found
+
+    def start(tool, arguments, stdin=None):
+        return subprocess.Popen([tools[tool], *arguments], stdin=stdin or subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, cwd=Path.home(), text=True, encoding="utf-8", errors="replace",
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+    found = kit_access().collect_inventory(start, tools, settings["gateway_url"])
+    if not found:
+        raise ValueError("하네스 목록을 읽지 못했습니다")
+    print(json.dumps({"harnesses": sorted(found), "items": [item for items in found.values() for item in items]}))
+
+
 def self_check():
     assert complement(["192.0.2.10"]) == ["0.0.0.0-192.0.2.9", "192.0.2.11-255.255.255.255",
                                               "::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"]
@@ -1331,6 +1388,9 @@ def main():
     check.add_argument("--settings", required=True)
     check.add_argument("--skip-model", action="store_true")
     check.set_defaults(run=probe)
+    reading = commands.add_parser("inventory")
+    reading.add_argument("--settings", required=True)
+    reading.set_defaults(run=inventory)
     remove = commands.add_parser("rollback")
     remove.add_argument("--user", required=True)
     remove.set_defaults(run=uninstall)

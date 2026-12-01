@@ -204,7 +204,8 @@ try {
         if (-not $trayWork.StartsWith($profileRoot, [StringComparison]::OrdinalIgnoreCase)) { throw '제거 경로 확인 실패' }
         Assert-EndpointTree $trayWork
         Remove-EndpointDesktopShortcut $trayWork $profile $root
-        foreach ($name in @('request.json', 'result.json', 'result.json.tmp', 'setup.log', 'lang.txt', 'probe.json', 'probe.json.tmp', 'probe.err', 'show-status')) {
+        foreach ($name in @('request.json', 'result.json', 'result.json.tmp', 'setup.log', 'lang.txt', 'probe.json', 'probe.json.tmp', 'probe.err', 'show-status',
+                            'inventory.json', 'inventory.json.tmp', 'inventory.err')) {
             $item = Join-Path $trayWork $name
             if (Test-Path -LiteralPath $item) { Remove-Item -LiteralPath $item -Force }
         }

@@ -1,16 +1,20 @@
-"""Kit login and approved source transfer; device credentials stay in the service."""
+"""Kit login, approved source transfer and harness inventory; device credentials stay in the service."""
 import contextlib
 import hashlib
 import json
 import os
+import queue
 import re
 import socket
 import ssl
+import subprocess
 import tempfile
 import threading
+import time
 import urllib.request
 import urllib.error
 from pathlib import Path
+from urllib.parse import urlsplit
 
 MAX_BYTES = 128 << 20
 SLOTS = threading.BoundedSemaphore(2)
@@ -215,6 +219,157 @@ def receive(address, command, folder=None):
             return str(target)
         finally:
             Path(temporary).unlink(missing_ok=True)
+
+
+# -- Harness inventory: the connectors, plugins, apps and built-in features of the managed account's own harnesses.
+# Both kits read them with the same commands. `start(tool, arguments, stdin=None)` runs the harness as that account:
+# root through setpriv on Linux, the employee's own tray on Windows (the SYSTEM service never runs it). --
+# `claude mcp list`: "claude.ai Notion: https://mcp.notion.com/mcp - ✔ Connected". Read as mcpgw_pc.py reads it.
+CLAUDE_LINE = re.compile(r"^(?P<name>.+?): (?P<target>.*?)(?: \((?:HTTP|SSE)\))? - (?P<status>[✔✓√✘✗×!-] .*)$")
+PLUGIN_HEAD = re.compile(r"^\s*[❯>*-]\s+(?P<name>[\w.-]+@[\w.-]+)\s*$")
+CODEX_FEATURES = ("apps", "plugins", "browser_use", "computer_use", "image_generation", "memories")
+APP_ID = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
+
+
+def origin(url):
+    """scheme://host[:port] only: some MCP URLs carry a key in the path or query."""
+    try:
+        parts = urlsplit(url)
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return ""
+    return f"{parts.scheme}://{parts.hostname}{port}" if parts.scheme in ("http", "https") and parts.hostname else ""
+
+
+def parse_claude_servers(text, gateway_url):
+    items = []
+    for line in text.splitlines():
+        match = CLAUDE_LINE.match(line.strip())
+        if not match or match["target"].startswith(gateway_url + "/mcp/"):
+            continue  # servers behind the Gateway are the Gateway's to see
+        name, target = match["name"], match["target"].strip()
+        kind = "connector" if name.startswith("claude.ai ") else "plugin" if name.startswith("plugin:") else "server"
+        items.append({"harness": "claude", "kind": kind, "name": name[:200],
+                      "target": origin(target) or ("stdio" if target else ""), "status": match["status"][:120]})
+    return items
+
+
+def parse_claude_plugins(text):
+    """`claude plugin list`: "❯ productivity@synced", then "Status: ✔ loaded". Synced plugins are not MCP server lines."""
+    items, current = [], None
+    for line in text.splitlines():
+        head = PLUGIN_HEAD.match(line)
+        if head:
+            current = {"harness": "claude", "kind": "plugin", "name": head["name"][:200], "target": "stdio",
+                       "status": "", "active": False}
+            items.append(current)
+            continue
+        status = re.match(r"^\s*Status:\s*(.+?)\s*$", line)
+        if status and current is not None:
+            current["status"] = status[1][:120]
+            current["active"] = "loaded" in status[1].lower() and not re.search("[✘✗×]", status[1])
+    return items
+
+
+def effective_web_search(config_result, requirements_result):
+    """The mode Codex runs with: the layered config clamped by the managed requirements, not a user file.
+    Codex defaults to cached; a managed list that omits the mode leaves only the list's own value."""
+    mode = ((config_result or {}).get("config") or {}).get("web_search") or "cached"
+    allowed = ((requirements_result or {}).get("requirements") or {}).get("allowedWebSearchModes") or []
+    if allowed and mode not in allowed:
+        mode = "disabled" if "disabled" in allowed else str(allowed[0])
+    return str(mode)
+
+
+def parse_codex(gateway_url, servers, apps, features_text, web_search):
+    items = []
+    for server in servers:
+        url = (server.get("transport") or {}).get("url") or ""
+        if url.startswith(gateway_url + "/mcp/"):
+            continue
+        items.append({"harness": "codex", "kind": "server", "name": str(server.get("name"))[:200],
+                      "target": origin(url) or "stdio", "status": "enabled" if server.get("enabled") else "disabled",
+                      "active": bool(server.get("enabled"))})
+    for app in apps:
+        if APP_ID.match(str(app.get("id", ""))):
+            items.append({"harness": "codex", "kind": "app", "name": str(app.get("runtimeName") or app["id"])[:200],
+                          "target": app["id"], "status": "enabled" if app.get("enabled") else "disabled",
+                          "active": bool(app.get("enabled"))})
+    for line in features_text.splitlines():
+        cells = line.split()
+        if len(cells) >= 3 and cells[0] in CODEX_FEATURES and cells[-1] == "true":
+            items.append({"harness": "codex", "kind": "feature", "name": cells[0], "target": "on", "status": "on"})
+    if web_search != "disabled":
+        items.append({"harness": "codex", "kind": "feature", "name": "web_search", "target": web_search, "status": web_search})
+    return items
+
+
+def run_text(start, tool, arguments, timeout=120):
+    process = start(tool, arguments)
+    try:
+        output, _ = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.communicate()
+        raise
+    if process.returncode != 0:
+        raise ValueError(f"{tool} {arguments[0]} 실패")
+    return output
+
+
+def codex_rpc(start, calls, timeout=60):
+    """`codex app-server` answers JSON-RPC while its stdin stays open; one process serves every call."""
+    process = start("codex", ["app-server"], stdin=subprocess.PIPE)
+    lines = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(line) for line in process.stdout], daemon=True).start()
+    wanted = {i + 2: method for i, (method, _) in enumerate(calls)}
+    answers = {}
+    try:
+        for message in ({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "mcpgw-managed", "version": "1"}}},
+                        {"method": "initialized"},
+                        *({"id": i + 2, "method": m, "params": p} for i, (m, p) in enumerate(calls))):
+            process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        process.stdin.flush()
+        deadline = time.monotonic() + timeout
+        while len(answers) < len(wanted) and time.monotonic() < deadline:
+            try:
+                reply = json.loads(lines.get(timeout=max(0.1, deadline - time.monotonic())))
+            except (queue.Empty, ValueError):
+                continue
+            if isinstance(reply, dict) and reply.get("id") in wanted:
+                answers[wanted[reply["id"]]] = reply.get("result")
+    finally:
+        process.kill()
+        process.communicate()
+    return answers
+
+
+def collect_inventory(start, harnesses, gateway_url):
+    """{harness: items} for the harnesses given. A harness whose command failed is left out: the Gateway marks every
+    item of a reported harness absent, so a failed read must not look like an empty one."""
+    found = {}
+    if "claude" in harnesses:
+        try:
+            items = parse_claude_servers(run_text(start, "claude", ["mcp", "list"]), gateway_url)
+            try:
+                items += parse_claude_plugins(run_text(start, "claude", ["plugin", "list"]))
+            except (ValueError, OSError, subprocess.TimeoutExpired):
+                pass  # a Claude Code without `plugin list`: the server lines still stand
+            found["claude"] = items
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            pass
+    if "codex" in harnesses:
+        try:
+            servers = json.loads(run_text(start, "codex", ["mcp", "list", "--json"]) or "[]")
+            answers = codex_rpc(start, [("app/installed", {}), ("config/read", {}), ("configRequirements/read", {})])
+            if answers.get("app/installed") is not None:
+                found["codex"] = parse_codex(
+                    gateway_url, servers, answers["app/installed"].get("apps", []),
+                    run_text(start, "codex", ["features", "list"]),
+                    effective_web_search(answers.get("config/read"), answers.get("configRequirements/read")))
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            pass
+    return found
 
 
 # -- `mint <명령>`: one command table for the terminal and the local screen (`mint ui`) on every platform. The data is

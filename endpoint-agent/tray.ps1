@@ -23,6 +23,7 @@ try { if ((Get-Content -LiteralPath (Join-Path $work 'lang.txt') -Raw).Trim() -e
 $simple = $settings.connection -eq 'simple'
 $python = Join-Path $settings.directory 'python\python.exe'
 $probePath = Join-Path $work 'probe.json'
+$inventoryPath = Join-Path $work 'inventory.json'
 
 $icon = New-Object Windows.Forms.NotifyIcon
 $icon.Visible = $true
@@ -37,6 +38,9 @@ $script:healthJob = $null
 $script:healthResult = ''
 $script:probeJob = $null
 $script:probe = $null
+$script:inventoryJob = $null
+$script:inventoryAt = [DateTime]::MinValue
+$script:inventoryPolicy = $null
 $script:ui = $null
 $script:pipeGone = $null
 $script:serviceMissing = $false
@@ -157,6 +161,31 @@ function Complete-EndpointProbe {
     } catch { $script:healthResult = T 'check_failed' }
     $script:probeJob.Dispose()
     $script:probeJob = $null
+}
+
+# The connectors, plugins and apps of this account's own harnesses, read as this account; the service reports the
+# finished reading. Again after 6 hours, or at once when the organization's policy changes.
+function Start-EndpointInventory {
+    Remove-Item -LiteralPath ($inventoryPath + '.tmp') -Force -ErrorAction SilentlyContinue
+    $script:inventoryAt = [DateTime]::UtcNow
+    $script:inventoryPolicy = $script:snapshot.policy_hash
+    $arguments = '-X utf8 -B -I -S ' + (Quote-EndpointArgument (Join-Path $settings.directory 'managed-windows.py')) +
+        ' inventory --settings ' + (Quote-EndpointArgument $SettingsPath)
+    try {
+        $script:inventoryJob = Start-Process -FilePath $python -ArgumentList $arguments -PassThru -WindowStyle Hidden `
+            -RedirectStandardOutput ($inventoryPath + '.tmp') -RedirectStandardError (Join-Path $work 'inventory.err')
+    } catch { $script:inventoryJob = $null }
+}
+
+function Complete-EndpointInventory {
+    # A failed reading prints nothing and leaves the last one in place.
+    try {
+        if (@(Get-Content -LiteralPath ($inventoryPath + '.tmp') -Encoding UTF8 | Where-Object { $_.StartsWith('{') }).Count) {
+            Move-Item -LiteralPath ($inventoryPath + '.tmp') -Destination $inventoryPath -Force
+        }
+    } catch { }
+    $script:inventoryJob.Dispose()
+    $script:inventoryJob = $null
 }
 
 function Start-EndpointLogin([string]$Harness) {
@@ -283,6 +312,11 @@ $timer.Add_Tick({
     Update-EndpointTray
     if ($script:healthJob -and $script:healthJob.HasExited) { Complete-EndpointReconnect }
     if ($script:probeJob -and $script:probeJob.HasExited) { Complete-EndpointProbe }
+    if ($script:inventoryJob -and $script:inventoryJob.HasExited) { Complete-EndpointInventory }
+    if ($settings.mode -eq 'managed' -and -not $script:inventoryJob -and $script:label -in @('connected', 'blocked') -and
+        (([DateTime]::UtcNow - $script:inventoryAt).TotalHours -ge 6 -or $script:snapshot.policy_hash -ne $script:inventoryPolicy)) {
+        Start-EndpointInventory
+    }
     if (Test-Path -LiteralPath (Join-Path $work 'show-status')) {
         Remove-Item -LiteralPath (Join-Path $work 'show-status') -Force
         $script:probe = $null
@@ -298,13 +332,14 @@ try {
     $timer.Dispose()
     if ($script:healthJob) { $script:healthJob.WaitForExit(15000) | Out-Null; $script:healthJob.Dispose() }
     if ($script:probeJob) { $script:probeJob.Dispose() }
+    if ($script:inventoryJob) { $script:inventoryJob.Dispose() }
     if ($script:ui) { $script:ui.Dispose() }
     $icon.Visible = $false
     $icon.Dispose()
     $menu.Dispose()
     $mutex.ReleaseMutex()
     $mutex.Dispose()
-    foreach ($name in @('request.json', 'result.json', 'result.json.tmp', 'setup.log', 'probe.json.tmp', 'probe.err')) {
+    foreach ($name in @('request.json', 'result.json', 'result.json.tmp', 'setup.log', 'probe.json.tmp', 'probe.err', 'inventory.json.tmp', 'inventory.err')) {
         Remove-Item -LiteralPath (Join-Path $work $name) -Force -ErrorAction SilentlyContinue
     }
 }
