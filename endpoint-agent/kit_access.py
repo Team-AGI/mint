@@ -49,7 +49,11 @@ def attempt(bundle, request, address, username, password):
         raise LoginError("로그인: 게이트웨이 주소 확인 필요 (https://주소)", retry=True) from None
     except OSError as exc:
         cause = getattr(exc, "reason", exc)
-        raise LoginError("로그인: 게이트웨이 인증서 확인 필요" if isinstance(cause, ssl.SSLError)
+        # The kit pins the Gateway's root certificate. A kit downloaded before the Gateway's certificate was reissued
+        # (reinstall, renewal) no longer matches it: the way out is a fresh kit, not another attempt with this one.
+        raise LoginError("로그인: 이 설치 키트의 인증서가 게이트웨이와 다릅니다 · 웹 콘솔에서 키트를 다시 받아 설치하세요"
+                         if isinstance(cause, ssl.SSLCertVerificationError)
+                         else "로그인: 게이트웨이 인증서 확인 필요" if isinstance(cause, ssl.SSLError)
                          else "로그인: 게이트웨이 연결 실패 · 주소와 네트워크 확인 필요", retry=True) from None
     if not isinstance(grant, dict) or not isinstance(grant.get("enrollment_token"), str):
         raise ValueError("로그인 응답 확인 필요")
