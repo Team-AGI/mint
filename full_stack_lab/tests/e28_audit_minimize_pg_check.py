@@ -66,11 +66,11 @@ async def record(decision: str, policy_id: str, reason: str, *, error: str | Non
 
 async def main() -> int:
     await apply_schema()
-    allowed = await record("Allow", "P-ALLOW-001", "허용", attempted=True, executed=True)
+    allowed = await record("Allow", "P-AUTHZ-ALLOW-001", "허용", attempted=True, executed=True)
     blocked = await record("Block", "PAC-01", f"승인 범위 밖 수신자 {EMAIL}, 토큰 {PLAIN_TOKEN}")
-    failed = await record("Block", "P-UPSTREAM-001", "업스트림 오류",
+    failed = await record("Block", "P-CONTROL-FAIL-CLOSED", "통제 확인 실패",
                           error=f"422 invalid body: {BODY[:200]} token={PLAIN_TOKEN}", attempted=True)
-    tool_error = await record("Allow", "P-ALLOW-001", "허용", attempted=True, executed=True,
+    tool_error = await record("Allow", "P-AUTHZ-ALLOW-001", "허용", attempted=True, executed=True,
                               result={"is_error": True, "content": [{"type": "text", "text": ERROR_ONLY}]})
     timeout_verdict = core._upstream_failure(
         ExceptionGroup("transport wrapper", [TimeoutError(ERROR_ONLY)]), {"upstream_attempted": True})
@@ -100,7 +100,7 @@ async def main() -> int:
     retained = stored[tool_error]
     CHECKS.ok("도구 오류의 요청자·도구·요청·판정·실행 증거 유지",
               retained["request_id"] and retained["user_token"] == "e28-user" and retained["tool_name"] == "create_issue"
-              and retained["decision"] == "Allow" and retained["policy_id"] == "P-ALLOW-001"
+              and retained["decision"] == "Allow" and retained["policy_id"] == "P-AUTHZ-ALLOW-001"
               and retained["upstream_attempted"] and retained["upstream_executed"]
               and retained["outcome"]["task"] == "도구 오류")
     payload = stored[allowed]["request_payload"]
@@ -126,7 +126,7 @@ async def main() -> int:
     await db.execute("""INSERT INTO decisions(request_id, trace_id, user_token, role, tool_name, data_class, action,
                           decision, policy_id, reason, upstream_executed, upstream_attempted, server_id, request_payload)
                         VALUES (%s,'legacy','e28-user','employee','create_issue','nonimportant','w','Allow',
-                          'P-ALLOW-001','시험',false,true,'gitea',%s)""",
+                          'P-AUTHZ-ALLOW-001','시험',false,true,'gitea',%s)""",
                      (str(uuid.uuid4()), json.dumps({"server_id": "gitea", "tool": "create_issue",
                                                      "arguments": {"title": "old"}})))
     CHECKS.ok("이전 형식 행도 찾음",

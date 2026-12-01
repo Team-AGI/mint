@@ -79,6 +79,7 @@ SUPPORT = {
     "intake_fixture.py": "도입 승인 합성 데이터",
     "intake_register.py": "검토한 입력으로 실제 도입 신청을 수행하는 운영 도우미",
     "run_local_suite.py": "시험 실행기",
+    "registry-lab/render_residency.py": "시험용 레지스트리의 데이터 위치 규칙을 OPA 데이터로 만드는 도우미",
     "siem_tls_receiver.py": "TLS 시험이 사용하는 HTTPS 수신 fixture",
     "termination_dispatch_provision.py": "격리 랩 계정·저장소 준비 도우미",
     "tool_scope_review.py": "관리자의 도구 범위 검토를 기록하는 운영 도우미",

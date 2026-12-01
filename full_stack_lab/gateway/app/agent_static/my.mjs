@@ -6,7 +6,6 @@ const CONFIRM_STATUS = { PENDING: ["alert", "확인 필요"], CONFIRMED: ["allow
   USED: ["outline", "실행됨"], EXPIRED: ["outline", "만료"] };
 const OPERATION = { delete: "삭제", share: "공유·권한 부여", transfer: "외부 전송", confirm: "본인 확인 지정" };
 
-// 본인 확인 요청: what the person is about to allow, in the values the call carries; long values fold.
 export function confirmPanel(c, rows) {
   const pending = rows.filter((r) => r.status === "PENDING");
   const table = (list) => c.html`<table class="data"><thead><tr><th>작업</th><th>대상</th><th>수신자</th><th>주요 인자</th><th>상태</th><th>시각</th><th></th></tr></thead><tbody>
@@ -28,7 +27,6 @@ export function confirmPanel(c, rows) {
 const CONSENT = { granted: ["allow", "동의함"], pending: ["alert", "동의 필요"], denied: ["block", "거부"], revoked: ["outline", "철회"],
   before: ["outline", "동의 전"], none: ["outline", "동의 불필요"], unknown: ["outline", "확인 불가"] };
 
-// 「검토 대기」 alone said nothing about who holds the request: the stage says who, the next step what follows.
 const STAGE = { check: ["approval", "검사 중"], review: ["approval", "관리자 심사 대기"], action: ["alert", "직원 조치 필요"],
   approved: ["allow", "승인"], rejected: ["block", "거부"] };
 function requestStage(c, r, servers, rows) {

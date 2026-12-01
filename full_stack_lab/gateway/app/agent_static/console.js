@@ -284,7 +284,6 @@ function ago(value) {
 const json = (v) => html`<pre class="json">${JSON.stringify(v, null, 2)}</pre>`;
 const kv = (pairs) => html`<dl class="kv">${pairs.filter(([, v]) => v !== undefined && v !== null && v !== "")
   .map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl>`;
-// 빈 화면에도 다음 행동을 하나 붙인다(LiteLLM판 m.empty와 같은 방식). 실패·필터 결과에는 붙이지 않는다.
 const empty = (text, { filtered = false, failed = false, href = "", action = "" } = {}) => html`<p class="empty" role="${failed ? "alert" : "status"}">${failed ? "조회 실패" : filtered ? "조건에 맞는 결과 없음" : text}${!failed && !filtered && href ? html` <a class="btn sm" href="${href}">${action}</a>` : ""}</p>`;
 const OUTCOME_TONE = [["차단", "Block"], ["승인", "Approval"], ["경보", "Alert"], ["제한", "Restrict"], ["허용", "Allow"]];
 const outcomeDecision = (text) => (OUTCOME_TONE.find(([word]) => String(text || "").includes(word)) || [])[1];
@@ -317,7 +316,6 @@ const icon = (name) => raw(`<svg viewBox="0 0 24 24" fill="none" stroke="current
 let toastTimer;
 function toast(message, bad = false, label = null) {
   const el = $("#toast");
-  // label: a request that succeeded with a result needing attention is not a failed request.
   el.innerHTML = String(kv([["상태", label || (bad ? "요청 실패" : "완료")], [bad && !label ? "사유" : "결과", message]]));
   el.setAttribute("role", bad ? "alert" : "status");
   el.className = bad ? "toast bad" : "toast";
@@ -1693,7 +1691,6 @@ async function showServer(id) {
   charts.mountVisible($("#drawer-body"));
   serverRollout(id, detailSeq);
 }
-// An approved server reaches a PC with its next heartbeat: shown per PC until every one has it.
 async function serverRollout(id, detail) {
   const data = await gw(`endpoint/rollout/${encodeURIComponent(id)}`).catch(() => null);
   const box = $("#drawer-body [data-rollout]");
@@ -1758,7 +1755,6 @@ function builtinTabs(conn, items) {
   const extraFeatures = reported.filter((g) => g.builtin && g.kinds.includes("feature"));
   const connectors = reported.filter((g) => g.builtin && !g.kinds.includes("feature"));
   const review = reported.filter((g) => !g.builtin);
-  // No report at all and a report listing nothing are different answers: say which, and when PCs last reported.
   const reports = conn.reports || {};
   const reportSub = reports.last ? `엔드포인트 ${reports.pcs}대 · 마지막 보고 ${ago(reports.last)}` : "";
   const none = (what) => reports.last ? empty(`보고한 엔드포인트에 ${what} 없음`)
@@ -2108,7 +2104,6 @@ ROUTES.endpoints = async (_, tab, query = new URLSearchParams()) => {
   };
 };
 
-// Why a PC is held and what follows from it, above the individual check results.
 function quarantineNotice(r, events) {
   if (r.managed_state !== "quarantined") return "";
   const last = events.find((e) => e.kind === "quarantined")?.detail || {};
@@ -2170,7 +2165,6 @@ function resetIntakeTools(form) {
   form.querySelector("[data-intake-github]").hidden = true;
   intakeStatus(form, "");
 }
-// A repository page entered as a remote MCP address: the request belongs to the source-code type.
 const GITHUB_REPO = /^https?:\/\/(?:www\.)?github\.com\/[^/\s?#]+\/[^/\s?#]+/i;
 
 function requestedToolList(tools) {
@@ -2461,7 +2455,6 @@ const RISK_CHOICES = {
   permission: { r: "읽기", w: "쓰기", x: "실행" },
   autonomy: { approve_each: "건별 확인", supervised: "감독 하 실행", autonomous: "자율 실행" },
 };
-// Without impact input or a tool contract there is nothing to rate yet: say when a tier will exist, not a guess.
 const unrated = (r) => html`${chip("alert", "미산정")}<span class="sub">${["VALIDATION_QUEUED", "VALIDATING"].includes(r.status) ? "검사 뒤 산정"
   : r.intake_kind === "repository" ? "실행 확인 뒤 산정" : "승인 검토 때 산정"}</span>`;
 function riskCell(r) {
@@ -2472,8 +2465,6 @@ function riskCell(r) {
   waiting &&= k.required > 1;
   return html`${chip(...RISK_TIER[k.tier])}${k.defaulted ? html`<span class="sub">기본값 산정</span>` : ""}${waiting ? html`<span class="sub">승인 ${k.approvals}/${k.required}</span>` : ""}`;
 }
-// proposed: the tier the approval will record (shown in the header card). When the request's own impact
-// inputs are incomplete, that is the tier shown here too, so the two never disagree.
 function riskView(risk, proposed = null) {
   if (!risk) return empty("기록 없음");
   const tierCell = risk.status === "ok" ? chip(...RISK_TIER[risk.tier])
@@ -2564,7 +2555,6 @@ function intakeDock(out, id) {
 
 const APPROVABLE = ["HOLD", "VALIDATED", "REMOTE_REVIEWED", "APPROVED"];
 let intakeApproval = null;
-// A remote service has no code to scan: what is checked is the tool contract read from it at submission.
 const remoteContract = (r) => r.evidence?.intake_contract || r.evidence?.approval_proposal?.catalog || null;
 const intakeSignals = (r) => {
   if (r.intake_kind === "remote-endpoint") return remoteContract(r)
@@ -2585,8 +2575,6 @@ async function intakeDetail(id, tab) {
   let out = null;
   let previewError = "";
   if (reviewable && !sourceRelease && APPROVABLE.includes(r.status) && (!r.registered_server_id || r.endpoint_reapproval_required)) {
-    // Two previews of one request at once (a second tab, another administrator) collide on the stored proposal (409):
-    // the later one is read again once, so the approval controls do not vanish.
     for (let attempt = 0; attempt < 2 && !out; attempt += 1) {
       try {
         out = await api(`/api/mcp-requests/${id}/approval-preview`, { method: "POST", body: {} });
@@ -2600,7 +2588,6 @@ async function intakeDetail(id, tab) {
   lastDocument = report;
   intakeApproval = out ? { id, out } : null;
   const needLocal = out && r.intake_kind === "repository" && out.proposal.blockers.some((b) => b.code === "execution-missing");
-  // The tier shown is the one the review list shows: this preview's, else the last stored proposal's.
   const proposed = out?.proposal || evidence.approval_proposal || null;
   const proposedRisk = proposed?.blockers?.length === 0 ? proposed.risk : null;
   const tabs = intakeTabsOf(id, report, registered, proposedRisk, proposed),
@@ -2758,7 +2745,6 @@ function intakeTabsOf(id, report, registered, proposedRisk = null, proposal = nu
   const accepted = report.risk_acceptances || [];
   if (r.intake_kind === "remote-endpoint") {
     const review = evidence.remote_contract, approval = evidence.remote_approval;
-    // Before a contract review, the scope shown is the one the approval screen proposes, from the same contract.
     const offered = !review && Object.keys(proposal?.tools || {}).length ? proposal : null;
     const catalog = proposal?.catalog || evidence.intake_contract || null;
     const requested = r.requested_tools || [];
@@ -4183,7 +4169,6 @@ const ACTIONS = {
       if ((form.dataset.discoveryGeneration || "0") !== generation || form.elements.endpoint_url.value.trim() !== endpoint) return;
       form.querySelector("[data-requested-tools]").innerHTML = String(requestedToolList(found.tools));
       form.dataset.discoveredEndpoint = endpoint;
-      // An earlier "도구 선택 필요" or address error no longer applies once the tools are in.
       for (const name of ["endpoint_url", "requested_tool"]) {
         const error = form.querySelector(`[data-field-error="${name}"]`);
         if (error) error.textContent = "";
@@ -4191,7 +4176,6 @@ const ACTIONS = {
       form.elements.endpoint_url.setAttribute("aria-invalid", "false");
       intakeStatus(form, found.tools.length ? "도구 조회 완료" : "도구 없음");
     } catch (error) {
-      // The Gateway says why (not an MCP address, sign-in required, unreachable, not HTTPS).
       if ((form.dataset.discoveryGeneration || "0") === generation)
         intakeStatus(form, typeof error.detail === "string" ? error.detail : "도구 조회 실패", "endpoint_url");
     } finally { form.dataset.discoverBusy = "false"; el.disabled = false; done(); }
@@ -4554,17 +4538,14 @@ const FORMS = {
     if (form.dataset.submitting === "true") return;
     const fd = new FormData(form);
     const intake_kind = fd.get("intake_kind"), remote = intake_kind === "remote-endpoint";
-    // The lookup the address started on leaving the field: the request goes on once it is in.
     if (remote && form.dataset.discoverBusy === "true") await form.discovering;
     const address = remote ? "endpoint_url" : "repository_url";
     const target = String(fd.get(address) || "").trim();
     if (!target) { intakeStatus(form, "주소 입력 필요", address); return; }
-    // An address alone is no purpose to review: some words of the work must remain once the URLs are taken out.
     if (!/[가-힣A-Za-z]/.test(String(fd.get("purpose") || "").replace(/https?:\/\/\S+/gi, ""))) {
       intakeStatus(form, "사용 목적에 이 MCP로 할 업무를 적어 주세요. 주소만으로는 심사할 수 없습니다.", "purpose");
       return;
     }
-    // The applicant gives the address and the purpose; the tools are looked up here, all selected.
     if (remote && form.dataset.discoveredEndpoint !== target) {
       await ACTIONS["intake-discover"](form.querySelector('[data-act="intake-discover"]'));
       if (form.dataset.discoveredEndpoint !== target) return;  // the lookup's own status says why
@@ -4620,8 +4601,6 @@ const myContext = () => ({ html, chip, when, ago, short, empty, panel, head, pag
   consentTabs, consentRows: () => consentRows, approvedMcpTable, approvedMcpSearch: () => approvedMcpSearch, listToolbar, intakeNewBody });
 ROUTES.connections = ROUTES.connections || ((arg, tab, query) => ROUTES.servers(arg, tab || "items", query));
 
-// An approval made elsewhere reaches the employee's lists without a browser reload: every 15 seconds and on each
-// tab switch the lists are fetched again and only the parts that changed are replaced (the new request form stays).
 let myTimer = null;
 const myParts = new Map();
 const MY_PARTS = [".kpis", ...["available", "consent", "confirm", "mine"].flatMap((key) => [`#p-panel-${key}`, `#p-tab-${key}`])];
@@ -4661,7 +4640,6 @@ document.addEventListener("click", (event) => {
     if (!open.contains(event.target) || event.target.closest(".menu button, .menu a")) open.open = false;
   }
 });
-// 관리 메뉴는 표 카드(overflow)에 잘리지 않도록 버튼 기준 fixed로 배치하고, 아래 공간이 모자라면 위로 연다.
 document.addEventListener("toggle", (event) => {
   const d = event.target;
   if (!d.matches?.("details.row-menu") || !d.open) return;
@@ -4747,7 +4725,6 @@ document.addEventListener("change", (event) => {
     return;
   }
   if (event.target.form?.dataset.form === "intake" && event.target.name === "endpoint_url") {
-    // The address is enough: its tools are looked up as soon as it is entered, without a separate button press.
     if (/^https:\/\//.test(event.target.value.trim())) ACTIONS["intake-discover"](event.target.form.querySelector('[data-act="intake-discover"]'));
     return;
   }
@@ -4983,8 +4960,6 @@ async function boot() {
   mobile.addEventListener("change", () => setNavCollapsed(mobile.matches || localStorage.getItem(NAV_KEY) === "true"));
   window.addEventListener("hashchange", route);
   await route();
-  // The install guide opens only for a person with no connected PC. A PC that is connected but held (quarantined or
-  // waiting for activation) needs an administrator, not a reinstall; the "내 PC 연결" card says so.
   if (viewer.kit && viewer.managed_required && !(viewer.managed_devices || []).some((d) => d.status === "active")) {
     ACTIONS["pc-kit"]();
   }
