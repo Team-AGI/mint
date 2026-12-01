@@ -52,6 +52,9 @@ async def main() -> int:
     await connectors.ingest("ux-user", "ux-pc", ["claude", "codex"], [])
     reported = await db.fetch_one(count)
     CHECKS.ok("항목이 없는 보고도 하네스별로 기록", reported["n"] == 2 and reported["items"] == 0, reported=reported)
+    await connectors.ingest("ux-user", connectors.DEVICE_PREFIX + "ux-revoked", ["claude"], [])
+    CHECKS.ok("폐기된 장치의 보고는 보고 엔드포인트 수에서 뺌", (await connectors.reported_endpoints())["pcs"] == 1,
+              reports=await connectors.reported_endpoints())
 
     # QA-UX-001: a failed tool lookup says why, from the status a plain initialize gets (no network here).
     answers = {"auth": (401, "text/plain"), "page": (422, "text/html"), "down": (503, "text/html"), "mcp": (200, "text/event-stream")}

@@ -219,6 +219,16 @@ def require_admin(user: dict) -> None:
         raise HTTPException(403, "관리자만 볼 수 있습니다.")
 
 
+async def reported_endpoints() -> dict:
+    """Endpoints that reported their harness lists, and the last report. A reinstalled PC leaves its revoked device
+    behind: only device reports from endpoints still in use count."""
+    row = await db.fetch_one(
+        """SELECT count(DISTINCT (r.principal, r.workstation)) AS pcs, max(r.reported_at) AS last FROM harness_reports r
+             LEFT JOIN endpoint_agents a ON r.workstation = %s || a.endpoint_id
+            WHERE r.workstation NOT LIKE %s OR a.status = 'active'""", (DEVICE_PREFIX, DEVICE_PREFIX + "%"))
+    return {"pcs": row["pcs"], "last": row["last"].isoformat() if row["last"] else None}
+
+
 @router.get("/api/connectors")
 async def list_connectors(summary: bool = False, authorization: str | None = Header(default=None)):
     """summary=1은 메뉴 배지용(보고한 PC 목록 없이)."""
@@ -240,10 +250,7 @@ async def list_connectors(summary: bool = False, authorization: str | None = Hea
         g["violation"] = g["state"] in BLOCKING and g["active_pcs"] > 0
     rows.sort(key=lambda g: ({"pending": 0, "expired": 1, "denied": 2, "default": 3, "approved": 4}[g["state"]],
                              -g["active_pcs"], g["key"]))
-    reports = await db.fetch_one(
-        "SELECT count(DISTINCT (principal, workstation)) AS pcs, max(reported_at) AS last FROM harness_reports")
-    return {"items": rows, "builtins": await builtins(rows), "review_days": REVIEW_DAYS,
-            "reports": {"pcs": reports["pcs"], "last": reports["last"].isoformat() if reports["last"] else None},
+    return {"items": rows, "builtins": await builtins(rows), "review_days": REVIEW_DAYS, "reports": await reported_endpoints(),
             "summary": counts | {"violations": sum(g["violation"] for g in rows)}}
 
 
