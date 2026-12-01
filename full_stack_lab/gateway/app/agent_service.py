@@ -2557,8 +2557,14 @@ async def managed_source_plan(row: dict, decision: dict) -> dict:
     risk.update(approvers=[approver], solo_mode=solo_mode,
                 solo_operator=solo_mode and await review.is_root(approver))
     manifest = await signed_local_run(spec, intake_proposal.server_id(row), expires_at=decision["expires_at"])
-    return {"local_run": spec, "managed_source": manifest, "managed_source_pending": True,
+    plan = {"local_run": spec, "managed_source": manifest, "managed_source_pending": True,
             "risk_assessment": risk, "managed_risk_input": risk_input}
+    # An administrator applies for the organisation: with no audience chosen it is every employee, as a remote
+    # approval is by default. An employee's own request stays theirs until an administrator widens it.
+    if (not (row.get("evidence") or {}).get("audience_principals")
+            and await db.fetch_one("SELECT 1 FROM principals WHERE token=%s AND role='admin'", (row["submitted_by"],))):
+        plan["audience_principals"] = [registry.ALL_PRINCIPALS]
+    return plan
 
 
 async def publish_source_approval(row: dict, actor: str) -> None:
