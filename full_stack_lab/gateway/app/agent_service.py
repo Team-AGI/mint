@@ -1283,6 +1283,7 @@ async def intake_rows(user: dict) -> list[dict]:
                       r.commit_sha, r.source_ref, r.evidence, r.validated_at, r.exit_terms, r.internal_repo_url,
                       r.registered_server_id, r.intake_kind, r.endpoint_url, r.provenance, r.risk_input, r.requested_tools,
                       (r.submitted_by = %s OR p.user_id = %s) AS own, s.endpoint AS registered_endpoint,
+                      COALESCE(p.display_name, p.user_id, r.submitted_by) AS submitter_name,
                       EXISTS (SELECT 1 FROM mcp_runtimes rt WHERE rt.intake_id=r.id) AND
                       COALESCE(s.deployment, '') <> 'local' AS endpoint_reapproval_required
                FROM mcp_intake_requests r LEFT JOIN principals p ON p.token = r.submitted_by

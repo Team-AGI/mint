@@ -480,7 +480,9 @@ def call_detail(call, console_url=""):
 
 
 def request_rows(summary):
-    return [(r["name"], REQUEST_STATES.get(r["status"], r["status"]), short_time(r["created_at"])) for r in summary.get("requests", [])]
+    # A request written up as an application carries the application's status, labelled as in 「도입 신청」 below.
+    return [(r["name"], REQUEST_STATES.get(r["status"]) or APPLICATION_STATES.get(r["status"], r["status"]),
+             short_time(r["created_at"])) for r in summary.get("requests", [])]
 
 
 def application_rows(summary):

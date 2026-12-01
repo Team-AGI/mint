@@ -2365,7 +2365,7 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
       tabs: [
         ...(viewer.admin ? [{ key: "review", label: "심사 대기", n: waiting.length, hot: waiting.length > 0, body: panel("심사 대기", waiting.length ? html`<table class="data"><thead><tr><th>서비스</th><th>신청자</th><th>위험 등급</th><th>검사</th><th class="num">대기</th><th>승인</th><th></th></tr></thead><tbody>
           ${waiting.map((r) => html`<tr class="clickable" tabindex="0" data-act="goto" data-href="#/intake/${r.id}"><td><b>${r.display_name}</b></td>
-            <td>${r.submitter_name || r.submitted_by || "—"}</td><td>${r.risk?.status === "ok" ? chip(...RISK_TIER[r.risk.tier]) : chip("alert", "미산정")}${r.risk?.defaulted ? html`<span class="sub">기본값 산정</span>` : ""}</td><td>${intakeSignals(r)}</td>
+            <td>${r.submitter_name || r.submitted_by || "—"}</td><td>${r.risk?.status === "ok" ? chip(...RISK_TIER[r.risk.tier]) : unrated(r)}${r.risk?.defaulted ? html`<span class="sub">기본값 산정</span>` : ""}</td><td>${intakeSignals(r)}</td>
             <td class="num">${waited(r)}일</td><td class="small">${r.risk?.status === "ok" ? `${r.risk.approvals}/${r.risk.required}` : "—"}</td>
             <td class="num"><a class="btn sm" href="#/intake/${r.id}">검토</a></td></tr>`)}</tbody></table>` : html`<div class="idle-state"><p class="empty" role="status">심사 대기 없음</p>${requests.length ? html`<a class="btn sm" href="#/intake?t=list">전체 신청 ${requests.length}건 보기</a>` : ""}</div>`, { flush: true }) }] : []),
         { key: "list", label: viewer.admin ? "전체 신청" : "내 신청", n: requests.length, body: html`<div class="stack">
@@ -2461,11 +2461,14 @@ const RISK_CHOICES = {
   permission: { r: "읽기", w: "쓰기", x: "실행" },
   autonomy: { approve_each: "건별 확인", supervised: "감독 하 실행", autonomous: "자율 실행" },
 };
+// Without impact input or a tool contract there is nothing to rate yet: say when a tier will exist, not a guess.
+const unrated = (r) => html`${chip("alert", "미산정")}<span class="sub">${["VALIDATION_QUEUED", "VALIDATING"].includes(r.status) ? "검사 뒤 산정"
+  : r.intake_kind === "repository" ? "실행 확인 뒤 산정" : "승인 검토 때 산정"}</span>`;
 function riskCell(r) {
   const k = r.risk;
   if (!k) return NONE;
   let waiting = ["HOLD", "VALIDATED", "REMOTE_REVIEWED"].includes(r.status) && viewer.admin;
-  if (k.status !== "ok") return html`${chip("alert", "미산정")}${waiting ? html`<span class="sub">승인 —</span>` : ""}`;
+  if (k.status !== "ok") return ["APPROVED", "REJECTED", "FAILED"].includes(r.status) ? chip("alert", "미산정") : unrated(r);
   waiting &&= k.required > 1;
   return html`${chip(...RISK_TIER[k.tier])}${k.defaulted ? html`<span class="sub">기본값 산정</span>` : ""}${waiting ? html`<span class="sub">승인 ${k.approvals}/${k.required}</span>` : ""}`;
 }
