@@ -7,3 +7,6 @@ body.gate{display:grid;place-items:center;min-height:100vh;min-height:100dvh;pad
 .gate-card .form{gap:16px}.gate-card .btn.primary{min-height:46px;font-size:15px}.gate-card input{min-height:46px}.gate-card .form>a{text-align:center;font-size:14px}
 .err{color:var(--block);font-size:14px;min-height:1em;margin:0}
 .ok{color:var(--allow)}
+.gate-maker{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:2px;padding-top:18px;border-top:1px solid var(--line);color:var(--ink-3);font-size:12.5px;font-weight:600;letter-spacing:.01em}
+.gate-maker img{display:block;width:auto;height:22px}
+:root[data-theme="dark"] .gate-maker img{box-sizing:content-box;padding:3px;border-radius:5px;background:#fff}
