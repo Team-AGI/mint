@@ -2585,17 +2585,25 @@ async function intakeDetail(id, tab) {
   let out = null;
   let previewError = "";
   if (reviewable && !sourceRelease && APPROVABLE.includes(r.status) && (!r.registered_server_id || r.endpoint_reapproval_required)) {
-    try {
-      out = await api(`/api/mcp-requests/${id}/approval-preview`, { method: "POST", body: {} });
-    } catch (error) {
-      previewError = error.message;
+    // Two previews of one request at once (a second tab, another administrator) collide on the stored proposal (409):
+    // the later one is read again once, so the approval controls do not vanish.
+    for (let attempt = 0; attempt < 2 && !out; attempt += 1) {
+      try {
+        out = await api(`/api/mcp-requests/${id}/approval-preview`, { method: "POST", body: {} });
+        previewError = "";
+      } catch (error) {
+        previewError = error.message;
+        if (error.status !== 409) break;
+      }
     }
   }
   lastDocument = report;
   intakeApproval = out ? { id, out } : null;
   const needLocal = out && r.intake_kind === "repository" && out.proposal.blockers.some((b) => b.code === "execution-missing");
-  const tabs = intakeTabsOf(id, report, registered, out?.proposal.blockers.length === 0 ? out.proposal.risk : null,
-      out?.proposal || evidence.approval_proposal || null),
+  // The tier shown is the one the review list shows: this preview's, else the last stored proposal's.
+  const proposed = out?.proposal || evidence.approval_proposal || null;
+  const proposedRisk = proposed?.blockers?.length === 0 ? proposed.risk : null;
+  const tabs = intakeTabsOf(id, report, registered, proposedRisk, proposed),
     by = Object.fromEntries(tabs.map((t) => [t.key, t]));
   const remote = r.intake_kind === "remote-endpoint";
   const part = (keys) => html`<div class="stack">${keys.filter((k) => by[k]).map((k) => html`<section><h3>${by[k].label}</h3>${by[k].body}</section>`)}</div>`;
@@ -2605,7 +2613,7 @@ async function intakeDetail(id, tab) {
   const scopeBody = html`<div class="stack">${by.scope?.body || ""}
     ${out && by.contract ? by.contract.body : ""}
     ${by.definitions ? html`<details><summary>승인 도구 계약</summary>${by.definitions.body}</details>` : ""}</div>`;
-  const tier = RISK_TIER[(out?.proposal.blockers.length === 0 ? out.proposal.risk.tier : null) || report.risk?.tier];
+  const tier = RISK_TIER[proposedRisk?.tier || report.risk?.tier];
   const approvalCount = out?.pending?.approvers.length ?? evidence.risk_assessment?.approvers?.length;
   const view = [
     { key: "summary", label: "요약", body: html`<div class="stack">${out ? html`
