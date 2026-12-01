@@ -2511,7 +2511,8 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
             "classification": {"resources": [r.view() for r in cls.resources], "dlp": cls.dlp,
                                "notes": cls.notes, "base_action": cls.base_action, "intent": getattr(cls, "intent", "")},
             "upstream_executed": False, "upstream_attempted": False,
-            "enforcement": "enforce", "would_decision": None, "would_policy_id": None,
+            # The mode in force is recorded on every row, including the checks that decide before the policy engine.
+            "enforcement": await enforcement_mode(), "would_decision": None, "would_policy_id": None,
             "approval_id": approval_id, "request_payload": {"server_id": server_id, "tool": tool, "arguments": arguments},
             "result": None, "error": None,
             "policy_input": None, "risk_score": 0, "privacy_types": [], "sequence_flags": [],
@@ -2781,8 +2782,7 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
         laps.lap("policy")
 
         policy_basis = result
-        mode = await enforcement_mode()
-        base_event["enforcement"] = mode
+        mode = base_event["enforcement"]
         # A PAC denial or approval ranked below the selected policy is still in force:
         # monitoring relaxes only when no always-enforced Block/Approval is among the
         # findings. Alerts (MCP-SHADOW-*) are observations and do not switch it off.

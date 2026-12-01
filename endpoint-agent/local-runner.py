@@ -834,21 +834,6 @@ def release_withdrawn(config, entries, log):
             log({'local_runner': 'release_failed', 'profile': track.stem})
 
 
-def release_withdrawn(config, entries, log):
-    """Windows: servers no longer on the approved list lose their AppContainer profile and the access granted to it."""
-    root = Path(sandbox_root(config))
-    if os.name != 'nt' or not (root / 'track').is_dir():
-        return
-    stdio = helper('stdio_windows')
-    keep = {stdio.profile_name(entry['server_id']) for entry in entries}
-    for track in (root / 'track').glob('mint.*.json'):
-        try:
-            if track.stem not in keep and not stdio.release(root, track.stem):
-                log({'local_runner': 'release_failed', 'profile': track.stem})
-        except OSError:
-            log({'local_runner': 'release_failed', 'profile': track.stem})
-
-
 def prepare_once(config, request, log, account, done, folders, failed):
     """한 바퀴: 승인 목록을 받아 새 서버만 준비하고, 다음 확인까지 기다릴 초를 돌려준다.
     done·folders·failed는 바퀴를 넘겨 쓰는 기억이다. 준비한 서버는 다시 열어 보지 않는다(엔진에서 이미지를 지웠다면
