@@ -11,7 +11,7 @@
  --r-xs:4px;--r-sm:6px;--radius:8px;--r-lg:12px;
  --ease:cubic-bezier(0,0,.2,1);--ease-drawer:cubic-bezier(.25,1,.5,1);--t1:100ms;--t2:150ms;--t3:240ms;
  --fs-xs:12.5px;--fs-sm:14px;--fs:14px;--fs-md:16px;--fs-lg:22px;--fs-xl:22px;--fs-kpi:28px;
- --sans:"Noto Sans KR",-apple-system,BlinkMacSystemFont,"Segoe UI","Apple SD Gothic Neo","Malgun Gothic",sans-serif;
+ --sans:"Pretendard Variable","Noto Sans KR",-apple-system,BlinkMacSystemFont,"Segoe UI","Apple SD Gothic Neo","Malgun Gothic",sans-serif;
  --mono:ui-monospace,"SFMono-Regular",Consolas,monospace
 }
 :root[data-theme="dark"]{

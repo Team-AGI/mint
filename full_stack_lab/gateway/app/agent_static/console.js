@@ -3262,7 +3262,7 @@ function policyCharts(rows, activity, analysis, range) {
     .filter((x) => x.value > 0).sort((a, b) => b.value - a.value).slice(0, 8);
   const go = (href) => { location.hash = href; };
   const logs = (extra) => new URLSearchParams({ event_kind: "tools/call", since: range.since.toISOString(), until: range.until.toISOString(), ...extra });
-  const modeColor = { auto: tone("--brand"), feature: tone("--muted-series"), structural: tone("--ink-3"), manual: tone("--s-alert") };
+  const modeColor = { auto: tone("--s-brand"), feature: tone("--muted-series"), structural: tone("--ink-3"), manual: tone("--s-alert") };
   return {
     "c-policy-stage": () => charts.stacked(POLICY_STAGES, modes.map((mode) => ({ name: POLICY_MODE[mode], color: modeColor[mode],
       data: POLICY_STAGES.map((stage) => rows.filter((p) => policyStage(p) === stage && p.mode === mode).length) })),
