@@ -65,7 +65,8 @@ async def alerts(limit=100, *, since=None, until=None, hours=None, before=0, see
         if low > high:
             raise HTTPException(422, "읽음 범위 확인 필요")
         ranges.append((low, high))
-    unread = await db.fetch_one("SELECT count(*) AS n FROM ops_alerts WHERE NOT synthetic AND id > %s"
+    # An alert an administrator acknowledged is handled; the bell counts the unacknowledged ones this viewer has not read.
+    unread = await db.fetch_one("SELECT count(*) AS n FROM ops_alerts WHERE NOT synthetic AND acked_at IS NULL AND id > %s"
         + (" AND NOT (" + " OR ".join("id BETWEEN %s AND %s" for _ in ranges) + ")" if ranges else ""),
         (seen, *(value for pair in ranges for value in pair)))
     more = len(rows) > limit
