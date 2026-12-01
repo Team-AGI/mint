@@ -2263,7 +2263,9 @@ def _audit_payload(payload: dict) -> dict:
 # chain per instance, anchored together.
 async def _record_decision(event: dict) -> int:
     event["outcome"] = outcome_axes(event)
-    event["error"] = audit_minimize.error_summary(event)
+    # The caller still gets the inspected message (a device diagnostic, an administrator's stop);
+    # only the append-only ledger is reduced to a fixed category.
+    event["error"] = await secret_scan.redact_error(event.get("error"))
     record = {
         "request_id": event["request_id"], "trace_id": event["trace_id"],
         "user_token": event["user_token"], "role": event["role"],
@@ -2277,7 +2279,7 @@ async def _record_decision(event: dict) -> int:
         "request_payload": event.get("request_payload") or {},
         # The response itself is not kept: digest, size, content types and what happened to it.
         "result_preview": event.get("result_evidence") or {"disposition": response_disposition(event)},
-        "error": event.get("error"),
+        "error": audit_minimize.error_summary(event),
         "enforcement": event.get("enforcement") or "enforce",
         "would_decision": event.get("would_decision"),
         "would_policy_id": event.get("would_policy_id"),
