@@ -163,6 +163,20 @@ if os.name == "nt":
         published = json.loads((Path(folder) / "status.json").read_text(encoding="utf-8"))
         ok("the tray sees the policy hash, nothing secret", published.get("policy_hash") == "abc" and "device_key" not in published)
 
+# 5. Windows observer: servers added in the Claude desktop app (installer or Store build) are read as unregistered MCP
+paths_kit = load("managed-windows.py", "managed_windows_paths")
+observer = load("agent.py", "agent_desktop")
+with tempfile.TemporaryDirectory() as folder:
+    paths = paths_kit.desktop_configs(folder)
+    store = Path(paths[1])
+    store.parent.mkdir(parents=True)
+    store.write_text(json.dumps({"mcpServers": {"langgraph": {"command": "python", "args": ["-m", "langgraph_mcp"]}}}),
+                     encoding="utf-8")
+    observer.SCAN_PATHS = [Path(path) for path in paths]
+    seen = observer.collect_configs()
+    ok("claude desktop app servers", [(e["server_label"], e["config_path"]) for e in seen] == [("langgraph", str(store))]
+       and Path(paths[0]).parts[-4:] == ("AppData", "Roaming", "Claude", "claude_desktop_config.json"), seen=seen)
+
 failed = RESULTS.count(False)
 print(json.dumps({"title": "harness inventory kit", "checks": len(RESULTS), "failed": failed}), flush=True)
 sys.exit(1 if failed or not RESULTS else 0)

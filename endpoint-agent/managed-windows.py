@@ -1001,6 +1001,14 @@ def ca_environment(config):
     return {"NODE_EXTRA_CA_CERTS": str(ca), "CODEX_CA_CERTIFICATE": str(ca)}
 
 
+def desktop_configs(profile):
+    """Servers added in the Claude desktop app, which this kit does not manage, so they show as unregistered MCP.
+    The files, not their folders (mostly Electron cache): the installer build, then the Microsoft Store build, whose
+    package family name is fixed by the publisher. A file created later is read on the next observation round."""
+    return [str(Path(profile) / "AppData/Roaming/Claude/claude_desktop_config.json"),
+            str(Path(profile) / "AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude/claude_desktop_config.json")]
+
+
 def serve(args):
     config = json.loads(args.config.read_text(encoding="utf-8"))
     verify_transport(config)
@@ -1013,6 +1021,7 @@ def serve(args):
         "ENDPOINT_GATEWAY_URL": config["gateway_url"], "ENDPOINT_DEVICE_KEY": config["device_key"], "ENDPOINT_ID": config["endpoint_id"],
         "ENDPOINT_CA_CERTIFICATE": config.get("ca_certificate", ""), "ENDPOINT_CA_SHA256": config.get("ca_sha256", ""),
         "ENDPOINT_CONFIG_PATHS": os.pathsep.join([str(Path(config["profile"]) / ".claude.json"), str(Path(config["profile"]) / ".codex"),
+                                                  *desktop_configs(config["profile"]),
                                                   str(FILES["managed-mcp.json"].parent), str(FILES["requirements.toml"].parent)]),
         "ENDPOINT_TAILSCALE_NODE_ID": config["tailscale_node_id"], "ENDPOINT_MANAGED_SID": config["sid"],
         "ENDPOINT_PROCESS_SID": config["sid"], "ENDPOINT_PROCESS_SCAN": "1", "ENDPOINT_NETSCAN": "0",
