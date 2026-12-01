@@ -225,8 +225,10 @@ async def mask_payload(value: object, ignore: Ignore | None = None) -> tuple[obj
             span = blob[f["start"]:f["end"]]
             digits = re.sub(r"\D", "", span)
             # 키 쪽 탐지는 그대로 받는다. 숫자 쪽은 숫자 자체로 검증되는 것만 받는다. 소수(유사도 점수 같은
-            # 0.634…)의 소수부 자릿수는 번호가 아니다: 이어 붙이면 Luhn을 우연히 통과해 검색 결과 전체가 보류된다.
-            if f["start"] < boundary or ("." not in span and digits and _identifier_number(int(digits))):
+            # 0.634…)의 소수부 자릿수는 번호가 아니다: 분석기는 소수점 뒤 숫자열만 잘라 보고하고, 그 자릿수가
+            # Luhn을 우연히 통과하면 검색 결과 전체가 보류된다. 앞뒤가 정수 항목의 경계인 것만 받는다.
+            standalone = blob[f["start"] - 1:f["start"]] in (" ", "[", ",") and blob[f["end"]:f["end"] + 1] in (",", "]")
+            if f["start"] < boundary or (standalone and digits and _identifier_number(int(digits))):
                 found.add(f["entity_type"])
     if found:
         # 유형만 남긴다(값은 남기지 않는다). 다음 보류의 원인을 원장 오류로 바로 알 수 있게.

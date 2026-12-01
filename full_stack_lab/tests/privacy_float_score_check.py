@@ -31,10 +31,11 @@ def luhn_number(prefix: int, length: int) -> int:
 
 async def withheld(payload) -> bool:
     async def analyzer(text, ignore=None):
-        # Stand-in for Presidio's credit-card recogniser: any 13-19 digit run, dots and commas ignored.
+        # Stand-in for Presidio's credit-card recogniser: it reports a 13-19 digit run, which for a float is the
+        # fraction without "0." (as seen on a Cloudflare Docs search result).
         import re
         return [{"entity_type": "CREDIT_CARD", "start": m.start(), "end": m.end(), "score": 1.0}
-                for m in re.finditer(r"\d[\d.]{12,24}\d", text)]
+                for m in re.finditer(r"\d{13,19}", text)]
     with patch.object(privacy, "analyze", analyzer):
         try:
             await privacy.mask_payload(payload)
