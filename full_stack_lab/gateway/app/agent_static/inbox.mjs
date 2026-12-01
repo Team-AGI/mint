@@ -82,7 +82,8 @@ export async function loadInbox(c) {
   }
   const seen = c.alertsSeen();
   const isSeen = (a) => seen.some(([low, high]) => a.id >= low && a.id <= high);
-  for (const group of c.alertGroups((alerts?.alerts || []).filter((a) => !isSeen(a)))) {
+  // An alert an administrator acknowledged (anywhere) is done; seen-in-this-browser only hides the unacknowledged rest.
+  for (const group of c.alertGroups((alerts?.alerts || []).filter((a) => !a.acked_at && !isSeen(a)))) {
     const a = group.rows[0];
     const [target] = c.alertTarget(a);
     items.push({ key: `alert:${a.id}`, kind: "alert", type: "alert", at: group.last, who: target, summary: c.ALERT_KIND[a.kind] || "경보",
