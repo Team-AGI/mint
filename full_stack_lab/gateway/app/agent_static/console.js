@@ -85,7 +85,7 @@ const ARTIFACT_KIND = { sbom: "SBOM", trivy: "Trivy", semgrep: "Semgrep", gitlea
 const NONE = html`<span class="muted">—</span>`;
 const SERVER_STATUS = { READY: "정상", DRIFT: "계약 변경", PENDING: "확인 대기", DISABLED: "사용 중지", ERROR: "연결 오류" };
 const serverNeedsAttention = (s) => ["ERROR", "DRIFT", "PENDING"].includes(s.status);
-const LIFECYCLE = { OPERATING: "운영", TERMINATING: "종료 중", RETIRED: "폐기" };
+const LIFECYCLE = { OPERATING: "운영", TERMINATING: "차단 · 종료 중", RETIRED: "폐기" };
 const GRADE = { T1: "완전 종료", T2: "부분 종료", T3: "종료 확인 불가" };
 const CASE_STATUS = { OPEN: "진행", REVOKING: "회수 중", ASSESSED: "판정됨", CLOSED: "종결", REOPENED: "재개됨" };
 const TARGET_KIND = {
@@ -242,6 +242,10 @@ const REVIEW_KIND = {
 const REVIEW_OUTCOME = { approved: ["allow", "승인"], rejected: ["block", "거부"], refused: ["block", "본인 승인 차단"], held: ["alert", "보류"], recorded: ["outline", "기록됨"], forced: ["alert", "단독 승인"], failed: ["block", "확인 실패"], verified: ["outline", "동기화 완료"] };
 const SCAN_STATE = { DONE: ["allow", "완료"], FAILED: ["block", "실패"] };
 const UNSUPPORTED_POLICY = new Set(["PAC-05-DELEGATION-UNSUPPORTED"]);
+// An approved request whose server was terminated or retired says so instead of a green 「승인」 (QA-DEMO-008).
+const intakeStatusChip = (r) => r.status === "APPROVED" && r.registered_lifecycle === "RETIRED" ? ["block", "폐기"]
+  : r.status === "APPROVED" && r.registered_lifecycle === "TERMINATING" ? ["alert", "종료 중"]
+  : INTAKE_STATUS[r.status] || ["", r.status];
 const INTAKE_STATUS = {
   HOLD: ["outline", "검토 대기"], REMOTE_REVIEWED: ["approval", "계약 검토 완료"], VALIDATION_QUEUED: ["approval", "검증 대기"], VALIDATING: ["approval", "검증 중"],
   VALIDATED: ["restrict", "검증 완료"], APPROVED: ["allow", "승인"], REJECTED: ["block", "거부"], FAILED: ["alert", "검증 실패"],
@@ -1441,9 +1445,12 @@ async function showDecision(id) {
     { key: "flow", label: "요약", body: pipeline(r, device) },
     { key: "call", label: "요청 정보", body: kv([
       ["사용자", r.who], ["부서", r.department],
-      ["역할", ROLE[r.role] || r.role], ["엔드포인트", r.workstation], ["하네스", r.harness ? harnessLabel(r.harness) : r.agent],
+      ["역할", ROLE[r.role] || r.role],
+      // Names first, internal identifiers beneath (QA-DEMO-004).
+      ["엔드포인트", device?.hostname ? html`${device.hostname}<span class="sub mono">${r.workstation}</span>` : r.workstation],
+      ["하네스", r.harness ? harnessLabel(r.harness) : r.agent],
       ["이벤트", r.event_kind === "mcp-connection" ? "연결 거부" : ""],
-      ["MCP 서버", r.server], ["도구", html`<code>${r.tool}</code>`], ["대상", r.target ? html`<code>${r.target}</code>` : ""]]) },
+      ["MCP 서버", r.server_name && r.server_name !== r.server ? html`${r.server_name}<span class="sub mono">${r.server}</span>` : r.server], ["도구", html`<code>${r.tool}</code>`], ["대상", r.target ? html`<code>${r.target}</code>` : ""]]) },
     { key: "policy", label: "판정", body: html`
       <div class="decision-reason"><span>판정 사유</span><p>${r.reason || "—"}</p>${String(r.policy_id || "").startsWith("MCP-SHADOW-")
         ? html`<a href="${shadowLink(r.device_id)}">미등록 MCP 보기</a>` : ""}</div>${kv([
@@ -1540,7 +1547,8 @@ async function showApproval(id) {
 
 let registry = null;
 const SERVER_TABS = ["servers", "tools", "supply"];
-const serverChips = (s) => html`${chip(s.status === "READY" ? "allow" : s.status === "DISABLED" ? "outline" : "alert", SERVER_STATUS[s.status] || s.status)}
+// A server being terminated or retired is already blocked: its connection health would read as "정상" (QA-DEMO-007).
+const serverChips = (s) => html`${s.lifecycle && s.lifecycle !== "OPERATING" ? "" : chip(s.status === "READY" ? "allow" : s.status === "DISABLED" ? "outline" : "alert", SERVER_STATUS[s.status] || s.status)}
   ${s.lifecycle && s.lifecycle !== "OPERATING" ? chip(s.lifecycle === "RETIRED" ? "block" : "alert", LIFECYCLE[s.lifecycle] || s.lifecycle) : ""}
   ${s.registration?.risk_review?.state === "grace" ? chip("alert", "재평가 필요") : ""}
   ${s.litellm_sync && s.litellm_sync.label !== "동기화 완료" ? chip("alert", s.litellm_sync.label) : ""}`;
@@ -2226,7 +2234,7 @@ function catalogResults(data) {
   const requests = data.requests || [], registry = data.registry || [];
   return html`${requests.length ? html`<table class="data"><thead><tr><th>MCP</th><th>신청자</th><th>상태</th>${viewer.admin ? html`<th>사내 저장소</th>` : ""}</tr></thead><tbody>
     ${requests.map((r) => html`<tr><td><b>${r.display_name}</b><span class="sub mono address">${r.endpoint_url || [r.repository_url, r.repository_path].filter(Boolean).join("/") || ""}</span></td>
-      <td>${r.submitted_by_name}</td><td>${chip(...(INTAKE_STATUS[r.status] || ["", r.status]))}</td>
+      <td>${r.submitted_by_name}</td><td>${chip(...intakeStatusChip(r))}</td>
       ${viewer.admin ? html`<td>${r.internal_repo_url ? html`<a href="${sameSite(r.internal_repo_url)}" target="_blank" rel="noopener noreferrer">열기 ↗</a>` : NONE}</td>` : ""}</tr>`)}</tbody></table>` : empty("신청 없음", { filtered: !!data.query })}
     ${registry.length ? html`<p class="small muted">등록된 MCP: ${registry.map((r) => r.display_name).join(", ")}</p>` : ""}`;
 }
@@ -2369,7 +2377,7 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
           ${requests.map((r) => html`<tr ${viewer.admin ? raw(`class="clickable" tabindex="0" data-act="goto" data-href="#/intake/${r.id}"`) : ""}><td><b>${r.display_name}</b>
               <span class="sub">${r.intake_kind === "remote-endpoint" ? "원격 MCP" : "소스 코드"} · ${TRANSPORT[r.requested_transport] || "—"}${r.registered_server_id ? ` · /mcp/${r.registered_server_id}/` : ""}</span>
               ${r.endpoint_reapproval_required ? chip("alert", "엔드포인트 실행으로 재승인 필요") : ""}</td>
-            <td>${chip(...(INTAKE_STATUS[r.status] || ["", r.status]))}
+            <td>${chip(...intakeStatusChip(r))}
               ${r.status === "HOLD" && r.review_note ? html`<span class="sub">${short(r.review_note, 90)}</span>` : ""}</td>
             <td class="small">${exitConclusionChip(r)}</td>
             <td class="small">${riskCell(r)}</td>
@@ -2608,7 +2616,7 @@ async function intakeDetail(id, tab) {
     { key: "summary", label: "요약", body: html`<div class="stack">${out ? html`
       ${panel("신청 정보", intakeProposalView(out))}
       ${needLocal ? "" : panel("승인 범위", html`<form id="intake-approve" class="stack form" data-form="intake-approve">${intakeScopeFields(out)}</form>`)}
-    ` : ""}${previewError ? html`<div class="note warn">${previewError}</div>` : ""}${evidence.managed_source_pending ? panel("PC 연결", html`<p>승인한 MCP를 신청자의 PC에 연결하는 중입니다.</p>`) : ""}
+    ` : ""}${previewError ? html`<div class="note warn">${previewError}</div>` : ""}${evidence.managed_source_pending ? panel("PC 연결", evidence.managed_source_error ? html`<div class="note warn">PC에 연결하지 못했습니다: ${evidence.managed_source_error}</div>` : html`<p>승인한 MCP를 PC에서 확인해 등록하는 중입니다. 보통 1분 안에 끝납니다.</p>`) : ""}
     ${downloadable ? panel("소스 받기", html`<p>신청자는 CLIMINT의 <code>mint sources</code>에서 받을 수 있습니다.</p>`) : ""}
     ${by.summary?.body || (out ? "" : by.contract.body)}</div>` },
     ...(by.findings || by.secrets || by.sbom ? [{ key: "scan", label: "검사", body: part(["findings", "secrets", "sbom"]) }] : []),
@@ -2620,7 +2628,7 @@ async function intakeDetail(id, tab) {
   ];
   const body = page({
     head: head(r.display_name, { back: html`<a class="back" href="#/intake?t=review">← 도입 심사</a>`,
-      status: html`${chip(...(INTAKE_STATUS[r.status] || ["", r.status]))}${downloadable ? chip("allow", "CLIMINT 다운로드 가능") : published ? chip("alert", "사용 기한 만료") : ""}`,
+      status: html`${chip(...intakeStatusChip(r))}${downloadable ? chip("allow", "CLIMINT 다운로드 가능") : published ? chip("alert", "사용 기한 만료") : ""}`,
       actions: html`${r.intake_kind !== "remote-endpoint" && (["HOLD", "FAILED"].includes(r.status) || r.endpoint_reapproval_required) ? html`<button class="btn" data-act="intake-queue" data-id="${id}">재검증</button>` : ""}
         ${reviewable && sourceRelease && r.status === "VALIDATED" ? html`
           <button class="btn primary" data-act="intake-source-approve" data-id="${id}">${sourceApproved ? "게시 재시도" : "승인"}</button>
@@ -4618,6 +4626,8 @@ function patchMy(markup, apply = true) {
 }
 async function refreshMy() {
   const seq = routeSeq, tab = parseHash().query.get("t") || "";
+  // The PC card reads the sign-in snapshot; take the PC reports again so "최근 보고" stays current (QA-DEMO-006).
+  try { viewer.managed_devices = (await api("/api/me")).managed_devices || viewer.managed_devices; } catch { }
   const out = await myRoute(myContext(), tab === "new" ? "" : tab, parseHash().query);
   if (seq === routeSeq && current.page === "my") patchMy(String(out.html));
 }

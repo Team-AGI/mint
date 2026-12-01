@@ -28,12 +28,13 @@ const CONSENT = { granted: ["allow", "동의함"], pending: ["alert", "동의 �
   before: ["outline", "동의 전"], none: ["outline", "동의 불필요"], unknown: ["outline", "확인 불가"] };
 
 const STAGE = { check: ["approval", "검사 중"], review: ["approval", "관리자 심사 대기"], action: ["alert", "직원 조치 필요"],
-  approved: ["allow", "승인"], rejected: ["block", "거부"] };
+  approved: ["allow", "승인"], rejected: ["block", "거부"], retired: ["block", "폐기"] };
 function requestStage(c, r, servers, rows) {
   if (["VALIDATION_QUEUED", "VALIDATING"].includes(r.status)) return ["check", "자동 검사가 끝나면 관리자 심사로 넘어갑니다."];
   if (["HOLD", "VALIDATED", "REMOTE_REVIEWED"].includes(r.status)) return ["review", "할 일 없음 · 승인되면 「사용 가능한 MCP」에 표시됩니다."];
   if (r.status === "FAILED") return ["action", "검사를 마치지 못했습니다. 주소를 확인해 새로 신청하세요."];
   if (r.status !== "APPROVED") return ["rejected", "사유를 확인하고 필요하면 새로 신청하세요."];
+  if (["RETIRED", "TERMINATING"].includes(r.registered_lifecycle)) return ["retired", "관리자가 이 MCP 사용을 종료했습니다. 다시 필요하면 새로 신청하세요."];
   const server = servers.find((s) => String(s.intake_id) === String(r.id));
   if (!server) return ["approved", "현재 사용 가능한 MCP에 없습니다. 사용 기한·대상은 관리자에게 문의하세요."];
   if (["pending", "denied", "revoked"].includes(consentState(server, rows))) return ["action",

@@ -193,8 +193,15 @@ def verify(manifest: dict, signature: str) -> bool:
     return True
 
 
+ACTIVE_PC = """SELECT endpoint_id FROM endpoint_agents WHERE status='active' AND managed_state='active'
+           AND (local_uid IS NOT NULL OR detail->>'local_sid' IS NOT NULL)"""
+
+
 async def applicant_device(token: str, intake_id: str) -> str:
-    """The contract is observed where the applicant will run it: their active managed PC."""
+    """The contract is observed where the applicant will run it: their active managed PC. An administrator who
+    applies without a PC of their own (root) has it observed on an active employee PC, where the approved server
+    runs anyway once employees use it."""
+    admin = await db.fetch_one("SELECT 1 FROM principals WHERE token=%s AND role='admin'", (token,)) is not None
     bound = await db.fetch_one("SELECT local_observer_device FROM mcp_intake_requests WHERE id=%s", (intake_id,))
     if bound and bound.get("local_observer_device"):
         try:
@@ -202,14 +209,15 @@ async def applicant_device(token: str, intake_id: str) -> str:
         except NotStarted:
             device = None  # 키트 재설치로 장치가 바뀌었다. 신청자의 현재 장치로 다시 묶는다(새 서명 세대로 관찰).
         if device:
-            if device["owner_token"] != token:
+            if device["owner_token"] != token and not admin:
                 raise ValueError("관찰 엔드포인트의 소유자가 신청자와 다릅니다.")
             return device["endpoint_id"]
-    row = await db.fetch_one(
-        """SELECT endpoint_id FROM endpoint_agents WHERE owner_token=%s AND status='active' AND managed_state='active'
-           AND (local_uid IS NOT NULL OR detail->>'local_sid' IS NOT NULL) ORDER BY heartbeat_at DESC NULLS LAST LIMIT 1""", (token,))
+    row = await db.fetch_one(ACTIVE_PC + " AND owner_token=%s ORDER BY heartbeat_at DESC NULLS LAST LIMIT 1", (token,))
+    if not row and admin:
+        row = await db.fetch_one(ACTIVE_PC + " ORDER BY heartbeat_at DESC NULLS LAST LIMIT 1")
     if not row:
-        raise ValueError("신청자의 활성 관리형 PC가 없어 로컬 실행 계약을 확인할 수 없습니다.")
+        raise ValueError("신청자의 활성 관리형 PC가 없어 로컬 실행 계약을 확인할 수 없습니다."
+                         if not admin else "활성 관리형 PC가 한 대도 없어 로컬 실행 계약을 확인할 수 없습니다. 직원 PC를 연결하세요.")
     bound = await db.fetch_one(
         """UPDATE mcp_intake_requests SET local_observer_device=%s WHERE id=%s RETURNING local_observer_device""",
         (row["endpoint_id"], intake_id))
