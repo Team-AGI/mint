@@ -16,6 +16,7 @@ import math
 import re
 from collections import OrderedDict
 from contextlib import AsyncExitStack, asynccontextmanager
+from contextvars import ContextVar
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSI
 from pydantic import ValidationError
 
 from . import db, output_contract, registry, upstream_sessions, user_credentials
-from .destination import PlaintextBlocked, pin_transport, refuse_redirect, transport_secure
+from .destination import DestinationBlocked, PlaintextBlocked, pin_transport, refuse_redirect, transport_secure
 
 # Certificate verification is not configurable: no environment variable or setting turns it off.
 TLS_VERIFY = True
@@ -161,6 +162,21 @@ def credential_hash(headers: dict) -> str:
     return hashlib.sha256(json.dumps(headers, sort_keys=True).encode()).hexdigest()
 
 
+# The SDK runs HTTP requests in child tasks and can surface a generic MCPError.
+# A mutable value shares the local redirect evidence with the caller of that tool only.
+_tool_redirect: ContextVar[list[str] | None] = ContextVar("upstream_tool_redirect", default=None)
+
+
+async def _refuse_redirect(response: httpx2.Response) -> None:
+    try:
+        await refuse_redirect(response)
+    except DestinationBlocked as exc:
+        reasons = _tool_redirect.get()
+        if reasons is not None and response.request.method == "POST":
+            reasons.append(str(exc))
+        raise
+
+
 def _client(timeout: float, headers: dict, endpoint: str, internal: bool) -> httpx2.AsyncClient:
     # trust_env=False: a proxy variable in the Gateway's environment must not reroute
     # policy-approved calls to somewhere the registry never approved.
@@ -172,7 +188,7 @@ def _client(timeout: float, headers: dict, endpoint: str, internal: bool) -> htt
                               limits=httpx2.Limits(max_keepalive_connections=4, keepalive_expiry=60)),
                               target=target, internal=[target] if internal else [])
     return httpx2.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False, headers=headers,
-                              transport=transport, event_hooks={"response": [refuse_redirect]},
+                              transport=transport, event_hooks={"response": [_refuse_redirect]},
                               cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])))
 
 
@@ -383,10 +399,18 @@ class ContractClient:
 
     async def call_tool(self, name, arguments):
         request = types.CallToolRequest(params=types.CallToolRequestParams(name=name, arguments=arguments))
+        redirect_reasons: list[str] = []
+        context = _tool_redirect.set(redirect_reasons)
         try:
             return await self.client.session.send_request(request, types.CallToolResult)
         except ValidationError as exc:
             raise output_contract.WireRejected("도구 응답이 협상된 출력 형식과 일치하지 않습니다.") from exc
+        except Exception as exc:
+            if redirect_reasons:
+                raise DestinationBlocked(redirect_reasons[0]) from exc
+            raise
+        finally:
+            _tool_redirect.reset(context)
 
 
 @asynccontextmanager

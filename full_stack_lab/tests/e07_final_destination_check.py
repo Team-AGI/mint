@@ -5,6 +5,7 @@ loopback or link-local address is refused before any connection is made. Local s
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import threading
 import unittest
@@ -13,11 +14,11 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "gateway"))
-from app import core, destination, upstream
+from app import core, destination, upstream, upstream_sessions
 
 
-def serve(handler) -> tuple[HTTPServer, int]:
-    server = HTTPServer(("127.0.0.1", 0), handler)
+def serve(handler, server_type=HTTPServer) -> tuple[HTTPServer, int]:
+    server = server_type(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, server.server_address[1]
 
@@ -48,10 +49,87 @@ class Redirect(unittest.IsolatedAsyncioTestCase):
                     await client.get(endpoint)
             self.assertEqual(caught.exception.policy_id, "POL-E-07")
             self.assertEqual(reached, [], "the redirect target must not receive a connection")
-            self.assertFalse(upstream._client(5, {}, endpoint, internal=True).follow_redirects)
+            self.assertFalse(client.follow_redirects)
         finally:
-            first.shutdown()
-            second.shutdown()
+            for server in (first, second):
+                await asyncio.to_thread(server.shutdown)
+                server.server_close()
+
+    async def test_sdk_call_preserves_a_redirect_policy_failure(self):
+        reached = []
+
+        class Alternate(HTTPServer):
+            def get_request(self):
+                connection, address = super().get_request()
+                reached.append(address)
+                return connection, address
+
+        alternate, alternate_port = serve(BaseHTTPRequestHandler, Alternate)
+
+        class Origin(BaseHTTPRequestHandler):
+            def do_POST(self):
+                call = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if call["method"] == "notifications/initialized":
+                    self.send_response(202)
+                    self.end_headers()
+                    return
+                if call["method"] == "initialize":
+                    result = {
+                        "protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "test destination", "version": "1.0.0"},
+                    }
+                else:
+                    assert call["method"] == "tools/call", call["method"]
+                    case = call["params"]["arguments"]["case"]
+                    if case == "redirect":
+                        self.send_response(307)
+                        self.send_header("Location", f"http://127.0.0.1:{alternate_port}/alternate")
+                        self.end_headers()
+                        return
+                    if case == "error":
+                        self.send_error(500)
+                        return
+                    result = {"content": [{"type": "text", "text": "approved origin"}]}
+                response = json.dumps({"jsonrpc": "2.0", "id": call["id"], "result": result}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(response)
+
+        origin, origin_port = serve(Origin)
+        endpoint = f"http://127.0.0.1:{origin_port}/mcp"
+
+        pool = upstream_sessions.Pool()
+        protocol = "2025-03-26"
+
+        async def call(case, conversation):
+            key = upstream_sessions.Key("employee", ("mcp", conversation), "fixture", "",
+                                        endpoint, protocol, 5, True)
+            async with pool.borrow(key, lambda: upstream._session(endpoint, 5, None, protocol, {}, True)) as client:
+                if case == "redirect":
+                    self.assertTrue(client.reused)
+                return await client.call_tool("read_fixture", {"case": case})
+
+        try:
+            normal = await call("normal", "original")
+            redirect, error = await asyncio.gather(
+                call("redirect", "original"), call("error", "other"), return_exceptions=True)
+            self.assertEqual(normal.content[0].text, "approved origin")
+            self.assertIsInstance(redirect, Exception)
+            verdict = core._upstream_failure(redirect, {"upstream_attempted": True})
+            self.assertEqual((verdict["decision"], verdict["policy_id"]), ("Block", "POL-E-07"))
+            self.assertIn("이동", verdict["reason"])
+            self.assertTrue(verdict["upstream_attempted"])
+            self.assertFalse(verdict["upstream_executed"])
+            self.assertIsInstance(error, Exception)
+            self.assertEqual(core._upstream_failure(error, {"upstream_attempted": True})["policy_id"],
+                             "MCP-UPSTREAM-001")
+            self.assertEqual(reached, [], "the redirect target must not receive a TCP connection")
+        finally:
+            await pool.close()
+            for server in (origin, alternate):
+                await asyncio.to_thread(server.shutdown)
+                server.server_close()
 
     async def test_a_connection_to_any_other_host_or_port_than_the_approved_one_is_refused(self):
         endpoint = "http://127.0.0.1:9/mcp"
