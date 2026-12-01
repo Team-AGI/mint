@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import Field, field_validator
 
-from . import db
+from . import db, registry
 from .agent_contract import CONSOLE_SCOPE, StrictModel, authenticated_user, token_scopes
 
 router = APIRouter()
@@ -36,6 +36,18 @@ CATALOG = {**{f"{h}:feature:{n}": {"harness": h, "kind": "feature", "name": n, "
 
 def host_of(target: str) -> str:
     return (urlsplit(target).hostname or "") if target.startswith(("http://", "https://")) else ""
+
+
+GATEWAY_ONLY = "게이트웨이에 등록된 서버입니다. 게이트웨이를 거쳐서만 연결합니다(POL-E-06)."
+
+
+def registered_hosts() -> set[str]:
+    """POL-E-06: 조직이 게이트웨이에 등록한 서버는 게이트웨이로만 쓴다. 같은 호스트로 가는 직원 계정 커넥터가 남으면
+    검토에서 뺀 도구와 사용 대상 제한까지 게이트웨이를 거치지 않고 그대로 열린다. 원격 등록은 https만 받고(POL-R-16)
+    계정 커넥터도 https라, http 내부 카탈로그 서버(컨테이너 이름)는 대상이 아니다."""
+    own = gateway_host()
+    return {h for spec in registry.servers().values() if str(spec.get("endpoint") or "").startswith("https://")
+            and (h := host_of(spec["endpoint"])) and h != own}
 
 
 def key_of(harness: str, kind: str, name: str, target: str) -> str:
@@ -140,12 +152,15 @@ async def groups() -> list[dict]:
            FROM harness_items i LEFT JOIN harness_decisions d USING (item_key)
            GROUP BY i.item_key, d.decision, d.note, d.decided_by, d.decided_at""")
     now = datetime.now(UTC)
+    registered = registered_hosts()
     for g in rows:
         g["harness"] = g["key"].split(":", 1)[0]
         g["vendor_own"] = any(first_party(k, g["target"]) for k in g["kinds"])
         # 같은 호스트로 묶인 플러그인이 섞이면 기본 승인에서 뺀다(플러그인은 검토 대상).
         g["builtin"] = all(k in DEFAULT_KINDS for k in g["kinds"])
         g["state"] = state_of(g["decision"], g["builtin"], g["first_seen"], now)
+        if g["key"].partition(":host:")[2] in registered:
+            g["state"], g["note"] = "denied", GATEWAY_ONLY
         g["due"] = (g["first_seen"] + timedelta(days=REVIEW_DAYS)).isoformat() if REVIEW_DAYS else None
         g["enforcement"] = "unverified"  # 보고에서 사라져도 실행·송신 차단을 입증하지 못한다.
     return rows
@@ -262,10 +277,12 @@ def controls_from(denied: set[str], names: dict[str, list[str]] | None = None) -
 
 
 async def managed_controls(connection=None) -> dict:
-    query = """SELECT d.item_key AS key, array_agg(DISTINCT i.name) FILTER (WHERE i.name IS NOT NULL) AS names
-                 FROM harness_decisions d LEFT JOIN harness_items i USING (item_key)
-                WHERE d.decision='denied' GROUP BY d.item_key"""
-    rows = await db.fetch_all(query, connection=connection)
+    # 게이트웨이에 등록된 서버의 호스트는 보고가 없어도 처음부터 막는다(POL-E-06).
+    query = """SELECT k.key, array_agg(DISTINCT i.name) FILTER (WHERE i.name IS NOT NULL) AS names
+                 FROM (SELECT item_key AS key FROM harness_decisions WHERE decision='denied'
+                       UNION SELECT unnest(%s::text[])) k
+                 LEFT JOIN harness_items i ON i.item_key = k.key GROUP BY k.key"""
+    rows = await db.fetch_all(query, ([f"claude:host:{h}" for h in sorted(registered_hosts())],), connection=connection)
     return controls_from({r["key"] for r in rows}, {r["key"]: r["names"] or [] for r in rows})
 
 

@@ -31,7 +31,7 @@ from psycopg.types.json import Jsonb
 
 from . import classify, db, registry
 from .agent_contract import StrictModel, authenticated_user
-from .connectors import DEFAULT_KINDS, DEVICE_PREFIX, REVIEW_DAYS, require_admin, state_of
+from .connectors import DEFAULT_KINDS, DEVICE_PREFIX, REVIEW_DAYS, registered_hosts, require_admin, state_of
 from .endpoint_plane import HEARTBEAT_SECONDS, managed_checks, managed_mode, managed_platform
 
 router = APIRouter()
@@ -236,6 +236,7 @@ async def snapshot() -> dict:
     kinds_by_key: dict[str, set] = {}
     for row in harness_rows:
         kinds_by_key.setdefault(row["item_key"], set()).add(row["kind"])
+    registered = registered_hosts()  # POL-E-06: same rule as connectors.groups
     for row in harness_rows:
         # 하네스 기본 기능(이미지 생성·웹 검색 등)은 MCP 연동이 아니다. 켬/끔은 하네스 설정에서 다룬다.
         if row["kind"] == "feature":
@@ -243,6 +244,8 @@ async def snapshot() -> dict:
         decision = decided.get(row["item_key"]) or {}
         # Same rule as connectors.groups: a key mixed with plugins is reviewed, not allowed by default.
         approval = state_of(decision.get("decision"), kinds_by_key[row["item_key"]] <= DEFAULT_KINDS, row["first_seen"], now)
+        if row["item_key"].partition(":host:")[2] in registered:
+            approval = "denied"
         local = row["kind"] in {"plugin", "server"} and not row["target"].startswith(("http://", "https://"))
         vendor = vendor_records.get(row["item_key"]) or {}
         bound = row["workstation"].startswith(DEVICE_PREFIX)
