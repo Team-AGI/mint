@@ -3,9 +3,9 @@
 The ledger proves which call it was and how it was decided: request and trace IDs, server, tool,
 policy ID, verdict, reason. It is append-only, so anything copied into it cannot be forgotten later.
 Argument values (document bodies, tokens, mail addresses) are therefore reduced to their shape before
-the row is written, and the same values are cut out of every other stored text (reason, error,
-summary, conflicts, the policy input). A keyed digest of the arguments still lets a later identical
-request find this row.
+the row is written, and the same values are cut out of other stored text such as the reason,
+summary and policy input. Free-form tool errors are replaced with a fixed category. A keyed digest
+of the arguments still lets a later identical request find this row.
 """
 from __future__ import annotations
 
@@ -165,13 +165,30 @@ def payload(request_payload: dict) -> dict:
     return recorded
 
 
+def error_summary(event: dict) -> str | None:
+    """Produce a fixed audit label without copying text supplied by the tool or an exception."""
+    if event.get("policy_id") == "MCP-OUTPUT-001":
+        return "도구 출력 검증 실패"
+    if event.get("error_kind") == "timeout":
+        return "시간 초과"
+    task = (event.get("outcome") or {}).get("task")
+    if task in {"제공자 인증 실패", "제공자 접근 거부", "제공자 한도 초과"}:
+        return task
+    if task == "도구 오류":
+        return "도구 오류"
+    if event.get("policy_id") == "MCP-UPSTREAM-001":
+        return "하위 연결 또는 응답 오류"
+    if event.get("error"):
+        return "요청 처리 오류"
+    return None
+
+
 def record(row: dict, arguments: Any) -> dict:
     """The ledger row as it may be stored. `arguments` are the call's own arguments."""
     values, secrets = argument_values(arguments), secret_values(arguments)
     row = dict(row)
     row["request_payload"] = payload(row.get("request_payload") or {})
-    for key in ("reason", "error"):
-        row[key] = scrub(row.get(key), values)
+    row["reason"] = scrub(row.get("reason"), values)
     # Which resource and where it went stay traceable: only credentials, mailbox names and URL queries go.
     for key in ("summary", "resource_id"):
         row[key] = scrub(row.get(key), secrets)

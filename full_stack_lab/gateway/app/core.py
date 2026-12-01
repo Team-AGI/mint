@@ -2140,6 +2140,7 @@ def _decoded_strings(payload: Any) -> list[str]:
 def _upstream_failure(exc: Exception, event: dict) -> dict:
     executed = bool(event.get("upstream_executed"))
     attempted = bool(event.get("upstream_attempted"))
+    timed_out = False
     pending = [exc]
     seen = set()
     while pending:
@@ -2161,6 +2162,8 @@ def _upstream_failure(exc: Exception, event: dict) -> dict:
                                  result_evidence={"disposition": "withheld" if executed else "not_executed"})
         if isinstance(error, httpx.HTTPStatusError):
             event["upstream_http_status"] = error.response.status_code
+        if isinstance(error, (TimeoutError, httpx.TimeoutException)):
+            timed_out = True
         if isinstance(error, DestinationBlocked):
             return local_verdict(error.policy_id, "Block", str(error) if str(error) else "연결 목적지 주소 검사에 실패하여 연결을 차단했습니다.",
                                  upstream_executed=executed, upstream_attempted=attempted, result=None,
@@ -2174,7 +2177,7 @@ def _upstream_failure(exc: Exception, event: dict) -> dict:
                          restrictions=event.get("restrictions") or {}, exception=event.get("exception"),
                          upstream_executed=executed, upstream_attempted=attempted, result=None,
                          result_evidence={"disposition": "withheld" if executed else "unknown" if attempted else "not_executed"},
-                         error=_root_cause(exc))
+                         error=_root_cause(exc), error_kind="timeout" if timed_out else None)
 
 
 def body_of(value) -> str:
@@ -2260,6 +2263,8 @@ def _audit_payload(payload: dict) -> dict:
 # chain per instance, anchored together.
 async def _record_decision(event: dict) -> int:
     event["outcome"] = outcome_axes(event)
+    # The caller still gets the inspected message (a device diagnostic, an administrator's stop);
+    # only the append-only ledger is reduced to a fixed category.
     event["error"] = await secret_scan.redact_error(event.get("error"))
     record = {
         "request_id": event["request_id"], "trace_id": event["trace_id"],
@@ -2274,7 +2279,7 @@ async def _record_decision(event: dict) -> int:
         "request_payload": event.get("request_payload") or {},
         # The response itself is not kept: digest, size, content types and what happened to it.
         "result_preview": event.get("result_evidence") or {"disposition": response_disposition(event)},
-        "error": event.get("error"),
+        "error": audit_minimize.error_summary(event),
         "enforcement": event.get("enforcement") or "enforce",
         "would_decision": event.get("would_decision"),
         "would_policy_id": event.get("would_policy_id"),
@@ -2950,10 +2955,6 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                 base_event["privacy_types"] = sorted(set(privacy_types) | set(output_types))
                 base_event["effective_arguments"] = effective
                 classify.remember_navigation(user_token, cls, True)
-                if base_event["result"].get("is_error"):
-                    # The server ran the call and answered with a tool error (missing
-                    # file, bad SQL). That is a definite outcome, not an unknown one.
-                    base_event["error"] = upstream.text_of(base_event["result"]["content"])
             except (DispatchRejected, upstream.CredentialUnavailable) as exc:
                 base_event.update(exc.verdict if isinstance(exc, DispatchRejected) and exc.verdict else local_verdict(
                     "P-CONTROL-FAIL-CLOSED", "Block",
@@ -2986,7 +2987,8 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                 span.record_exception(RuntimeError(_root_cause(exc)))
             except Exception as exc:
                 base_event.update(_upstream_failure(exc, base_event))
-                span.record_exception(RuntimeError(_root_cause(exc)))
+                # Local execution diagnostics may include tool output. Send a type, not a message.
+                span.record_exception(RuntimeError(type(exc).__name__))
 
         base_event.pop("_output_schema", None)
         response = await _decision_payload(base_event, laps)

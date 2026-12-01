@@ -402,7 +402,7 @@ class Checks(unittest.IsolatedAsyncioTestCase):
             "tool_sunset": SimpleNamespace(invalidate=lambda *_: None),
             "outcome_axes": lambda e: {}, "secret_scan": SimpleNamespace(redact_error=AsyncMock(return_value=None)),
             "GATEWAY_ENVIRONMENT": "prod", "_audit_payload": lambda v: v, "response_disposition": lambda e: "released",
-            "audit_minimize": SimpleNamespace(record=lambda row, arguments: row),
+            "audit_minimize": SimpleNamespace(record=lambda row, arguments: row, error_summary=lambda e: None),
             "hashlib": hashlib, "_audit_fingerprint": lambda r: "fp", "datetime": datetime, "UTC": UTC,
             "Jsonb": lambda v: v, "CHAIN_VERSION": 1, "GENESIS": "genesis"})
         event = {"request_id": "read", "trace_id": "trace", "user_token": "employee", "role": "employee",
