@@ -39,6 +39,13 @@ FILES = {"managed-mcp.json": PROGRAM_FILES / "ClaudeCode" / "managed-mcp.json",
          # Codex on Windows reads only this enforced file; managed_config.toml is not supported there.
          "requirements.toml": PROGRAM_DATA / "OpenAI" / "Codex" / "requirements.toml"}
 CODEX_BLOCK = "codex-config.toml"
+# The Claude desktop app (installer and Microsoft Store builds) reads machine policy from this key. Claude Code and Codex
+# reach MCP only through the Gateway by their managed files; for the desktop app the kit turns off the paths around it:
+# servers the user adds to claude_desktop_config.json and desktop extensions. A desktop app signed in to claude.ai ignores
+# admin-pushed servers (managedMcpServers is honoured outside first-party sign-in only), so Gateway servers are not offered
+# there. Its Code tab is Claude Code and follows the managed files.
+DESKTOP_POLICY_KEY = r"SOFTWARE\Policies\Claude"
+DESKTOP_POLICY = {"isLocalDevMcpEnabled": 0, "isDesktopExtensionEnabled": 0}
 BEGIN = "# >>> mcp-gateway managed >>>"
 END = "# <<< mcp-gateway managed <<<"
 SYSTEM, ADMINISTRATORS, USERS = "S-1-5-18", "S-1-5-32-544", "S-1-5-32-545"
@@ -287,6 +294,43 @@ def apply_policy(config, policy):
     folder = STATE / config.get("username", "").lower()
     if config.get("username") and folder.is_dir():
         write_file(folder / CODEX_BLOCK, files[CODEX_BLOCK])
+    apply_desktop_policy()
+
+
+def apply_desktop_policy():
+    """True when a value had to be (re)set. Only these values are written; the organisation's other policy values stay."""
+    import winreg
+    changed = False
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, DESKTOP_POLICY_KEY, 0,
+                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as key:
+        for name, value in DESKTOP_POLICY.items():
+            try:
+                current = winreg.QueryValueEx(key, name)
+            except FileNotFoundError:
+                current = None
+            if current != (value, winreg.REG_DWORD):
+                winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, value)
+                changed = True
+    return changed
+
+
+def release_desktop_policy():
+    """Removal: our values go, and the key only when nothing else was left in it.
+    ponytail: an organisation that set the same values itself loses them here; keep a copy if that ever matters."""
+    import winreg
+    access = winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY
+    try:
+        with winreg.OpenKeyEx(winreg.HKEY_LOCAL_MACHINE, DESKTOP_POLICY_KEY, 0, access) as key:
+            for name in DESKTOP_POLICY:
+                try:
+                    winreg.DeleteValue(key, name)
+                except FileNotFoundError:
+                    pass
+            subkeys, values, _ = winreg.QueryInfoKey(key)
+        if not subkeys and not values:
+            winreg.DeleteKeyEx(winreg.HKEY_LOCAL_MACHINE, DESKTOP_POLICY_KEY, winreg.KEY_WOW64_64KEY, 0)
+    except FileNotFoundError:
+        pass
 
 
 def restore_codex_block(config, policy):
@@ -1005,7 +1049,9 @@ def desktop_configs(profile):
     """Servers added in the Claude desktop app, which this kit does not manage, so they show as unregistered MCP.
     The files, not their folders (mostly Electron cache): the installer build, then the Microsoft Store build, whose
     package family name is fixed by the publisher. A file created later is read on the next observation round."""
+    # The Store build keeps its data in Claude-Data (measured on 6.28899); LocalCache is where older Store builds kept it.
     return [str(Path(profile) / "AppData/Roaming/Claude/claude_desktop_config.json"),
+            str(Path(profile) / "AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc/claude_desktop_config.json"),
             str(Path(profile) / "AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude/claude_desktop_config.json")]
 
 
@@ -1123,6 +1169,11 @@ def serve(args):
             previous = policy["policy_hash"]
             if config.get("mode") == "simple" and restore_codex_block(config, policy):
                 record({"codex_block": "restored"})
+            try:
+                if apply_desktop_policy():
+                    record({"claude_desktop_policy": "restored"})
+            except OSError as exc:
+                record({"claude_desktop_policy": "failed", "error": type(exc).__name__})
             findings = []
             hashes, health = checks(config, policy, findings=findings)
             beat = {"policy_hash": policy["policy_hash"], "configuration_hashes": hashes, "checks": health,
@@ -1259,6 +1310,7 @@ def rollback(args):
         (tray / name).unlink(missing_ok=True)
     if tray.is_dir() and not any(tray.iterdir()):
         tray.rmdir()
+    release_desktop_policy()
     print("해당 계정의 방화벽 규칙·관리형 설정·예약 작업을 제거했습니다")
 
 
