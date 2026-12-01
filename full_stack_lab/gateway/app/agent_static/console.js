@@ -2167,8 +2167,11 @@ function resetIntakeTools(form) {
   delete form.dataset.discoveredEndpoint;
   form.querySelector("[data-requested-tools]").replaceChildren();
   form.querySelector('[data-field-error="requested_tool"]').textContent = "";
+  form.querySelector("[data-intake-github]").hidden = true;
   intakeStatus(form, "");
 }
+// A repository page entered as a remote MCP address: the request belongs to the source-code type.
+const GITHUB_REPO = /^https?:\/\/(?:www\.)?github\.com\/[^/\s?#]+\/[^/\s?#]+/i;
 
 function requestedToolList(tools) {
   return html`<div class="tool-list">${tools.map((t) => html`<label class="check">
@@ -2315,7 +2318,8 @@ function intakeNewBody(query, catalog) {
             <label data-intake-field="repository" ${fromRepo ? "" : raw("hidden")}>GitHub 저장소 주소<input name="repository_url" aria-invalid="false" aria-describedby="intake-repository_url-error" type="url" required maxlength="300" placeholder="https://github.com/org/repo" value="${fromRepo ? pre.source : ""}" ${fromRepo ? "" : raw("disabled")} /><span id="intake-repository_url-error" data-field-error="repository_url" role="alert"></span></label>
             <label data-intake-field="remote-endpoint" ${fromRepo ? raw("hidden") : ""}>MCP 주소<input name="endpoint_url" aria-invalid="false" aria-describedby="intake-endpoint_url-error" type="url" required maxlength="500" placeholder="https://…/mcp" value="${fromRepo ? "" : pre.source}" ${fromRepo ? raw("disabled") : ""} /><span id="intake-endpoint_url-error" data-field-error="endpoint_url" role="alert"></span></label>
           </div>
-          <label>사용 목적<textarea name="purpose" aria-invalid="false" aria-describedby="intake-purpose-error" required minlength="10" maxlength="1000">${pre.purpose}</textarea><span id="intake-purpose-error" data-field-error="purpose" role="alert"></span></label>
+          <p class="note" data-intake-github hidden>이 주소는 GitHub 저장소입니다. 원격 MCP가 아니라 소스 코드로 신청합니다. <button class="btn sm" type="button" data-act="intake-to-repo">소스 코드로 바꾸기</button></p>
+          <label>사용 목적<textarea name="purpose" aria-invalid="false" aria-describedby="intake-purpose-error" required minlength="10" maxlength="1000" placeholder="이 MCP로 할 업무를 적어 주세요. 예: 공개 라이브러리 문서를 찾아 코드 작성에 참고합니다.">${pre.purpose}</textarea><span id="intake-purpose-error" data-field-error="purpose" role="alert"></span></label>
           ${pre.asked ? html`<input type="hidden" name="endpoint_request_id" value="${pre.asked}" />` : ""}
           <fieldset data-intake-field="remote-endpoint" ${fromRepo ? raw("hidden disabled") : ""}><legend>필요한 도구</legend>
             <p class="small muted">MCP 주소를 입력하면 이 서버가 제공하는 도구를 자동으로 불러와 모두 선택합니다. 쓰지 않을 도구만 선택을 해제하세요. 선택한 도구만 승인 심사를 거쳐 사용할 수 있으며, 하나 이상 선택해야 합니다.</p>
@@ -4152,7 +4156,12 @@ const ACTIONS = {
     const form = el.closest("form");
     if (form.dataset.discoverBusy === "true") return;
     const endpoint = form.elements.endpoint_url.value.trim();
-    if (!/^https:\/\//.test(endpoint)) { intakeStatus(form, "MCP 주소 확인 필요", "endpoint_url"); return; }
+    if (GITHUB_REPO.test(endpoint)) {
+      form.querySelector("[data-intake-github]").hidden = false;
+      intakeStatus(form, "GitHub 저장소 주소입니다. 유형을 소스 코드로 바꾸세요.", "endpoint_url");
+      return;
+    }
+    if (!/^https:\/\//.test(endpoint)) { intakeStatus(form, "https://로 시작하는 MCP 주소만 신청할 수 있습니다.", "endpoint_url"); return; }
     const generation = form.dataset.discoveryGeneration || "0";
     form.dataset.discoverBusy = "true"; el.disabled = true;
     intakeStatus(form, "도구 조회 중");
@@ -4171,8 +4180,18 @@ const ACTIONS = {
       form.elements.endpoint_url.setAttribute("aria-invalid", "false");
       intakeStatus(form, found.tools.length ? "도구 조회 완료" : "도구 없음");
     } catch (error) {
-      if ((form.dataset.discoveryGeneration || "0") === generation) intakeStatus(form, "도구 조회 실패", "endpoint_url");
+      // The Gateway says why (not an MCP address, sign-in required, unreachable, not HTTPS).
+      if ((form.dataset.discoveryGeneration || "0") === generation)
+        intakeStatus(form, typeof error.detail === "string" ? error.detail : "도구 조회 실패", "endpoint_url");
     } finally { form.dataset.discoverBusy = "false"; el.disabled = false; done(); }
+  },
+  "intake-to-repo"(el) {
+    const form = el.closest("form"), kind = form.elements.intake_kind, address = form.elements.endpoint_url.value.trim();
+    kind.value = "repository";
+    kind.dispatchEvent(new Event("change", { bubbles: true }));
+    form.elements.repository_url.value = address;
+    form.elements.endpoint_url.value = "";
+    form.elements.purpose.focus();
   },
   async "server-suspend"(el) {
     const fd = await ask({ title: `긴급 중지 · ${el.dataset.name}`, body: "이 서버의 호출이 즉시 차단됩니다.", fields: field.text("reason", "사유 (선택)", 'maxlength="500"'),
@@ -4529,6 +4548,11 @@ const FORMS = {
     const address = remote ? "endpoint_url" : "repository_url";
     const target = String(fd.get(address) || "").trim();
     if (!target) { intakeStatus(form, "주소 입력 필요", address); return; }
+    // An address alone is no purpose to review: some words of the work must remain once the URLs are taken out.
+    if (!/[가-힣A-Za-z]/.test(String(fd.get("purpose") || "").replace(/https?:\/\/\S+/gi, ""))) {
+      intakeStatus(form, "사용 목적에 이 MCP로 할 업무를 적어 주세요. 주소만으로는 심사할 수 없습니다.", "purpose");
+      return;
+    }
     // The applicant gives the address and the purpose; the tools are looked up here, all selected.
     if (remote && form.dataset.discoveredEndpoint !== target) {
       await ACTIONS["intake-discover"](form.querySelector('[data-act="intake-discover"]'));
@@ -4769,7 +4793,10 @@ document.addEventListener("input", (event) => {
     event.target.setAttribute("aria-invalid", "false");
     const error = intake.querySelector(`[data-field-error="${event.target.name}"]`);
     if (error) error.textContent = "";
-    if (event.target.name === "endpoint_url") resetIntakeTools(intake);
+    if (event.target.name === "endpoint_url") {
+      resetIntakeTools(intake);
+      intake.querySelector("[data-intake-github]").hidden = !GITHUB_REPO.test(event.target.value.trim());
+    }
   }
   if (event.target.matches("[data-feed-search]")) {
     const input = event.target;

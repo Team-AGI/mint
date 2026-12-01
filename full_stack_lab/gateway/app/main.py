@@ -1029,7 +1029,7 @@ async def registry_intake_discover(request: RegistryDiscover, user: dict = Depen
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(502, "도구 목록을 불러오지 못했습니다. 주소와 제공자 연결을 확인하세요.") from exc
+        raise HTTPException(502, await upstream.discovery_failure(endpoint, exc)) from exc
 
 
 @app.post("/api/registry/servers", status_code=201)

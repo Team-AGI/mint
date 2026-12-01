@@ -1,4 +1,4 @@
-"""QA-UX-003·007 against isolated PostgreSQL.
+"""QA-UX-001·003·007 against isolated PostgreSQL.
 
 A remote request carries the tool contract read at submission, so the review list rates it on the same basis the
 approval screen does, before anyone opens it. A connector report listing nothing is recorded as a report, so the
@@ -13,10 +13,12 @@ import uuid
 
 os.environ.setdefault("OTEL_SDK_DISABLED", "true")
 
-from app import agent_service, connectors, db, intake_proposal, risk_tier  # noqa: E402
+import httpx2  # noqa: E402
+
+from app import agent_service, connectors, db, intake_proposal, risk_tier, upstream  # noqa: E402
 from termination_lab_support import Checks, apply_schema  # noqa: E402
 
-CHECKS = Checks("신청 계약 기준 위험 등급·커넥터 보고 시각(QA-UX-003·007)")
+CHECKS = Checks("신청 계약 기준 위험 등급·도구 조회 실패 사유·커넥터 보고 시각(QA-UX-001·003·007)")
 TOOL = {"name": "resolve-library-id", "description": "Resolves a library name", "annotations": {"readOnlyHint": True},
         "input_schema": {"type": "object", "properties": {"libraryName": {"type": "string"}}}}
 
@@ -50,6 +52,19 @@ async def main() -> int:
     await connectors.ingest("ux-user", "ux-pc", ["claude", "codex"], [])
     reported = await db.fetch_one(count)
     CHECKS.ok("항목이 없는 보고도 하네스별로 기록", reported["n"] == 2 and reported["items"] == 0, reported=reported)
+
+    # QA-UX-001: a failed tool lookup says why, from the status a plain initialize gets (no network here).
+    answers = {"auth": (401, "text/plain"), "page": (422, "text/html"), "down": (503, "text/html"), "mcp": (200, "text/event-stream")}
+    upstream._client = lambda timeout, headers, endpoint, internal: httpx2.AsyncClient(transport=httpx2.MockTransport(
+        lambda request: httpx2.Response(answers[request.url.host.split(".")[0]][0],
+                                        headers={"content-type": answers[request.url.host.split(".")[0]][1]})))
+    reasons = {key: await upstream.discovery_failure(f"https://{key}.example.test/mcp", ExceptionGroup("x", [RuntimeError("sdk")]))
+               for key in answers}
+    reasons["dns"] = await upstream.discovery_failure("https://dns.example.test/mcp", ExceptionGroup("x", [OSError("gaierror")]))
+    CHECKS.ok("도구 조회 실패 사유 구분",
+              "인증이 필요한" in reasons["auth"] and "MCP 서버 주소가 아닙니다" in reasons["page"]
+              and "오류로 응답" in reasons["down"] and "도구 목록을 받지 못했습니다" in reasons["mcp"]
+              and reasons["dns"] == upstream.UNREACHABLE, reasons=reasons)
     return CHECKS.finish()
 
 

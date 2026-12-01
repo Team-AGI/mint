@@ -505,6 +505,38 @@ async def discover(endpoint: str, principal: str | None = None) -> dict:
         }
 
 
+INITIALIZE = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+              "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "mint-intake", "version": "1"}}}
+UNREACHABLE = "서버에 연결하지 못했거나 응답이 없습니다. 주소의 호스트 이름과 철자를 확인하세요."
+
+
+async def discovery_failure(endpoint: str, exc: BaseException) -> str:
+    """Why an address gave no tool list, in words the applicant can act on (QA-UX-001).
+
+    The SDK reports every HTTP error alike, so the status comes from one more initialize through the same pinned,
+    redirect-refusing client. Nothing the remote side wrote is passed on."""
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    if isinstance(exc, (OSError, httpx2.TransportError)) or isinstance(exc.__cause__, OSError):
+        return UNREACHABLE
+    try:
+        async with _client(10, {"accept": "application/json, text/event-stream"}, endpoint,
+                           await _internal_endpoint(endpoint)) as client:
+            response = await client.post(endpoint, json=INITIALIZE)
+    except DestinationBlocked as blocked:
+        return UNREACHABLE if isinstance(blocked.__cause__, OSError) else \
+            "다른 주소로 이동하거나 연결이 허용되지 않는 주소입니다. 제공자 문서에 있는 MCP 주소를 입력하세요."
+    except (httpx2.HTTPError, OSError):
+        return UNREACHABLE
+    if response.status_code in (401, 403):
+        return "인증이 필요한 MCP 서버라 신청 화면에서 도구 목록을 불러올 수 없습니다. 관리자에게 도입을 요청하세요."
+    if response.status_code >= 500:
+        return "MCP 서버가 오류로 응답했습니다. 잠시 뒤 다시 시도하세요."
+    if response.is_success and response.headers.get("content-type", "").startswith(("application/json", "text/event-stream")):
+        return "MCP 서버에 연결했지만 도구 목록을 받지 못했습니다. 잠시 뒤 다시 시도하세요."
+    return "MCP 서버 주소가 아닙니다. 제공자 문서에 있는 MCP 주소(보통 /mcp로 끝남)를 입력하세요."
+
+
 async def handshake(endpoint: str, timeout: float = 5) -> dict:
     """Open one MCP session and close it: the server speaks the protocol, nothing more.
 
