@@ -241,7 +241,8 @@ async def open_case(target: str, reason: str, opened_by: str, engagement_label: 
     case_id = str(uuid.uuid4())
     allowed = rel["allowed_resources"] if rel else [
         dict(r) for r in await db.fetch_all("SELECT name, action FROM mcp_tools WHERE server_id=%s AND enabled ORDER BY name", (server_id,))]
-    label = engagement_label or (f"{rel['purpose']} · {rel['provider']}" if rel else f"{server['display_name']} · {server['supplier']}")
+    # The server's own name first, as on its detail page; the purpose tells two usage relationships apart (QA-UX-008).
+    label = engagement_label or (f"{server['display_name']} · {rel['purpose']}" if rel else f"{server['display_name']} · {server['supplier']}")
     from . import local_jobs
     await local_jobs.quiesce(server_id=server_id)
     async with db.transaction() as connection:

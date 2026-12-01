@@ -219,6 +219,7 @@ const REVIEW_KIND = {
   "tool-sunset": "자동 비활성", "tool-sunset-extension": "이용 기간 연장", "tool-sunset-review": "도구 재심사",
   "tool-sunset-check": "이용 상태 확인", "tool-approval-extension": "승인 기간 연장",
   "auto-suspend-count-failed": "자동 중지 집계 실패",
+  "alert-ack": "경보 확인", "baseline-adopted": "승인 기준 채택", "baseline-reapprove": "변경 승인", "intake-source-publish": "소스 재배포",
   "intake-one-click": "도입 승인",
   "mcp-source-download": "소스 다운로드",
   "local-source-download": "승인 소스 수신",
@@ -314,9 +315,10 @@ ICON.my = ICON.consent;
 const icon = (name) => raw(`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name] || ""}</svg>`);
 
 let toastTimer;
-function toast(message, bad = false) {
+function toast(message, bad = false, label = null) {
   const el = $("#toast");
-  el.innerHTML = String(kv([["상태", bad ? "요청 실패" : "완료"], [bad ? "사유" : "결과", message]]));
+  // label: a request that succeeded with a result needing attention is not a failed request.
+  el.innerHTML = String(kv([["상태", label || (bad ? "요청 실패" : "완료")], [bad && !label ? "사유" : "결과", message]]));
   el.setAttribute("role", bad ? "alert" : "status");
   el.className = bad ? "toast bad" : "toast";
   el.hidden = false;
@@ -2943,12 +2945,12 @@ async function caseView(caseId, tab) {
               ${cr?.gaps?.length ? html`<ul>${cr.gaps.slice(0, 3).map((g) => html`<li>${g}</li>`)}${cr.gaps.length > 3 ? html`<li>+${cr.gaps.length - 3}</li>` : ""}</ul>` : ""}</div>`; })}</div>`,
             { sub: `대상 ${d.targets.length}개` })}</div>${terminationHistory(d)}</div>` },
         { key: "targets", label: "회수 대상", n: d.targets.length, hot: outstanding > 0, body: panel("회수 대상", html`<table class="data">
-          <thead><tr><th>대상</th><th>상태</th><th>기준</th><th>등급</th><th></th></tr></thead><tbody>
+          <thead><tr><th>대상</th><th>상태</th><th>판정 기준</th><th>판정</th><th></th></tr></thead><tbody>
           ${d.targets.map((t) => html`<tr class="clickable" tabindex="0" data-act="target" data-id="${t.id}">
             <td><b>${t.label}</b><span class="sub">${TARGET_KIND[t.kind] || t.kind} · ${HOLDER[t.holder] || t.holder} · ${DISCOVERED[t.discovered_by] || t.discovered_by}</span></td>
             <td>${chip(...(TARGET_STATUS[t.status] || ["", t.status]))}</td>
-            <td>${t.criteria ? html`<span class="cdots">${["C1", "C2", "C3", "C4"].map((k) => html`<span class="${t.criteria[k]?.met ? "met" : ""}" title="${CRITERIA[k]}">${CRITERIA[k].slice(0, 1)}</span>`)}</span>` : html`<span class="small muted">—</span>`}</td>
-            <td>${t.grade ? chip(t.grade, t.grade) : ""}</td>
+            <td>${t.criteria ? html`${["C1", "C2", "C3", "C4"].filter((k) => t.criteria[k]?.met).length}/4 충족${["C1", "C2", "C3", "C4"].some((k) => t.criteria[k]?.met === false) ? html`<span class="sub">미충족: ${["C1", "C2", "C3", "C4"].filter((k) => t.criteria[k]?.met === false).map((k) => CRITERIA[k]).join(", ")}</span>` : ""}` : html`<span class="small muted">—</span>`}</td>
+            <td>${t.grade ? gradeChip(t.grade) : ""}</td>
             <td class="num nowrap">${!closed && t.kind === "server-held-credential" && t.verification === "gitea-token" && t.status === "OUTSTANDING"
               ? html`<button class="btn sm danger" data-act="revoke-credential" data-id="${t.id}">조직 권한으로 폐기</button>` : ""}
               ${!closed ? html`<button class="btn sm" data-act="target-status" data-id="${t.id}">상태 기록</button>` : ""}</td></tr>`)}
@@ -4336,7 +4338,7 @@ const ACTIONS = {
   },
   async assess(el) {
     const d = await gw(`termination/cases/${currentCase.case.id}/assess`, { method: "POST", body: { collect: el.dataset.collect === "true" } });
-    toast(`판정 ${GRADE[d.case.grade]}`, d.case.grade === "T3"); reload(); refreshBadges();
+    toast(`판정 ${GRADE[d.case.grade]}`, d.case.grade === "T3", d.case.grade === "T3" ? "확인 필요" : null); reload(); refreshBadges();
   },
   async "revoke-credential"(el) {
     const fd = await ask({ title: "하위 시스템 자격 폐기", confirm: "폐기", danger: true });

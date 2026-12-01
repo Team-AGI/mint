@@ -393,6 +393,9 @@ def check_cells(probe):
     answer = result_label(model.get("ok"))
     if isinstance(model.get("seconds"), (int, float)):
         answer += f" · {model['seconds']:.1f}초"
+    if model.get("harness") and answer != "—":
+        # With Claude Code and Codex both installed, say which one answered (QA-UX-006).
+        answer = {"claude": "Claude Code", "codex": "Codex"}.get(model["harness"], str(model["harness"])) + " · " + answer
     tools = "—"
     if connection.get("service"):
         tools = "서비스 중지"
