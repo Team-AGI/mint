@@ -1,7 +1,7 @@
 import { DECISIONS } from "./console-state.mjs";
 import { t } from "./i18n.mjs";
 
-const TOKENS = { Allow: "--allow", Alert: "--alert", Restrict: "--restrict", Approval: "--approval", Block: "--block" };
+const TOKENS = { Allow: "--s-allow", Alert: "--s-alert", Restrict: "--s-restrict", Approval: "--s-approval", Block: "--s-block" };
 export const DECISION_LABEL = { Allow: "허용", Alert: "경보", Restrict: "제한", Approval: "승인 대기", Block: "차단" };
 
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -106,7 +106,7 @@ export function stacked(categories, series, { horizontal = false, onClick, group
     yAxis: horizontal ? { ...cat, inverse: true } : val,
     series: series.map((s) => ({
       name: s.name, type: "bar", ...(grouped ? {} : { stack: "s" }), barMaxWidth: horizontal ? 22 : 28,
-      itemStyle: { color: s.color }, emphasis: { focus: "series" }, data: s.data,
+      itemStyle: { color: s.color, borderColor: css("--panel"), borderWidth: grouped ? 0 : 1 }, emphasis: { focus: "series" }, data: s.data,
     })),
     onClick,
   };
@@ -130,15 +130,15 @@ export function donut(items, { total = true, onClick } = {}) {
     onClick,
   };
 }
-export function bars(items, { unit = "건", tone = "--brand", onClick, labelWidth = 180, wrap = false } = {}) {
+export function bars(items, { unit = "건", tone = "--s-brand", onClick, labelWidth = 180, wrap = false } = {}) {
   return {
     legend: { show: false },
     tooltip: { ...base().tooltip, trigger: "axis", axisPointer: { type: "shadow" } },
-    grid: { ...base().grid, top: 8 },
+    grid: { ...base().grid, top: 8, right: 40 },
     xAxis: axis({ type: "value", minInterval: 1 }),
     yAxis: axis({ type: "category", data: items.map((i) => i.name), inverse: true,
       axisLabel: { color: css("--ink-2"), fontSize: 12.5, width: labelWidth, overflow: wrap ? "break" : "truncate" } }),
-    series: [{ type: "bar", barMaxWidth: 20, data: items.map((i) => ({ value: i.value, itemStyle: { color: i.color || css(tone) } })),
+    series: [{ type: "bar", barMaxWidth: 20, data: items.map((i) => ({ value: i.value, itemStyle: { color: i.color || css(tone), borderRadius: [0, 3, 3, 0] } })),
       label: { show: true, position: "right", color: css("--ink-2"), formatter: `{c}${unit}` } }],
     onClick,
   };
@@ -162,7 +162,7 @@ export function spark(values, { width = 72, height = 22 } = {}) {
   return `<svg class="spark" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" aria-hidden="true"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 }
 export function sankey({ nodes, links }) {
-  const layerColor = [css("--brand"), css("--muted-series")];
+  const layerColor = [css("--s-brand"), css("--muted-series")];
   const decisionColor = Object.fromEntries(DECISIONS.map((d) => [DECISION_LABEL[d], color(d)]));
   return {
     legend: { show: false },

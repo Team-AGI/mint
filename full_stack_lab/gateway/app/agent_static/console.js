@@ -5,6 +5,7 @@ import { mergeRows, harnessLabel, DECISIONS, EVIDENCE,
   originLabel, denialClass, provenanceView, countView, pager, denialCount } from "./console-state.mjs";
 import { scanSummary, intakeCards, intakeStages, riskMix, shadowGroups, shadowPcs, seriesRows, impactRows, serverCards, serverOrder, daysLeft, blockRate, terminationCards, stageCounts, gradeCounts, caseDone, caseDue, reportState, endpointCards, endpointRows, filterEndpoints, userCards, topBlocked, peopleStats, userRows } from "./screens.mjs";
 import * as charts from "./charts.mjs";
+import * as motion from "./motion.mjs";
 import { inboxRoute, inboxActions, loadInbox, alertCallsHref, waitText, reviewHref, KIND_LABEL } from "./inbox.mjs";
 import { myRoute } from "./my.mjs";
 import { purposePhrase, koStamp, koInput, koClock, koPeriod, parseKoStamp, baseline, remaining, executionView, nextStep, hostRows, mixParts, alertShort } from "./dash.mjs";
@@ -565,6 +566,7 @@ async function route() {
     if (id === "intake") intakeRendered = String(out.html);
     charts.register(out.charts);
     charts.mountVisible(view);
+    if (moved) motion.enter(view);
     const h1 = $("h1", view);
     if (h1) {
       document.title = `${t(h1.textContent.trim())} · MINT`;
@@ -3260,7 +3262,7 @@ function policyCharts(rows, activity, analysis, range) {
     .filter((x) => x.value > 0).sort((a, b) => b.value - a.value).slice(0, 8);
   const go = (href) => { location.hash = href; };
   const logs = (extra) => new URLSearchParams({ event_kind: "tools/call", since: range.since.toISOString(), until: range.until.toISOString(), ...extra });
-  const modeColor = { auto: tone("--brand"), feature: tone("--muted-series"), structural: tone("--ink-3"), manual: tone("--alert") };
+  const modeColor = { auto: tone("--brand"), feature: tone("--muted-series"), structural: tone("--ink-3"), manual: tone("--s-alert") };
   return {
     "c-policy-stage": () => charts.stacked(POLICY_STAGES, modes.map((mode) => ({ name: POLICY_MODE[mode], color: modeColor[mode],
       data: POLICY_STAGES.map((stage) => rows.filter((p) => policyStage(p) === stage && p.mode === mode).length) })),

@@ -1,12 +1,9 @@
 body.gate{display:grid;place-items:center;min-height:100vh;min-height:100dvh;padding:40px 16px}
-.gate-card{width:min(440px,100%);padding:32px;display:flex;flex-direction:column;gap:22px}
-.gate-brand{display:flex;align-items:center;gap:14px}
-.gate-word{display:flex;flex-direction:column;line-height:1}
-.gate-brand .lang-btn{margin-left:auto}
-.gate-word b{font-size:36px;font-weight:800;letter-spacing:.06em}
-.gate-brand .mark{display:grid;place-items:center;width:52px;height:52px;border-radius:12px;background:var(--brand);color:var(--panel)}
-.gate-brand .mark svg{width:28px;height:28px}
-.gate-card h1{font-size:24.75px;margin:0}
-.gate-card .form{gap:16px}.gate-card .btn.primary{min-height:46px}.gate-card input{min-height:46px}.gate-card .form>a{text-align:center;font-size:14.58px}
-.err{color:var(--block);font-size:14.58px;min-height:1em;margin:0}
+.gate-card{width:min(420px,100%);padding:36px 32px 32px;display:flex;flex-direction:column;gap:22px;border-radius:var(--r-lg);box-shadow:var(--e2);animation:rise-in var(--t3) var(--ease) both}
+.gate-brand{position:relative;display:flex;justify-content:center;padding-top:8px}
+.gate-brand .logo{display:block;height:60px;width:auto;aspect-ratio:1675/592;color:var(--logo-ink)}
+.gate-brand .lang-btn{position:absolute;top:-20px;right:-16px;min-height:32px;padding:4px 10px;font-size:12.5px;color:var(--ink-3)}
+.gate-card h1{font-size:22px;font-weight:700;letter-spacing:-.03em;text-align:center;margin:0}
+.gate-card .form{gap:16px}.gate-card .btn.primary{min-height:46px;font-size:15px}.gate-card input{min-height:46px}.gate-card .form>a{text-align:center;font-size:14px}
+.err{color:var(--block);font-size:14px;min-height:1em;margin:0}
 .ok{color:var(--allow)}
