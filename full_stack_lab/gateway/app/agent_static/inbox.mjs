@@ -211,9 +211,11 @@ export function inboxActions(c) {
       const { title, body } = await bodies[item.type](c, item);
       c.openDrawer(title, body);
     },
-    "inbox-ack"(el) {
+    async "inbox-ack"(el) {
       const item = loaded.find((x) => x.key === el.dataset.key);
       if (!item) return;
+      const ids = item.group.rows.filter((r) => !r.acked_at).map((r) => Number(r.id));
+      if (ids.length) await c.gw("audit/alerts/ack", { method: "POST", body: { ids } });
       c.markAlertsSeen(item.group.rows);
       c.reload();
       c.refreshBadges();

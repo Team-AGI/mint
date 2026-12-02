@@ -220,7 +220,8 @@ async def snapshot() -> dict:
             "state": "bypass_possible" if operating and bypass else "gateway_enforced",
             "evidence": (f"게이트웨이 실행 기록 · 7일 {seen['calls_7d']}건"
                          if seen.get("executed_at") else "게이트웨이 실행 기록 없음") + ("" if operating else " · 호출 차단 상태"),
-            "approval": {"state": "approved" if operating else server["status"].lower(), "expires_at": spec.get("valid_until")},
+            "approval": {"state": "approved" if operating else (server["lifecycle"] if server["lifecycle"] != "OPERATING" else server["status"]).lower(),
+                         "expires_at": spec.get("valid_until")},
             "bypass": bypass, "last_verified_at": seen.get("last_at"),
             "evidence_kind": "ledger" if seen.get("last_at") else "none",
             "evidence_at": seen.get("executed_at") or seen.get("last_at"), "evidence_ref": seen.get("executed_id"),

@@ -28,7 +28,7 @@ const CONSENT = { granted: ["allow", "동의함"], pending: ["alert", "동의 �
   before: ["outline", "동의 전"], none: ["outline", "동의 불필요"], unknown: ["outline", "확인 불가"] };
 
 const STAGE = { check: ["approval", "검사 중"], review: ["approval", "관리자 심사 대기"], action: ["alert", "직원 조치 필요"],
-  approved: ["allow", "승인"], rejected: ["block", "거부"], retired: ["block", "폐기"] };
+  provisional: ["alert", "임시 승인"], approved: ["allow", "승인"], rejected: ["block", "거부"], retired: ["block", "폐기"] };
 function requestStage(c, r, servers, rows) {
   if (["VALIDATION_QUEUED", "VALIDATING"].includes(r.status)) return ["check", "자동 검사가 끝나면 관리자 심사로 넘어갑니다."];
   if (["HOLD", "VALIDATED", "REMOTE_REVIEWED"].includes(r.status)) return ["review", "할 일 없음 · 승인되면 「사용 가능한 MCP」에 표시됩니다."];
@@ -39,6 +39,10 @@ function requestStage(c, r, servers, rows) {
   if (!server) return ["approved", "현재 사용 가능한 MCP에 없습니다. 사용 기한·대상은 관리자에게 문의하세요."];
   if (["pending", "denied", "revoked"].includes(consentState(server, rows))) return ["action",
     c.html`도구 사용에 본인 동의가 필요합니다. <a class="btn sm" href="#/my?t=consent&server=${encodeURIComponent(server.server_id)}">동의 검토</a>`];
+  const trial = r.provisional;
+  if (trial?.open) return ["provisional", c.html`${c.when(trial.valid_until)}까지 사용할 수 있고 이후 정식 승인이 필요합니다.
+    <span class="sub">먼저 열린 도구 ${trial.tools.length}개 · 정식 승인 뒤 ${trial.deferred.length}개</span>
+    <button class="btn sm" type="button" data-act="available-mcp" data-id="${server.server_id}">이용 방법</button>`];
   return ["approved", c.html`PC의 Claude Code·Codex에서 사용할 수 있습니다. <button class="btn sm" type="button" data-act="available-mcp" data-id="${server.server_id}">이용 방법</button>`];
 }
 

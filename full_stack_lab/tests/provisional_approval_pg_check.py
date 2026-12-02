@@ -185,7 +185,9 @@ async def main() -> int:
         CHECKS.ok("경보 문구에 임시 승인과 신청 상세 경로", "임시 승인" in text and f"#/intake/{first['id']}" in text, text=text[:80])
 
         # The post-review item stays open after the alert is acknowledged, until formal approval, withdrawal or expiry.
-        await alert_delivery.acknowledge([alert["id"]], "admin-pre")
+        CHECKS.ok("경보 확인이 서버에 저장됨(새 창에서도 읽음)", await alert_delivery.acknowledge([alert["id"]], "admin-pre") == 1)
+        saved = await db.fetch_one("SELECT acked_at, acked_by FROM ops_alerts WHERE id=%s", (alert["id"],))
+        CHECKS.ok("acked_at·acked_by 기록", saved["acked_at"] is not None and saved["acked_by"] == "admin-pre", saved=saved)
         row = (await agent_service.with_risk(await db.fetch_all(
             """SELECT r.*, s.status AS registered_status FROM mcp_intake_requests r
                  LEFT JOIN mcp_servers s ON s.id=r.registered_server_id WHERE r.id=%s""", (first["id"],))))[0]
