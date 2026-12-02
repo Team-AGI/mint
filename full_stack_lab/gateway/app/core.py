@@ -38,7 +38,7 @@ from .contract import (  # re-exported: older callers import these from core
     audit_fingerprint as _audit_fingerprint, walk_chain,
 )
 
-from . import intake_proposal, litellm_sync, review  # noqa: E402  (approval records, intake gate; see review.py)
+from . import intake_proposal, litellm_sync, provisional, review  # noqa: E402  (approval records, intake gate; see review.py)
 
 OPA_URL = os.getenv("OPA_URL", "http://opa:8181/v1/data/mcp/authz/decision")
 # 정책 관리대장은 정책 코드와 함께 배포되고 OPA가 그 정본이다.
@@ -911,6 +911,8 @@ async def register_server(request: dict, actor: str) -> dict:
                             "solo_mode": approved_risk.get("solo_mode"),
                             "solo_operator": approved_risk.get("solo_operator"), "version": stated["version"]},
     }
+    if evidence.get("provisional"):
+        spec["provisional"] = {key: evidence["provisional"][key] for key in ("preapproval_id", "preapproved_by", "valid_until")}
     if local:
         spec.update(local=local, deployment="local")
     contract = {"package": f"{package}@{version}", "server_name": found["advertised_name"],
@@ -1195,7 +1197,7 @@ async def renew_approvals(now: datetime | None = None) -> list[dict]:
     async with REGISTER_LOCK:
         doc = registry.runtime()
         for server_id, spec in doc["servers"].items():
-            if not spec.get("valid_until") or not spec.get("registered_at"):
+            if not spec.get("valid_until") or not spec.get("registered_at") or spec.get("provisional"):
                 continue
             until = datetime.fromisoformat(spec["valid_until"])
             if not now < until <= now + timedelta(days=RENEW_WINDOW_DAYS):
@@ -1373,6 +1375,10 @@ async def catalog_watch() -> None:
             await renew_approvals()  # after the refresh: renewal reads the contract it just checked
         except Exception:
             pass
+        try:
+            await provisional.retry_pending()
+        except Exception:
+            logging.getLogger(__name__).warning("provisional registration retry failed", exc_info=True)
         try:
             await _cleanup_expired_flow_fingerprints()
         except Exception:

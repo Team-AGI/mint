@@ -1282,7 +1282,7 @@ async def intake_rows(user: dict) -> list[dict]:
                       r.status, r.risk_level, r.review_note, r.reviewed_by, r.reviewed_at, r.created_at, r.updated_at,
                       r.commit_sha, r.source_ref, r.evidence, r.validated_at, r.exit_terms, r.internal_repo_url,
                       r.registered_server_id, r.intake_kind, r.endpoint_url, r.provenance, r.risk_input, r.requested_tools,
-                      (r.submitted_by = %s OR p.user_id = %s) AS own, s.endpoint AS registered_endpoint, s.lifecycle AS registered_lifecycle,
+                      (r.submitted_by = %s OR p.user_id = %s) AS own, s.endpoint AS registered_endpoint, s.lifecycle AS registered_lifecycle, s.status AS registered_status,
                       COALESCE(p.display_name, p.user_id, r.submitted_by) AS submitter_name,
                       EXISTS (SELECT 1 FROM mcp_runtimes rt WHERE rt.intake_id=r.id) AND
                       COALESCE(s.deployment, '') <> 'local' AS endpoint_reapproval_required
@@ -1295,6 +1295,19 @@ async def intake_rows(user: dict) -> list[dict]:
         return await with_risk(rows, counted=True)
     return await with_risk(await db.fetch_all(query + " WHERE r.submitted_by=%s ORDER BY r.created_at DESC LIMIT 100",
                                               (*me, user["principal"])))
+
+
+def provisional_state(row: dict) -> dict | None:
+    """A provisional approval an administrator has not yet made formal or taken back; None when there is none (open stays
+    until formal approval, withdrawal or expiry, whatever happened to the alert)."""
+    marker = (row.get("evidence") or {}).get("provisional")
+    if not marker:
+        return None
+    until = marker["valid_until"]
+    live = (row.get("status") == "APPROVED" and datetime.fromisoformat(until) > datetime.now(UTC)
+            and (row.get("registered_status") or "") not in {"DISABLED"})
+    return {"open": live, "valid_until": until, "tools": marker.get("tools") or [], "executed_by": marker.get("executed_by"),
+            "preapproved_by": marker.get("preapproved_by"), "registered": bool(row.get("registered_server_id"))}
 
 
 async def with_risk(rows: list[dict], counted: bool = False) -> list[dict]:
@@ -1320,6 +1333,8 @@ async def with_risk(rows: list[dict], counted: bool = False) -> list[dict]:
             stated = risk_tier.assess(intake_proposal.risk_input(row, collected))
         rule = risk_tier.APPROVAL.get(stated["tier"])
         pending = (row.get("evidence") or {}).get("one_click_pending")
+        if state := provisional_state(row):
+            row["provisional"] = state
         row["risk"] = {"status": stated["status"], "tier": stated["tier"], "score": stated["score"],
                        "defaulted": defaulted and stated["status"] == "ok",
                        "missing": stated["missing"], "required": rule and rule["approvers"], "reason": rule and rule["reason"],
@@ -1553,7 +1568,23 @@ async def create_mcp_request(request: McpIntake, authorization: str | None = Hea
                                       applicant=applicant, reason=request.purpose,
                                       scope={"kind": request.intake_kind, "target": endpoint or "/".join(filter(None, (repository_url, repository_path))),
                                              "transport": transport}, connection=connection)
+    if row and endpoint and not request.endpoint_request_id and await provisional_enabled():
+        # A refusal or an error here only leaves the request in the normal review.
+        try:
+            opened = await gateway_proxy("/api/provisional/activate", authorization, "POST", {"intake_id": str(row["id"])}, timeout=90)
+        except HTTPException:
+            opened = {}
+        if opened.get("outcome") in {"registered", "pending"}:
+            until = str(opened.get("valid_until") or "")[:10]
+            return {"request": {**row, "status": "APPROVED"}, "provisional": opened,
+                    "message": "신청했습니다. 사전 승인된 서비스라 읽기 도구를 먼저 열었습니다"
+                               + (f" · {until}까지" if until else "") + ". 관리자가 사후 검토합니다."}
     return {"request": row, "message": "신청했습니다."}
+
+
+async def provisional_enabled() -> bool:
+    row = await db.fetch_one("SELECT enabled FROM provisional_settings WHERE id=1")
+    return bool(row and row["enabled"])
 
 
 @app.put("/api/mcp-requests/{request_id}/exit-terms")
@@ -1637,6 +1668,12 @@ async def intake_report(request_id: UUID, authorization: str | None = Header(def
         if name in (row.get("evidence") or {}).get("reports", []):
             available.append({"kind": kind, "filename": name,
                               "url": f"/api/mcp-requests/{request_id}/artifacts/{kind}"})
+    if (row.get("evidence") or {}).get("provisional"):
+        server = await db.fetch_one("SELECT status FROM mcp_servers WHERE id=%s", (row.get("registered_server_id"),))
+        who = await db.fetch_one("SELECT COALESCE(display_name, user_id, token) AS name FROM principals WHERE token=%s",
+                                 (row["evidence"]["provisional"].get("preapproved_by"),))
+        row = {**row, "provisional": {**provisional_state({**row, "registered_status": server and server["status"]}),
+                                      "preapproved_by_name": who and who["name"]}}
     return {"request": row, "reports": reports, "artifacts": available,
             "risk": {**risk_tier.assess(row.get("risk_input")), "package": risk_tier.package(row.get("risk_input"), row)},
             "exit_terms_discovery": (row.get("evidence") or {}).get("exit_terms_discovery"),
@@ -2868,6 +2905,8 @@ async def approve_and_register(request_id: UUID, request: OneClickApproval, user
                        "supplier_assurance_unconfirmed": supplier_assurance.unconfirmed(assurance),
                        "one_click_pending": {"scope": scope, "approvers": approvers, "critical_reason": reason,
                                              "risk_reasons": risk_reasons}}
+            if updated.pop("provisional", None):
+                updated["provisional_ended"] = {"by": user["principal"], "at": datetime.now(UTC).isoformat(), "how": "formal-approval"}
             record = dict(proposal["provenance"])
             internal_url = row.get("internal_repo_url")
             if row["intake_kind"] == "remote-endpoint":
@@ -3169,7 +3208,8 @@ async def approve(approval_id: UUID, request: ApprovalWindow | None = None, auth
 # every authorisation decision stays with the Gateway. Only these prefixes pass.
 GATEWAY_PROXY_PREFIXES = ("overview", "latency", "activity", "registry", "health", "termination/", "approvals/",
                           "catalog/", "enforcement", "monitor/", "audit/", "policy/", "endpoint/",
-                          "supply-chain/", "risk-catalog", "lab/", "dispatch-intents", "suspensions", "user-suspensions/", "ops/")
+                          "supply-chain/", "risk-catalog", "lab/", "dispatch-intents", "suspensions", "user-suspensions/", "ops/",
+                          "provisional/settings", "provisional/preapprovals")
 # Several Gateway read APIs are open to any authenticated caller; the Console adds
 # the role boundary here so an employee's session cannot read the organisation's
 # registry, policy ledger or endpoint inventory through it.

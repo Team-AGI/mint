@@ -42,6 +42,8 @@ KINDS = {
                           "콘솔 → 호출·감사 → 사고 보고에서 기한과 필요한 증빙을 확인하십시오.", "#/activity?t=incidents"),
     "policy-self-test-failed": ("정책 점검 실패", "high",
                                 "콘솔 → 정책에서 정책 엔진 상태를 확인하고 배포 정책과 일치하는지 점검하십시오.", "#/policy"),
+    "provisional-approval": ("임시 승인", "medium",
+                             "콘솔 → 도입 심사에서 해당 신청을 열어 정식 승인하거나 회수하십시오. 정식 승인하지 않으면 기한이 지나 자동으로 닫힙니다.", "#/intake/{intake_id}"),
     "package-vulnerability": ("패키지 취약점", "high",
                               "콘솔 → 서버 → 공급망에서 영향 서버를 확인하고, 패치가 없으면 「긴급 중지」 또는 접근 제한으로 위험을 낮추십시오.", "#/servers?t=supply"),
     "policy-exception": ("시한부 예외 부여", "medium",
@@ -161,7 +163,7 @@ def message(alert: dict, tier: str, name: str, reason: str, primary_name: str | 
               e.get("channel"), e.get("place"), *(f"{f} 변경" for f in (e.get("files") or [])[:5]),
               e.get("policy_id")]
     public = os.getenv("GATEWAY_PUBLIC_URL", os.getenv("IDP_ISSUER", "")).rstrip("/")
-    link = f"{public}/workspace{path.format(server_id=e.get('server_id') or '')}" if public else "콘솔 주소가 설정되지 않았습니다."
+    link = f"{public}/workspace{path.format(server_id=e.get('server_id') or '', intake_id=e.get('intake_id') or '')}" if public else "콘솔 주소가 설정되지 않았습니다."
     lines = []
     if tier == "secondary":
         why = "1차 담당자에게 전달하지 못해" if reason == "delivery-failed" else "1차 담당자가 시간 안에 확인하지 않아"
