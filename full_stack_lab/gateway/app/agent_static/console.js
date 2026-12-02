@@ -3196,6 +3196,13 @@ const POLICY_MODE_TONE = { auto: "brand", feature: "outline", manual: "alert", s
 const POLICY_STAGES = ["도입", "등록", "실행", "관리", "폐기"];
 const POLICY_STAGE_ORDER = { I: 0, R: 1, E: 2, O: 3, D: 4 };
 const POLICY_STATE = { on: "켜짐", locked: "항상 켜짐", report: "보고 전용", off: "꺼짐" };
+const POLICY_VIEWS = { stage: "단계별", behavior: "행위별" };
+const POLICY_ACTIONS = { r: "읽기", w: "쓰기", x: "실행" };
+const POLICY_EXCEPTION = { yes: "예외 가능", no: "예외 불가" };
+const POLICY_APPROVER = { none: "예외 심사 대상 아님", security_admin: "보안 관리자", data_owner: "자료 소유 부서" };
+const POLICY_FILTER_TEXT = { stage: ["단계", "모든 단계"], mode: ["집행 방식", "모든 집행 방식"], state: ["현재 상태", "모든 상태"],
+  behavior: ["행위 범주", "모든 행위 범주"], action: ["도구 행위", "모든 도구 행위"], exception: ["예외", "예외 전체"] };
+const policyApplies = (p) => (p.applies_to || []).map((a) => POLICY_ACTIONS[a]).join(" · ") || "해당 없음";
 const policyStage = (p) => POLICY_STAGES[POLICY_STAGE_ORDER[p.id.split("-")[1]]] || p.stage;
 const policyRulesOf = (p) => (p.runtime_rule_ids || []).map((id) => policyLedger.find((rule) => rule.policy_id === id)).filter(Boolean);
 const ruleInForce = (rule) => ["운영", "제한"].includes(rule.status);
@@ -3226,14 +3233,17 @@ function policyActivityByRule(activity) {
   return byRule;
 }
 const policyFilters = (query) => ({ stage: POLICY_STAGES.includes(query.get("stage")) ? query.get("stage") : "", mode: POLICY_MODE[query.get("mode")] ? query.get("mode") : "",
-  state: POLICY_STATE[query.get("state")] ? query.get("state") : "", has: query.get("has") === "1", text: (query.get("q") || "").trim().toLowerCase() });
+  state: POLICY_STATE[query.get("state")] ? query.get("state") : "", has: query.get("has") === "1", text: (query.get("q") || "").trim().toLowerCase(),
+  view: query.get("view") === "behavior" ? "behavior" : "stage", behavior: query.get("behavior") || "", action: POLICY_ACTIONS[query.get("action")] ? query.get("action") : "",
+  exception: POLICY_EXCEPTION[query.get("exception")] ? query.get("exception") : "" });
 const policyMatches = (row, f) => (!f.stage || row.stage === f.stage) && (!f.mode || row.mode === f.mode) && (!f.state || row.state === f.state)
-  && (!f.has || Number(row.total) > 0) && (!f.text || row.text.includes(f.text));
+  && (!f.has || Number(row.total) > 0) && (!f.text || row.text.includes(f.text)) && (!f.behavior || row.behavior === f.behavior)
+  && (!f.action || (row.applies || "").split(" ").includes(f.action)) && (!f.exception || row.exception === f.exception);
 function applyPolicyFilters(expand = false) {
   const control = (name) => $(`[data-policy-filter="${name}"]`);
   const f = { stage: control("stage")?.value || "", mode: control("mode")?.value || "", state: control("state")?.value || "", has: Boolean(control("has")?.checked),
-    text: (control("text")?.value || "").trim().toLowerCase() };
-  if (expand && (f.stage || f.mode || f.state || f.has || f.text)) {
+    text: (control("text")?.value || "").trim().toLowerCase(), behavior: control("behavior")?.value || "", action: control("action")?.value || "", exception: control("exception")?.value || "" };
+  if (expand && (f.stage || f.mode || f.state || f.has || f.text || f.behavior || f.action || f.exception)) {
     for (const body of document.querySelectorAll("#organization-policy-list tbody[data-group]")) {
       body.dataset.collapsed = "false";
       body.querySelector(".group-toggle")?.setAttribute("aria-expanded", "true");
@@ -3286,6 +3296,13 @@ function policyCharts(rows, activity, analysis, range) {
   };
 }
 
+function tunableOverrides(item) {
+  const { count, items } = item.overrides || { count: 0, items: [] };
+  if (!count) return NONE;
+  const unit = items.some((row) => row.tool) ? "도구" : "서버";
+  return html`<b>${count}개 ${unit}</b>${items.slice(0, 3).map((row) => html`<span class="sub"><a href="#/servers/${encodeURIComponent(row.server_id)}">${row.server_id}${row.tool ? ` · ${row.tool}` : ""}</a> ${row.value}</span>`)}${count > 3 ? html`<span class="sub muted">외 ${count - 3}</span>` : ""}`;
+}
+
 ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
   const key = POLICY_RANGES[query.get("range")] ? query.get("range") : "24h";
   const hours = POLICY_RANGES[key][1], until = new Date(), since = new Date(until.getTime() - hours * 3600000);
@@ -3297,7 +3314,13 @@ ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
   organizationPolicies = ledger.organization?.policies || [];
   policyWindow = { key, hours, since, until, activity, enforcement };
   const range = policyWindow;
+  const behaviors = ledger.organization?.behaviors || [];
+  const behaviorName = Object.fromEntries(behaviors.map((b) => [b.id, b.name]));
   const f = policyFilters(query);
+  if (!behaviors.length) f.view = "stage";
+  if (!behaviorName[f.behavior]) f.behavior = "";
+  const byBehavior = f.view === "behavior";
+  const tunables = ledger.tunables || [];
   const byRule = policyActivityByRule(activity);
   const label = POLICY_RANGES[key][0];
   const rows = organizationPolicies.map((p) => ({ p, counts: policyCounts(p, byRule), state: policyState(p, enforcement) }));
@@ -3306,34 +3329,40 @@ ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
   const recent = activity ? sum(activity.rows) : null, before = activity ? sum(activity.previous) : null;
   const total = organizationPolicies.length;
   const sorted = [...rows].sort((a, b) => (b.p.mode === "manual") - (a.p.mode === "manual") || (b.counts.total - b.counts.Allow) - (a.counts.total - a.counts.Allow) || a.p.id.localeCompare(b.p.id));
+  const groupOf = (p) => (byBehavior ? p.behavior : p.group);
   const groups = new Map();
   for (const row of [...sorted].sort((a, b) => a.p.group.localeCompare(b.p.group))) {
-    if (!groups.has(row.p.group)) groups.set(row.p.group, []);
-    groups.get(row.p.group).push(row);
+    if (!groups.has(groupOf(row.p))) groups.set(groupOf(row.p), []);
+    groups.get(groupOf(row.p)).push(row);
   }
-  const ordered = [...groups.entries()].sort(([a], [b]) => POLICY_STAGE_ORDER[a[0]] - POLICY_STAGE_ORDER[b[0]] || a.localeCompare(b));
+  const behaviorOrder = (id) => behaviors.findIndex((b) => b.id === id);
+  const ordered = [...groups.entries()].sort(byBehavior ? ([a], [b]) => behaviorOrder(a) - behaviorOrder(b)
+    : ([a], [b]) => POLICY_STAGE_ORDER[a[0]] - POLICY_STAGE_ORDER[b[0]] || a.localeCompare(b));
   const peak = Math.max(1, ...rows.map((row) => row.counts.total));
-  const filtering = Boolean(f.stage || f.mode || f.state || f.has || f.text);
+  const filtering = Boolean(f.stage || f.mode || f.state || f.has || f.text || f.behavior || f.action || f.exception);
   const stateCount = (key) => rows.filter((row) => row.state === key).length;
   const switchedOn = stateCount("on") + stateCount("locked") + stateCount("report"), switchedOff = stateCount("off");
-  const rowData = (row) => ({ stage: policyStage(row.p), mode: row.p.mode, state: row.state, total: row.counts.total, text: `${row.p.id} ${row.p.title}`.toLowerCase() });
-  const filterOption = (name, items, current) => html`<select data-policy-filter="${name}" aria-label="${name === "stage" ? "단계" : name === "mode" ? "집행 방식" : "현재 상태"}"><option value="">${name === "stage" ? "모든 단계" : name === "mode" ? "모든 집행 방식" : "모든 상태"}</option>
+  const rowData = (row) => ({ stage: policyStage(row.p), mode: row.p.mode, state: row.state, total: row.counts.total, text: `${row.p.id} ${row.p.title}`.toLowerCase(),
+    behavior: row.p.behavior || "", applies: (row.p.applies_to || []).join(" "), exception: !row.p.exception ? "" : row.p.exception === "none" ? "no" : "yes" });
+  const filterOption = (name, items, current) => html`<select data-policy-filter="${name}" aria-label="${POLICY_FILTER_TEXT[name][0]}"><option value="">${POLICY_FILTER_TEXT[name][1]}</option>
     ${Object.entries(items).map(([value, text]) => html`<option value="${value}" ${value === current ? raw("selected") : ""}>${text}</option>`)}</select>`;
   const table = ordered.map(([group, items]) => {
     const manual = items.filter((row) => row.p.mode === "manual").length;
     const quiet = !filtering && !items.some((row) => row.p.mode === "manual" || row.state === "off" || row.counts.total > 0);
     return html`<tbody data-group="${group}" data-collapsed="${String(quiet)}" ${items.some((row) => policyMatches(rowData(row), f)) ? "" : raw("hidden")}>
-      <tr class="group-row"><th colspan="7" scope="colgroup"><button class="group-toggle" type="button" data-act="policy-group" aria-expanded="${String(!quiet)}"><span class="group-name"><b>${items[0].p.stage}</b> ${items[0].p.group_title}</span>
-        <span class="muted">정책 ${items.length}${manual ? ` · 수동 ${manual}` : ""}</span></button></th></tr>
+      <tr class="group-row"><th colspan="7" scope="colgroup"><button class="group-toggle" type="button" data-act="policy-group" aria-expanded="${String(!quiet)}"><span class="group-name">${byBehavior ? html`<b>${behaviorName[group]}</b>` : html`<b>${items[0].p.stage}</b> ${items[0].p.group_title}`}</span>
+        <span class="muted">정책 ${items.length}${manual ? ` · 수동 ${manual}` : ""}${byBehavior ? ` · 조정 가능한 값 ${new Set(items.flatMap((row) => row.p.tunables || [])).size}` : ""}</span></button></th></tr>
       ${items.map((row) => { const d = rowData(row), p = row.p, rules = policyRulesOf(p);
-        return html`<tr class="clickable" tabindex="0" data-act="organization-policy" data-id="${p.id}" data-policy data-group="${group}" data-stage="${d.stage}" data-mode="${d.mode}" data-state="${d.state}" data-total="${d.total}" data-text="${d.text}" ${policyMatches(d, f) && !quiet ? "" : raw("hidden")}>
+        return html`<tr class="clickable" tabindex="0" data-act="organization-policy" data-id="${p.id}" data-policy data-group="${group}" data-stage="${d.stage}" data-mode="${d.mode}" data-state="${d.state}" data-total="${d.total}" data-text="${d.text}" data-behavior="${d.behavior}" data-applies="${d.applies}" data-exception="${d.exception}" ${policyMatches(d, f) && !quiet ? "" : raw("hidden")}>
           <td class="mono">${p.id}</td><td>${p.title}</td><td>${p.priority}</td><td>${chip(POLICY_MODE_TONE[p.mode], POLICY_MODE[p.mode])}</td>
           <td>${row.state ? chip(row.state === "off" ? "outline" : row.state === "report" ? "alert" : "allow", POLICY_STATE[row.state]) : NONE}</td>
           <td class="activity-cell">${(p.runtime_rule_ids || []).length ? policyMiniBar(row.counts, DECISIONS.filter((x) => row.counts[x] > 0).map((x) => `${DECISION[x][1]} ${row.counts[x]}`).join(" · "), peak) : NONE}</td>
           <td>${rules.length ? html`${chip("outline", rules[0].name)}${rules.length > 1 ? html`<span class="muted">외 ${rules.length - 1}</span>` : ""}` : NONE}</td></tr>`; })}</tbody>`;
   });
   const controls = html`<div class="policy-filters">
-    ${filterOption("stage", Object.fromEntries(POLICY_STAGES.map((s) => [s, s])), f.stage)}${filterOption("mode", POLICY_MODE, f.mode)}${filterOption("state", POLICY_STATE, f.state)}
+    ${behaviors.length ? html`<div class="seg" role="group" aria-label="묶음 기준">${Object.entries(POLICY_VIEWS).map(([k, text]) => html`<button class="seg-btn" type="button" data-act="policy-view" data-view="${k}" aria-pressed="${String(k === f.view)}">${text}</button>`)}</div>` : ""}
+    ${filterOption("stage", Object.fromEntries(POLICY_STAGES.map((s) => [s, s])), f.stage)}${behaviors.length ? filterOption("behavior", behaviorName, f.behavior) : ""}${filterOption("mode", POLICY_MODE, f.mode)}${filterOption("state", POLICY_STATE, f.state)}
+    ${behaviors.length ? html`${filterOption("action", POLICY_ACTIONS, f.action)}${filterOption("exception", POLICY_EXCEPTION, f.exception)}` : ""}
     <label class="check"><input type="checkbox" data-policy-filter="has" ${f.has ? raw("checked") : ""} /> 판정이 있는 정책만</label>
     <input type="search" data-policy-filter="text" placeholder="번호·제목 검색" aria-label="번호·제목 검색" maxlength="120" value="${query.get("q") || ""}" />
     <span class="policy-fold"><button class="btn sm" type="button" data-act="policy-groups" data-open="true">전체 펼치기</button><button class="btn sm" type="button" data-act="policy-groups" data-open="false">전체 접기</button></span></div>`;
@@ -3345,20 +3374,31 @@ ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
     ${kpiCard("현재 꺼짐", switchedOff, "", { href: "#/policy?state=off", tone: switchedOff > 0 ? "alert" : "", of: modeCount("auto") })}
     ${kpiCard("규칙 판정", recent, recent == null ? "" : html`<span class="base">직전 ${label} ${before}건</span>`, { href: `#/activity?${new URLSearchParams({ event_kind: "tools/call", since: since.toISOString(), until: until.toISOString() })}` })}
   </div>`;
+  const behaviorCards = byBehavior ? html`<div class="kpis policy-kpis ten">${behaviors.map((b) => {
+    const members = rows.filter((row) => row.p.behavior === b.id);
+    const hit = members.reduce((n, row) => n + row.counts.Block + row.counts.Alert, 0);
+    const adjustable = new Set(members.flatMap((row) => row.p.tunables || [])).size;
+    return kpiCard(b.name, members.length, `${activity ? `차단·경보 ${hit}건 · ` : ""}조정 가능한 값 ${adjustable}`, { href: `#/policy?${new URLSearchParams({ view: "behavior", behavior: b.id, ...(key === "24h" ? {} : { range: key }) })}`, tone: f.behavior === b.id ? "alert" : "" });
+  })}</div>` : "";
   const box = (cls, title, id, labelText, sub = "") => html`<div class="${cls}">${panel(title, chartBox(id, labelText, "d220"), { sub })}</div>`;
-  const policyTab = html`${cards}
+  const policyTab = html`${cards}${behaviorCards}
     <div class="dash-grid">${box("c4", "단계별 집행 방식", "c-policy-stage", "단계별 집행 방식 정책 수")}${box("c4", "상위 판정 정책", "c-policy-top", "차단·경보 상위 정책")}${box("c4", "판정 추이", "c-policy-trend", "판정 건수 추이")}</div>
     ${panel("정책", total ? html`<table class="data policy-table" id="organization-policy-list"><thead><tr><th>번호</th><th>제목</th><th>우선순위</th><th>집행 방식</th><th>현재 상태</th>
       <th title="연결된 운영 규칙이 낸 판정 건수입니다. 규칙을 함께 쓰는 정책은 같은 호출을 중복해서 셉니다.">규칙 판정 ${label}</th><th>연결 규칙</th></tr></thead>${table}</table>
       <p class="empty" role="status" data-list-empty="organization-policy-list" hidden>조건에 맞는 결과 없음</p>`
       : empty(ledger.organization?.source_state === "available" ? "등록된 조직 정책 없음" : "조직 정책 원본 조회 실패"), { flush: true, tools: controls })}`;
+  const tunableTab = panel("조정 가능한 값", html`<table class="data"><thead><tr><th>값</th><th>현재 기본 값</th><th>도구별로 덮어쓴 값</th><th>바꾸는 곳</th><th>적용 시점</th><th>관련 정책</th></tr></thead><tbody>
+    ${tunables.map((item) => html`<tr><td><b>${item.name}</b></td><td>${item.current ?? NONE}</td><td>${tunableOverrides(item)}</td><td>${item.where}</td><td>${item.when}</td>
+      <td>${item.policies.length ? item.policies.map((id) => html`<button class="btn sm" type="button" data-act="organization-policy" data-id="${id}">${id}</button>`) : NONE}</td></tr>`)}</tbody></table>`,
+    { sub: "이 화면에서는 값을 확인만 합니다. 바꾸려면 「바꾸는 곳」의 화면을 이용합니다.", flush: true });
   return {
     html: page({
       head: head("보안 관리 정책", { status: html`${enforcement === "enforce" ? "" : modeChip(enforcement)}${ledger.deployment?.rules_match === true && ledger.deployment?.data_match === true ? "" : engineChip(ledger.deployment)}`,
         actions: html`<div class="seg" role="group" aria-label="기간">${Object.entries(POLICY_RANGES).map(([k, [text]]) => html`<button class="seg-btn" type="button" data-act="policy-range" data-range="${k}" aria-pressed="${String(k === key)}">${text}</button>`)}</div>
           <button class="btn" data-act="enforcement" data-mode="${enforcement === "enforce" ? "monitor" : "enforce"}">${enforcement === "enforce" ? "관찰 모드로 전환" : "집행 모드로 전환"}</button>` }),
-      active: tab === "ledger" ? "ledger" : "organization",
+      active: tab === "ledger" || tab === "tunables" ? tab : "organization",
       tabs: [{ key: "organization", label: "정책", n: total, body: policyTab },
+        ...(tunables.length ? [{ key: "tunables", label: "조정 가능한 값", n: tunables.length, body: tunableTab }] : []),
         { key: "ledger", label: "운영 규칙", n: policyLedger.length, body: panel("운영 규칙", html`<table class="data"><thead><tr><th>규칙</th><th>집행 주체</th><th>등록 상태</th><th>정의된 결과</th><th>최근 24시간 판정</th><th>관련 보안 정책</th></tr></thead><tbody>
           ${policyLedger.map((p) => html`<tr class="clickable" tabindex="0" data-act="policy" data-id="${p.policy_id}">
             <td><b>${p.name}</b><span class="sub mono">${p.policy_id}</span></td><td>${policyExecutor(p)}</td><td>${["운영", "중지", "폐기"].includes(p.status) ? p.status : "—"}</td>
@@ -4310,8 +4350,12 @@ const ACTIONS = {
       { key: "rules", label: "규칙과 기능", body: html`${rules.length ? html`<div class="row-actions">${rules.map((rule) => html`<button class="btn" type="button" data-act="policy" data-id="${rule.policy_id}">${rule.name}</button>`)}</div>` : empty("운영 대응 규칙 없음")}
         ${p.mode === "structural" ? html`<p class="note">게이트웨이가 중개하지 않음</p>` : ""}` },
       { key: "definition", label: "정책 정의", body: kv([["정책 번호", p.id], ["적용 단계", p.stage], ["정책 대상", p.name], ["우선순위", p.priority],
+        ...(p.behavior ? [["행위 범주", (policyEvidence.organization?.behaviors || []).find((b) => b.id === p.behavior)?.name], ["적용 도구 행위", policyApplies(p)],
+          ["예외 심사", POLICY_APPROVER[p.exception]], ["시한부 예외", p.exception === "none" ? "해당 없음" : p.jit ? "지원" : "지원 안 함"]] : []),
         ["정책 내용", p.content], ["적용 조건", p.condition], ["통과 요건", p.pass_condition], ["차단 요건", p.block_condition],
         ["필요 증빙", p.required_evidence], ...(p.limitation ? [["한계", p.limitation]] : [])]) },
+      ...((p.tunables || []).length ? [{ key: "tunables", label: "조정 가능한 값", body: kv((p.tunables || []).map((key) => (policyEvidence.tunables || []).find((item) => item.key === key)).filter(Boolean)
+        .map((item) => [item.name, html`<b>${item.current ?? NONE}</b><span class="sub">바꾸는 곳 ${item.where}</span><span class="sub">적용 시점 ${item.when}</span>${item.overrides?.count ? html`<span class="sub">도구별로 덮어쓴 값 ${item.overrides.count}개</span>` : ""}`])) }] : []),
       ...(p.mode === "manual" ? [{ key: "manual", label: "수동 점검", body: kv([["점검 항목", p.pass_condition || p.content], ["필요 증빙", p.required_evidence]]) }] : []),
     ]);
   },
@@ -4357,6 +4401,12 @@ const ACTIONS = {
   "policy-range"(el) {
     const q = new URLSearchParams(current.query);
     q.set("range", el.dataset.range);
+    location.hash = `#/policy?${q}`;
+  },
+  "policy-view"(el) {
+    const q = new URLSearchParams(current.query);
+    q.set("view", el.dataset.view);
+    if (el.dataset.view !== "behavior") q.delete("behavior");
     location.hash = `#/policy?${q}`;
   },
   "policy-groups"(el) {
