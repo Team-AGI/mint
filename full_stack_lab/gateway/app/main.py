@@ -810,12 +810,20 @@ async def policy_ledger_view(user: dict = Depends(admin_caller)) -> dict:
         "deployment": deployment,
         "record_window_hours": 24,
         "organization": organization_policy.catalog(),
+        "tunables": await policy_tunables(),
         "policy_set": policy_set or {},
         "authorization": authorization or {},
         "deployed_rego": active,
         "environment": core.GATEWAY_ENVIRONMENT,
         "policies": entries,
     }
+
+
+async def policy_tunables() -> list[dict]:
+    try:
+        return await organization_policy.tunables()
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
 
 
 @app.get("/api/policy/activity")
