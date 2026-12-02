@@ -76,6 +76,35 @@ class Lookups(unittest.TestCase):
         self.assertEqual(rep.osv_malicious(inventory, fake({"querybatch": {"results": []}}))["status"], "FAILED")
         self.assertEqual(rep.osv_malicious([], fake({}))["status"], "NOT_APPLICABLE")
 
+    def test_osv_withdrawn_exceptions_pages_and_detail_failure(self):
+        inventory = [{"name": f"p{i}", "version": "1.0", "purl": f"pkg:npm/p{i}@1.0"} for i in range(1203)]
+        pages = []
+
+        def fetch(url, body=None):
+            if "querybatch" in url:
+                pages.append(len(body["queries"]))
+                out = []
+                for q in body["queries"]:
+                    purl, token = q["package"]["purl"], q.get("page_token")
+                    vulns = {"pkg:npm/p0@1.0": [{"id": "MAL-WD"}], "pkg:npm/p1@1.0": [{"id": "MAL-EXC"}],
+                             "pkg:npm/p2@1.0": [{"id": "MAL-REAL"}], "pkg:npm/p3@1.0": [{"id": "MAL-ERR"}],
+                             "pkg:npm/p1202@1.0": [{"id": "MAL-LAST"}]}.get(purl, []) if not token else [{"id": "GHSA-x"}]
+                    out.append({"vulns": vulns, **({"next_page_token": "t"} if purl == "pkg:npm/p5@1.0" and not token else {})})
+                return {"results": out}
+            vuln = url.rsplit("/", 1)[1]
+            if vuln == "MAL-ERR":
+                raise OSError("detail down")
+            return {"MAL-WD": {"withdrawn": "2026-01-01T00:00:00Z"},
+                    "MAL-EXC": {"database_specific": {"excluded_versions": ["1.0"]}},
+                    "MAL-REAL": {"affected": [{"versions": ["1.0"]}]}}.get(vuln, {})
+        out = rep.osv_malicious(inventory, fetch)
+        self.assertEqual(out["status"], "DONE")
+        self.assertEqual(sorted((h["id"], h.get("unverified", "")) for h in out["hits"]),
+                         [("MAL-ERR", "detail lookup failed"), ("MAL-LAST", ""), ("MAL-REAL", "")])
+        self.assertEqual(out["excluded"], 2)
+        self.assertEqual(pages, [500, 500, 203, 1])
+        self.assertEqual(rep.osv_malicious(inventory[:1], fake({"querybatch": {"results": [{"next_page_token": "t"}]}}))["status"], "FAILED")
+
     def test_deps_dev_signals(self):
         spec = {"index": "npm", "name": "@s/pkg", "version": "1.0.0", "git": "https://github.com/o/r"}
         old = {"versions": [{"publishedAt": "2024-01-01T00:00:00Z"}]}

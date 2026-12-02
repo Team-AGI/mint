@@ -334,6 +334,12 @@ def malware_check(root: Path) -> dict:
     return evidence
 
 
+def all_components(report: Path) -> list[dict]:
+    """Every SBOM component, unlike the 200-item display inventory: OSV must see them all."""
+    document = json.loads(report.read_text(encoding="utf-8"))
+    return [{k: c.get(k) for k in ("name", "version", "type", "purl")} for c in document.get("components") or []]
+
+
 def job_result(job) -> dict:
     try:
         return job.result()
@@ -414,7 +420,7 @@ def validate(connection, request: dict) -> None:
                 if endpoint_source:
                     verify_sbom(path, endpoint_source, REPORT_DIR)
                 components = summary["components"]
-                inventory = summary["inventory"]
+                inventory = all_components(path)
             else:
                 document = json.loads(path.read_text(encoding="utf-8"))
                 if name == "semgrep" and (not isinstance(document.get("results"), list) or document.get("errors")):

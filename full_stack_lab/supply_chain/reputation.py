@@ -66,24 +66,81 @@ def package_spec(root: Path, repository_url: str) -> dict:
     return spec
 
 
+BATCH = 500
+MAX_PAGES = 10
+
+
+def _batch_ids(items: list[dict], fetch) -> list[list[str]]:
+    """OSV ids per component, following next_page_token and splitting into batches."""
+    ids: list[list[str]] = [[] for _ in items]
+    pending = [(i, None) for i in range(len(items))]
+    for _ in range(MAX_PAGES):
+        if not pending:
+            return ids
+        following = []
+        for start in range(0, len(pending), BATCH):
+            chunk = pending[start:start + BATCH]
+            queries = [{"package": {"purl": str(items[i]["purl"])}, **({"page_token": t} if t else {})} for i, t in chunk]
+            results = (fetch(f"{OSV_URL}/v1/querybatch", {"queries": queries}) or {}).get("results")
+            if not isinstance(results, list) or len(results) != len(chunk):
+                raise ValueError("unexpected OSV reply")
+            for (i, _), result in zip(chunk, results):
+                result = result or {}
+                ids[i] += [str(v["id"]) for v in result.get("vulns") or [] if str(v.get("id", "")).startswith("MAL-")]
+                if result.get("next_page_token"):
+                    following.append((i, result["next_page_token"]))
+        pending = following
+    raise ValueError("OSV result pages exceed the limit")
+
+
+def _excluded(detail: dict, version: str) -> bool:
+    """A withdrawn record, or one whose version exceptions (database_specific) or explicit version list leave this version out."""
+    if detail.get("withdrawn"):
+        return True
+    extra = detail.get("database_specific")
+    if isinstance(extra, dict):
+        for key in ("excluded_versions", "false_positive_versions", "not_affected_versions"):
+            if version and version in (extra.get(key) or []):
+                return True
+    entries = [a for a in detail.get("affected") or [] if isinstance(a, dict)]
+    listed = [v for a in entries for v in a.get("versions") or []]
+    return bool(version and listed and not any(a.get("ranges") for a in entries) and version not in listed)
+
+
 def osv_malicious(inventory: list[dict], fetch=http_json) -> dict:
-    """Components that OSV lists under the OpenSSF malicious-packages database (ids start with MAL-)."""
+    """Components that OSV lists under the OpenSSF malicious-packages database (ids start with MAL-).
+
+    Withdrawn records and version exceptions are dropped. A record whose detail cannot be read stays a match,
+    marked unverified: a known-malicious match is kept conservatively.
+    """
     if not OSV_URL:
         return {"status": "DISABLED", "hits": []}
     items = [c for c in inventory if isinstance(c, dict) and c.get("purl") and c.get("type") != "file"]
     if not items:
         return {"status": "NOT_APPLICABLE", "hits": []}
     try:
-        reply = fetch(f"{OSV_URL}/v1/querybatch", {"queries": [{"package": {"purl": str(c["purl"])}} for c in items]})
-        results = (reply or {}).get("results")
-        if not isinstance(results, list) or len(results) != len(items):
-            raise ValueError("unexpected OSV reply")
-        hits = [{"id": str(v["id"]), "package": str(c.get("name")), "version": str(c.get("version") or "")}
-                for c, r in zip(items, results) for v in (r or {}).get("vulns") or []
-                if str(v.get("id", "")).startswith("MAL-")]
+        ids = _batch_ids(items, fetch)
     except Exception as exc:  # noqa: BLE001  any failure is "undetermined", never a block
         return {"status": "FAILED", "error": f"{type(exc).__name__}: {str(exc)[:200]}", "hits": []}
-    return {"status": "DONE", "checked": len(items), "hits": hits[:50]}
+    details: dict[str, dict | None] = {}
+    hits, withdrawn = [], 0
+    for component, found in zip(items, ids):
+        version = str(component.get("version") or "")
+        for vuln_id in dict.fromkeys(found):
+            if vuln_id not in details:
+                try:
+                    details[vuln_id] = fetch(f"{OSV_URL}/v1/vulns/{quote(vuln_id, safe='')}") or {}
+                except Exception:  # noqa: BLE001
+                    details[vuln_id] = None
+            detail = details[vuln_id]
+            if detail is not None and _excluded(detail, version):
+                withdrawn += 1
+                continue
+            hit = {"id": vuln_id, "package": str(component.get("name")), "version": version}
+            if detail is None:
+                hit["unverified"] = "detail lookup failed"
+            hits.append(hit)
+    return {"status": "DONE", "checked": len(items), "hits": hits[:50], "excluded": withdrawn}
 
 
 def _quote(index: str, name: str) -> str:
