@@ -1015,10 +1015,15 @@ function dashboardAnalysis(m) {
   </div>`;
 }
 
+function credentialChips(c) {
+  if (!c) return "";
+  return html`${c.no_expiry ? html`<a href="#/connections?t=credentials">${chip("alert", `만료 없는 운영자 자격 ${c.no_expiry}건`)}</a>` : ""}${c.over_limit ? html`<a href="#/connections?t=credentials">${chip("alert", `만료가 ${c.max_days}일 넘게 남은 운영자 자격 ${c.over_limit}건`)}</a>` : ""}`;
+}
+
 function dashboardStatus(m) {
   const health = componentHealth(m.health);
   const deployment = m.ledger?.deployment;
-  return html`${m.o.enforcement === "enforce" ? "" : modeChip(m.o.enforcement)}${String(health).includes("확인 필요") ? health : ""}${deliveryChip(m.alerts?.delivery)}${deployment?.rules_match === true && deployment?.data_match === true ? "" : engineChip(deployment)}`;
+  return html`${m.o.enforcement === "enforce" ? "" : modeChip(m.o.enforcement)}${String(health).includes("확인 필요") ? health : ""}${deliveryChip(m.alerts?.delivery)}${credentialChips(m.health?.credentials)}${deployment?.rules_match === true && deployment?.data_match === true ? "" : engineChip(deployment)}`;
 }
 
 function dashboardBar(m) {
@@ -1906,10 +1911,32 @@ function showShadowGroup(index) {
   ]);
 }
 
+const CREDENTIAL_STATE = { none: ["block", "만료 없음"], far: ["alert", "기준 일수 초과"], expired: ["block", "만료됨"], ok: ["allow", "정상"] };
+const CREDENTIAL_STORAGE = { "plaintext-file": "평문 파일", encrypted: "암호화" };
+const credentialExpiry = (r) => (r.expires_at ? when(r.expires_at, { year: true }) : "없음");
+function credentialsTab(data) {
+  if (!data) return { key: "credentials", label: "보관 자격", body: empty("", { failed: true }) };
+  const op = data.operator, em = data.employee, warn = data.no_expiry + data.over_limit;
+  const server = (r) => html`<b>${r.server || "미등록 서버"}</b><span class="sub mono small" title="${r.endpoint}">${r.endpoint}</span>`;
+  const stateChip = (r) => chip(...(CREDENTIAL_STATE[r.state] || ["outline", r.state]));
+  return { key: "credentials", label: "보관 자격", n: op.length + em.length, body: html`<div class="stack">
+    <p class="small muted">직원 PC에는 서비스 자격이 없고 게이트웨이가 보관합니다. 자격 값은 표시하지 않으며 보관 형태, 공유 여부, 만료, 마지막 사용을 확인합니다.</p>
+    ${warn ? html`<div class="note warn">${data.no_expiry ? html`<p>만료 없는 운영자 자격 ${data.no_expiry}건</p>` : ""}${data.over_limit ? html`<p>만료가 ${data.max_days}일 넘게 남은 운영자 자격 ${data.over_limit}건</p>` : ""}<p>오래 유효한 자격은 유출되면 오래 쓰입니다. 서비스에서 만료가 있는 자격으로 다시 발급해 교체하십시오.</p></div>` : ""}
+    ${panel("운영자 자격", op.length ? html`<table class="data"><thead><tr><th>서비스</th><th>대상 범위</th><th>공유</th><th>보관 형태</th><th>만료</th><th>상태</th><th>마지막 사용</th></tr></thead><tbody>
+      ${op.map((r) => html`<tr><td>${server(r)}</td><td>${r.shared ? "전 직원" : `지정 ${r.people}명`}</td><td>${r.shared ? chip("alert", "여러 직원이 사용") : chip("outline", "지정한 직원만")}</td>
+        <td>${CREDENTIAL_STORAGE[r.storage] || r.storage}</td><td class="small">${credentialExpiry(r)}</td><td>${stateChip(r)}</td><td class="small">${r.last_used_at ? when(r.last_used_at, { year: true }) : "사용 기록 없음"}</td></tr>`)}</tbody></table>
+      <p class="small muted">기준 일수는 배포 설정(기본 ${data.max_days}일)이며 특정 제품의 관례가 아닙니다.</p>` : empty("등록된 운영자 자격 없음"), { flush: true, sub: `${op.length}건` })}
+    ${panel("직원 연결 자격", em.length ? html`<table class="data"><thead><tr><th>서비스</th><th>직원</th><th>계정</th><th>공유</th><th>보관 형태</th><th>만료</th><th>상태</th><th>마지막 사용</th></tr></thead><tbody>
+      ${em.map((r) => html`<tr><td>${server(r)}</td><td>${r.owner || "—"}</td><td>${r.account}</td><td>${chip("outline", "본인만")}</td>
+        <td>${CREDENTIAL_STORAGE[r.storage] || r.storage}</td><td class="small">${credentialExpiry(r)}</td><td>${stateChip(r)}</td><td class="small">${r.last_used_at ? when(r.last_used_at, { year: true }) : "사용 기록 없음"}</td></tr>`)}</tbody></table>` : empty("연결된 직원 자격 없음"), { flush: true, sub: `${em.length}건` })}
+  </div>` };
+}
+
 ROUTES.connections = async (_, tab, query = new URLSearchParams()) => {
   const snapshot = planes();
   const filter = deviceQuery(query, ["endpoint"]);
-  const [inv, controls] = await Promise.all([gw(`endpoint/inventory?classification=shadow,retired-residue${filter.size ? `&${filter}` : ""}`), serverControlTabs(query, snapshot)]);
+  const [inv, controls, credentials] = await Promise.all([gw(`endpoint/inventory?classification=shadow,retired-residue${filter.size ? `&${filter}` : ""}`), serverControlTabs(query, snapshot),
+    gw("ops/credentials").catch(() => null)]);
   const shadow = await shadowTab(query, inv);
   const count = (s) => integrationItems.filter((i) => i.state === s).length;
   const gaps = shadowPcs(inv.agents);
@@ -1929,8 +1956,8 @@ ROUTES.connections = async (_, tab, query = new URLSearchParams()) => {
           <td class="small">${approvalLabel(i.approval?.state)}</td><td class="small">${discoveredLabel(i.discovered_from)}${i.discovered_at ? html`<span class="sub">${when(i.discovered_at)}</span>` : ""}</td>
           <td class="num"><button class="btn sm" type="button" data-act="integration" data-key="${i.key}">검토</button></td></tr>`)}</tbody></table>`,
           { flush: true, sub: `${unapproved.length}개`, end: unapproved.length > 5 ? html`<a class="btn sm" href="#/connections?t=items&approval=unapproved">전체 보기</a>` : "" }) : ""}`,
-      active: ["items", "shadow", "vendor"].includes(tab) ? tab : "items",
-      tabs: [controls[0], shadow, controls[1]],
+      active: ["items", "shadow", "vendor", "credentials"].includes(tab) ? tab : "items",
+      tabs: [controls[0], shadow, controls[1], credentialsTab(credentials)],
     }),
     charts: connectionStateCharts(integrationItems),
     after: () => { if (tab === "vendor" && query.get("connector")) ACTIONS.connector({ dataset: { key: query.get("connector") } }); },
@@ -2512,6 +2539,7 @@ function intakeProposalView(out) {
   return html`<div class="stack">${kv([
       ["주소", r.endpoint_url || [r.repository_url, r.repository_path].filter(Boolean).join("/")],
       ["용도", p.purpose], ["신청자", r.submitter_name || r.submitted_by], ["데이터 등급", DATA_CLASS[p.data_class]]])}
+    ${out.local_env_warnings?.length ? html`<div class="note warn"><p>환경 변수 ${out.local_env_warnings.join(", ")}에 비밀 값으로 보이는 내용이 있습니다.</p><p>승인하면 신청 기록과 직원 PC의 실행 명세에 평문으로 남습니다. 서비스가 허용하면 값을 넣지 않고 서비스 자체 인증을 쓰십시오.</p></div>` : ""}
     <details class="intake-options"><summary>출처·계약 정보</summary>
       ${kv([["판본", r.commit_sha || p.catalog?.version || unknown], ["서버 ID", p.server_id],
         ["계약 지문", p.catalog?.catalog_hash || unknown], ["공급자 홈페이지", p.supplier_metadata?.homepage || unknown],

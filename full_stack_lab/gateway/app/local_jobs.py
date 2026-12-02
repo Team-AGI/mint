@@ -53,6 +53,7 @@ IMAGE = re.compile(r"^[a-z0-9][a-z0-9._/:-]{0,200}@sha256:[0-9a-f]{64}$")
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 # Loader and interpreter hooks would let a manifest run code the image does not contain.
 ENV_DENIED = re.compile(r"^(LD_|DYLD_|PYTHON|NODE_OPTIONS$|NODE_PATH$|SYSTEMROOT$|WINDIR$|COMSPEC$|PATHEXT$|BASH_ENV$|ENV$|PATH$|HOME$)")
+SECRET_ENV_NAME = re.compile(r"(?i)(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)")
 REASONS = {"local_file": "로컬 파일", "local_tool": "로컬 도구", "device": "장치"}
 # A manifest under review during registration, before the server exists in the registry.
 registering: contextvars.ContextVar[dict | None] = contextvars.ContextVar("registering", default=None)
@@ -147,6 +148,20 @@ def manifest_errors(manifest: dict, server_id: str) -> list[str]:
             or not isinstance(reason.get("text"), str) or not 10 <= len(reason["text"].strip()) <= 500):
         errors.append("로컬 실행이 필요한 이유(로컬 파일·로컬 도구·장치)와 설명이 필요합니다.")
     return errors
+
+
+def secret_env_names(env) -> list[str]:
+    """Names of environment variables whose value looks like a credential. A warning for the reviewer, never a refusal."""
+    from . import classify
+    found = []
+    for name, value in (env or {}).items() if isinstance(env, dict) else []:
+        if not isinstance(value, str):
+            continue
+        shaped = any(re.search(pattern, value) for pattern in classify.SECRET_PATTERNS.values())
+        named = bool(SECRET_ENV_NAME.search(name)) and len(value) >= 8 and not value.startswith(("$", "{{", "<"))
+        if shaped or named:
+            found.append(name)
+    return sorted(found)
 
 
 def approval_window(manifest: dict) -> tuple[int, datetime]:

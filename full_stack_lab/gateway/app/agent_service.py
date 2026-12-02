@@ -1210,7 +1210,8 @@ async def ready():
     return {"status": "ready" if gateway_ok and consistent else "not_ready", "gateway": gateway_ok,
             "build": {"console": build_info(), "gateway": gateway.get("build"), "consistent": consistent},
             "policy": gateway.get("policy"),
-            "identity": "synthetic-oauth2", "llm_gateway": llm}
+            "identity": "synthetic-oauth2", "llm_gateway": llm,
+            **({"credentials": gateway["credentials"]} if gateway.get("credentials") else {})}
 
 
 async def gateway_proxy(path: str, authorization: str | None, method: str = "GET",
@@ -2654,6 +2655,11 @@ async def approve_intake_source(request_id: UUID, user: dict = Depends(admin_cal
     return {"message": "승인했습니다. 신청자가 CLIMINT에서 소스를 받을 수 있습니다."}
 
 
+def env_warning(evidence: dict) -> dict:
+    names = local_jobs.secret_env_names((evidence.get("local_run") or {}).get("env"))
+    return {"local_env_warnings": names} if names else {}
+
+
 @app.post("/api/mcp-requests/{request_id}/approval-preview")
 async def preview_intake_approval(request_id: UUID, request: ApprovalPreview, user: dict = Depends(admin_caller),
                                   authorization: str | None = Header(default=None)):
@@ -2672,7 +2678,7 @@ async def preview_intake_approval(request_id: UUID, request: ApprovalPreview, us
                 and proposal["jurisdiction_pack_enabled"] == residency.enabled(state.get("organization") or {})
                 and all(found.get(k) == proposal["catalog"].get(k) for k in ("catalog_hash", "server_name", "version", "protocol_version"))):
             return {"proposal": proposal, "proposal_sha256": intake_proposal.digest(proposal), "pending": pending,
-                    "request": row, "gate": gate}
+                    "request": row, "gate": gate, **env_warning(evidence)}
     endpoint = row.get("endpoint_url") or ""
     sid = intake_proposal.server_id(row)
     if row['intake_kind'] == 'repository':
@@ -2730,7 +2736,7 @@ async def preview_intake_approval(request_id: UUID, request: ApprovalPreview, us
         raise HTTPException(409, "신청이 변경되었습니다. 다시 열어 확인하세요.")
     return {"proposal": proposal, "proposal_sha256": intake_proposal.digest(proposal), "request": row, "gate": gate,
             "local_run_preset": intake_proposal.local_run_preset(row),
-            "local_run_status": intake_proposal.local_run_status(row)}
+            "local_run_status": intake_proposal.local_run_status(row), **env_warning(evidence)}
 
 
 @app.post("/api/mcp-requests/{request_id}/approve-and-register")

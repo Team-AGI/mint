@@ -22,7 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from psycopg.types.json import Jsonb
 
-from . import addon, cache, connections, connectors, core, db, decommission, dispatch, disposal, endpoint_plane, local_jobs, ops_response, privacy, secret_scan, upstream, user_suspend
+from . import addon, cache, connections, credential_inventory, connectors, core, db, decommission, dispatch, disposal, endpoint_plane, local_jobs, ops_response, privacy, secret_scan, upstream, user_suspend
 from .core import (
     OPA_URL,
     approve_request,
@@ -351,6 +351,11 @@ async def ops_status(_: dict = Depends(admin_caller)) -> dict:
             "disposal": await db.fetch_one("SELECT * FROM worker_heartbeats WHERE worker='disposal'")}
 
 
+@app.get("/api/ops/credentials")
+async def ops_credentials(_: dict = Depends(admin_caller)) -> dict:
+    return await credential_inventory.inventory()
+
+
 class OpsSuspend(StrictModel):
     reason: str = Field(default="", max_length=500)
 
@@ -476,7 +481,8 @@ async def _compute_health() -> dict:
             # Upstream state is reported, not required: one server in DRIFT must not
             # make the control point "unhealthy" - that is the Gateway doing its job.
             "mcp_servers": {"ready": sum(1 for v in servers.values() if v == "READY"),
-                            "total": len(servers), "status": servers}}
+                            "total": len(servers), "status": servers},
+            **({"credentials": found} if (found := credential_inventory.warnings()) else {})}
 
 
 @app.get("/api/state")
