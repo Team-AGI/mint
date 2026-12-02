@@ -2750,6 +2750,36 @@ function gateView(gate) {
     ${gate.blockers.length ? html`<div class="pill-list">${gate.blockers.map((b) => chip("block", b.message))}</div>` : ""}</div>`;
 }
 
+const REPUTATION_GRADE = { trusted: ["allow", "평판 높음"], review: ["alert", "검토 필요"], unknown: ["outline", "판별 불가"], failed: ["block", "악성 패키지 일치"] };
+const REPUTATION_REASON = { MALICIOUS_PACKAGE_RECORD: "악성 패키지 기록과 일치", SUSPECT_CODE: "의심 코드 규칙 발견", NEW_PACKAGE: "첫 발행이 30일 이내",
+  DEPRECATED_VERSION: "폐기 표시된 판본", LOW_SCORECARD: "공급망 점검 점수 낮음", NO_SOURCE_REPO: "출처 저장소 확인 안 됨", NO_RECORD: "공개 발행 이력 없음" };
+const REPUTATION_GAP = { GUARDDOG: "악성 코드 탐지 미완료", OSV: "악성 패키지 기록 조회 미완료", DEPS_DEV: "발행 이력 조회 미완료" };
+const reasonText = (code) => REPUTATION_REASON[code] || REPUTATION_GAP[Object.keys(REPUTATION_GAP).find((k) => code.startsWith(k + "_"))] || code;
+function reputationView(evidence) {
+  const m = evidence.malware, sum = evidence.reputation_summary;
+  if (!m || !sum) return empty("검사 대기");
+  const found = m.findings || [], hits = m.osv?.hits || [], dep = evidence.reputation || {};
+  const suspect = found.filter((f) => !f.test_only && !f.capability).length;
+  const lookup = (state) => (state === "FAILED" ? chip("outline", "판별 불가") : state === "DONE" ? chip("allow", "완료") : chip("outline", "해당 없음"));
+  return html`<div class="stack">
+    <p>${chip(...(REPUTATION_GRADE[sum.grade] || ["outline", "판별 불가"]))}</p>
+    ${sum.reasons.length ? html`<div class="pill-list">${sum.reasons.map((c) => chip("plain", reasonText(c)))}</div>` : ""}
+    ${kv([
+      ["악성 코드 탐지", html`${lookup(m.status)} ${m.status === "DONE" ? (suspect ? chip("alert", `의심 ${suspect}건`) : chip("allow", "발견 없음")) : ""}${m.error ? html`<span class="sub mono">${m.error}</span>` : ""}`],
+      ["악성 패키지 기록", html`${lookup(m.osv?.status)} ${hits.length ? chip("block", `일치 ${hits.length}건`) : ""}`],
+      ["첫 발행", dep.first_release ? `${dep.first_release} (${dep.age_days}일 전)` : NONE],
+      ["발행 증명", dep.provenance === undefined ? NONE : dep.provenance ? "확인됨" : "없음"],
+      ["출처 저장소", dep.repo ? html`<span class="mono">${dep.repo}</span>` : NONE],
+      ["공급망 점검 점수", dep.scorecard ?? NONE],
+      ["발행 이력 조회", html`${lookup(dep.status)}${dep.error ? html`<span class="sub mono">${dep.error}</span>` : ""}`],
+    ])}
+    ${hits.length ? html`<table class="data"><thead><tr><th>구성요소</th><th>판본</th><th>기록</th></tr></thead>
+      <tbody>${hits.map((h) => html`<tr><td>${h.package}</td><td>${h.version || "—"}</td><td class="mono small">${h.id}</td></tr>`)}</tbody></table>` : ""}
+    ${found.length ? html`<table class="data"><thead><tr><th>규칙</th><th>위치</th><th>비고</th></tr></thead>
+      <tbody>${found.map((f) => html`<tr><td>${f.rule}</td><td class="mono small">${(f.locations || []).join(", ") || "—"}</td><td>${f.test_only ? "시험 파일에서만" : f.capability ? "기능 표지" : "—"}</td></tr>`)}</tbody></table>` : ""}
+  </div>`;
+}
+
 function intakeTabsOf(id, report, registered, proposedRisk = null, proposal = null) {
   const r = report.request, evidence = r.evidence || {}, investigation = report.exit_terms_discovery;
   const accepted = report.risk_acceptances || [];
@@ -2777,7 +2807,7 @@ function intakeTabsOf(id, report, registered, proposedRisk = null, proposal = nu
       {key: "scope", label: "범위", body: review ? scopeTable(review.registration.tools, review.registration.tool_reviews, review.registration.data_class)
         : offered ? scopeTable(offered.tools, offered.tool_reviews, offered.data_class) : empty("검토 전")},
       {key: "risk", label: "영향평가", body: riskView(report.risk, proposedRisk)},
-      {key: "provenance", label: "출처", body: intakeProvenanceView(hosted)},
+      {key: "provenance", label: "출처", body: html`<div class="stack">${intakeProvenanceView(hosted)}${panel("패키지 평판", chip("outline", "해당 없음"))}</div>`},
       {key: "records", label: "승인 기록", body: reviewRecords(report.events || [], r)},
       {key: "definitions", label: "승인 도구 계약", body: review ? html`<pre>${JSON.stringify(review.tools, null, 2)}</pre>`
         : catalog?.tools ? html`<pre>${JSON.stringify(catalog.tools.filter((t) => !requested.length || requested.includes(t.name)), null, 2)}</pre>` : empty("검토 전")},
@@ -2796,6 +2826,7 @@ function intakeTabsOf(id, report, registered, proposedRisk = null, proposal = nu
           ["높음", evidence.high ?? "—", "alert"], ["보통", evidence.medium ?? "—"]])}`)}
       ${panel("검사 단계", scanners.length ? html`<table class="data"><thead><tr><th>검사기</th><th>결과</th><th>오류</th></tr></thead>
         <tbody>${scanners.map(([name, s]) => html`<tr><td>${name}</td><td>${chip(s.status === "DONE" ? "allow" : "block", s.status === "DONE" ? "완료" : "실패")}</td><td>${s.error || "—"}</td></tr>`)}</tbody></table>` : empty("검사 대기"))}
+      ${panel("패키지 평판", reputationView(evidence))}
       ${panel("검사 기준", gateView(report.gate))}
       ${panel("원본 보고서", report.artifacts.length ? html`<div class="row-actions">${report.artifacts.map((a) => html`
         <button class="btn sm" data-act="intake-download" data-id="${id}" data-kind="${a.kind}" data-name="${a.filename}">${ARTIFACT_KIND[a.kind] || a.kind} JSON</button>`)}</div>` : empty("생성된 보고서 없음"))}
