@@ -197,7 +197,7 @@ async def device_enroll(request: DeviceEnrollment):
 
 @router.post("/oauth/device-token")
 async def device_token(x_endpoint_key: str | None = Header(default=None)):
-    from .endpoint_plane import authenticate_device, managed_event, managed_failure, managed_policy
+    from .endpoint_plane import REPORT_EXPIRED, authenticate_device, managed_event, managed_failure, managed_policy
     try:
         device = await authenticate_device(x_endpoint_key, "enforcement")
     except PermissionError as exc:
@@ -208,7 +208,8 @@ async def device_token(x_endpoint_key: str | None = Header(default=None)):
     claims = {"device_id": device["endpoint_id"], "device_epoch": device["device_epoch"]}
     failure = await managed_failure(row, claims, mint=True)
     if failure:
-        await managed_event(device["endpoint_id"], row["token"], "token-denied", {"reason": failure})
+        await managed_event(device["endpoint_id"], row["token"], "token-denied",
+                            {"reason": failure, **({"code": "report-expired"} if failure == REPORT_EXPIRED else {})})
         return _error("invalid_grant", failure, 403)
     policy = await managed_policy(device)
     token, signed = issue_token(row, minutes=5, client_id=device["endpoint_id"],

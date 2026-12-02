@@ -88,7 +88,8 @@ class RequireBearer:
                     await db.execute(
                         """INSERT INTO endpoint_managed_events(endpoint_id,owner_token,kind,detail)
                            SELECT %s,p.token,'mcp-auth-denied',%s FROM principals p WHERE p.user_id=%s""",
-                        (claims.get("device_id"), Jsonb({"reason": detail, "path": scope.get("path", "")[:160]}), claims["sub"]))
+                        (claims.get("device_id"), Jsonb({"reason": detail, "path": scope.get("path", "")[:160],
+                               **({"code": "report-expired"} if exc.detail == endpoint_plane.REPORT_EXPIRED else {})}), claims["sub"]))
                 challenge = f'Bearer resource_metadata="{RESOURCE_METADATA_URL}"'
                 if authorization:
                     challenge += ', error="invalid_token"'

@@ -32,7 +32,7 @@ async def alerts(limit=100, *, since=None, until=None, hours=None, before=0, see
     base = " AND ".join(where)
     count = await db.fetch_one("SELECT count(*) AS n FROM ops_alerts a WHERE " + base, tuple(params))
     rows = await db.fetch_all(
-        "SELECT a.id,a.kind,a.origin,a.origin_id,a.created_at,a.evidence,a.acked_at,a.acked_by,s.display_name AS server_name, "
+        "SELECT a.id,a.kind,a.origin,a.origin_id,a.created_at,a.evidence,a.acked_at,a.acked_by,a.resolved_at,a.resolved_reason,s.display_name AS server_name, "
         "d.client->>'device_id' AS decision_endpoint, d.reason, d.upstream_attempted, d.upstream_executed, "
         "ep.hostname, p.display_name AS owner_name "
         "FROM ops_alerts a LEFT JOIN mcp_servers s ON s.id=a.evidence->>'server_id' "

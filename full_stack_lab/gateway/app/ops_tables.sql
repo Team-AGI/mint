@@ -75,6 +75,9 @@ CREATE TABLE IF NOT EXISTS disposal_blocks (
 -- "not acknowledged" until an administrator confirms it in the console.
 ALTER TABLE ops_alerts ADD COLUMN IF NOT EXISTS acked_at timestamptz;
 ALTER TABLE ops_alerts ADD COLUMN IF NOT EXISTS acked_by text;
+-- Set only for alerts that describe a condition that can end (a PC stopped reporting, then resumed or was retired).
+ALTER TABLE ops_alerts ADD COLUMN IF NOT EXISTS resolved_at timestamptz;
+ALTER TABLE ops_alerts ADD COLUMN IF NOT EXISTS resolved_reason text;
 
 CREATE TABLE IF NOT EXISTS alert_recipients (
   tier text PRIMARY KEY CHECK (tier IN ('primary','secondary')),
