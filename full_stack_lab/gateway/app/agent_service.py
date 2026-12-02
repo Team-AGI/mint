@@ -1259,7 +1259,7 @@ PAGES_BY_ROLE = {
     # 판정됐는가"다. 조직 전체의 기록·정책·종료 판정은 관리자 몫이다.
     "partner": ("my", "activity"),
     "employee": ("my", "activity"),
-    "admin": ("overview", "inbox", "activity", "intake", "servers", "connections", "termination", "people", "endpoints", "policy", "my"),
+    "admin": ("overview", "inbox", "activity", "intake", "servers", "connections", "termination", "people", "endpoints", "policy", "settings", "my"),
 }
 ROLE_LABELS = {"partner": "협력업체 직원", "employee": "직원", "admin": "관리자"}
 
@@ -1587,12 +1587,11 @@ async def create_mcp_request(request: McpIntake, authorization: str | None = Hea
         if opened.get("outcome") in {"registered", "pending"}:
             until = str(opened.get("valid_until") or "")[:10]
             later = opened.get("deferred") or []
+            opened_count = f" {len(opened.get('tools') or [])}개를 " if later else "를 "
+            until_note = f" · {until}까지" if until else ""
+            deferred_note = f" 정식 승인 뒤 열리는 도구는 {len(later)}개입니다." if later else ""
             return {"request": {**row, "status": "APPROVED"}, "provisional": opened,
-                    "message": "신청했습니다. 사전 승인된 서비스라 읽기 도구"
-                               + (f" {len(opened.get('tools') or [])}개를" if later else "를") + " 먼저 열었습니다"
-                               + (f" · {until}까지" if until else "") + "."
-                               + (f" 정식 승인 뒤 열리는 도구는 {len(later)}개입니다." if later else "")
-                               + " 관리자가 사후 검토합니다."}
+                    "message": f"신청했습니다. 사전 승인된 서비스라 읽기 도구{opened_count}먼저 열었습니다{until_note}.{deferred_note} 관리자가 사후 검토합니다."}
         later = {"supplier-unknown": "공급자 평판을 확인하지 못해 관리자 승인을 기다립니다.",
                  "supplier-reputation": "공급자 평판이 ‘높음’이 아니어서 관리자 승인을 기다립니다."}.get(opened.get("reason"))
         if later:
@@ -1803,7 +1802,7 @@ class ProvenanceMismatch(Exception):
 
 async def hold_intake(request_id: UUID, row: dict, user: dict, messages: list[str], kind: str = "intake-hold") -> None:
     """A request whose evidence does not hold up goes back to hold with the reasons, never forward."""
-    note = "보류: " + " / ".join(messages)[:400]
+    note = f"보류: {' / '.join(messages)[:400]}"
     await review.transition(
         """UPDATE mcp_intake_requests SET status='HOLD', review_note=%s, updated_at=now()
            WHERE id=%s AND status IN ('VALIDATED', 'REMOTE_REVIEWED') RETURNING id""", (note, request_id),
@@ -1817,7 +1816,7 @@ async def risk_tier_gate(request_id: UUID, row: dict, user: dict, reason: str) -
     assessed = risk_tier.assess(row.get("risk_input"))
     if assessed["status"] != "ok":
         await hold_intake(request_id, row, user, assessed["messages"])
-        raise HTTPException(409, "승인할 수 없습니다: " + " / ".join(assessed["messages"]))
+        raise HTTPException(409, f"승인할 수 없습니다: {' / '.join(assessed['messages'])}")
     others: list[str] = []
     for event in await db.fetch_all(
             """SELECT DISTINCT actor FROM approval_events
@@ -1833,7 +1832,7 @@ async def risk_tier_gate(request_id: UUID, row: dict, user: dict, reason: str) -
     verdict, message = risk_tier.decide(assessed["tier"], max(approvers, risk_tier.APPROVAL[assessed["tier"]]["approvers"])
                                         if solo else approvers, reason)
     if verdict == "refuse":
-        raise HTTPException(409, "승인할 수 없습니다: " + message)
+        raise HTTPException(409, f"승인할 수 없습니다: {message}")
     if verdict == "cosign":
         done = await db.fetch_one(
             """SELECT 1 AS found FROM approval_events WHERE kind='intake-cosign' AND target_kind='intake' AND target_id=%s
@@ -1882,7 +1881,7 @@ async def approve_mcp_request(request_id: UUID, approval: IntakeApproval | None 
     if assurance_errors:
         if remote:
             await hold_intake(request_id, remote, user, assurance_errors)
-        raise HTTPException(409, "승인할 수 없습니다: " + " / ".join(assurance_errors))
+        raise HTTPException(409, f"승인할 수 없습니다: {' / '.join(assurance_errors)}")
     risk_record = None
     if remote and remote["status"] in {"VALIDATED", "REMOTE_REVIEWED"}:
         gated = await risk_tier_gate(request_id, remote, user, approval_values.risk_acceptance)
@@ -1903,7 +1902,8 @@ async def approve_mcp_request(request_id: UUID, approval: IntakeApproval | None 
         gate = await review.intake_gate(remote)
         if gate["blockers"]:
             await hold_intake(request_id, remote, user, [item["message"] for item in gate["blockers"]])
-            raise HTTPException(409, "출처 정보를 확인하지 못해 보류했습니다: " + " / ".join(item["message"] for item in gate["blockers"]))
+            blocked_by = " / ".join(item["message"] for item in gate["blockers"])
+            raise HTTPException(409, f"출처 정보를 확인하지 못해 보류했습니다: {blocked_by}")
         found = await gateway_proxy("/api/registry/discover", authorization, "POST",
                                     {"endpoint": remote["endpoint_url"]}, timeout=45)
         if (found["catalog_hash"] != reviewed["registration"]["catalog_hash"]
@@ -1971,7 +1971,8 @@ async def approve_mcp_request(request_id: UUID, approval: IntakeApproval | None 
     gate = await review.intake_gate(pending)
     if gate["blockers"]:
         await hold_intake(request_id, pending, user, [item["message"] for item in gate["blockers"]])
-        raise HTTPException(409, "승인할 수 없어 보류했습니다: " + " / ".join(item["message"] for item in gate["blockers"]))
+        blocked_by = " / ".join(item["message"] for item in gate["blockers"])
+        raise HTTPException(409, f"승인할 수 없어 보류했습니다: {blocked_by}")
     try:
         internal_repo_url, checked = await publish_internal_repo(pending)
     except ProvenanceMismatch as exc:
@@ -2566,7 +2567,7 @@ async def set_local_run(request_id: UUID, request: LocalRunSpec, user: dict = De
                                          "reason": {"kind": spec["reason_kind"], "text": spec["reason_text"]}}, "x")
     mirrors = [m.strip() for m in os.getenv("LOCAL_IMAGE_MIRRORS", "").split(",") if m.strip()]
     if not spec.get("source") and not local_jobs.mirror_image(spec["image"], mirrors):
-        errors.append("허용한 이미지 저장소가 아닙니다: " + (", ".join(mirrors) or "—"))
+        errors.append(f"허용한 이미지 저장소가 아닙니다: {', '.join(mirrors) or '—'}")
     if errors:
         raise HTTPException(422, " / ".join(errors))
     if spec.get('source'):

@@ -391,7 +391,7 @@ async def refresh_catalog(server_id: str) -> dict:
             (
                 "READY" if exact_match else "DRIFT",
                 "승인 계약과 일치" if exact_match else (
-                    "승인 기준과 다름, 재검토 필요: " + " / ".join(baseline_changes) if baseline_changes
+                    f"승인 기준과 다름, 재검토 필요: {' / '.join(baseline_changes)}" if baseline_changes
                     else "도구 계약 변화가 탐지됨"),
                 discovered.get("advertised_name") or None,
                 server_id,
@@ -763,7 +763,8 @@ async def register_server(request: dict, actor: str) -> dict:
     # use, every scan finished and fresh, no critical finding without a live acceptance.
     gate = await review.intake_gate(intake, verified=True)
     if gate["blockers"]:
-        raise ValueError("등록할 수 없습니다: " + " / ".join(item["message"] for item in gate["blockers"]))
+        blocked_by = " / ".join(item["message"] for item in gate["blockers"])
+        raise ValueError(f"등록할 수 없습니다: {blocked_by}")
     remote_review = None
     if intake["intake_kind"] == "remote-endpoint":
         remote_review = (intake.get("evidence") or {}).get("remote_contract") or {}
@@ -827,9 +828,8 @@ async def register_server(request: dict, actor: str) -> dict:
     flagged = {name: poisoning.findings(advertised[name]) for name in request["tools"]}
     flagged = {name: reasons for name, reasons in flagged.items() if reasons}
     if flagged and not request.get("poisoning_ack"):
-        raise ValueError("도구 설명에 모델을 조종하는 문구로 보이는 부분이 있습니다: "
-                         + ", ".join(f"{name}({'·'.join(reasons)})" for name, reasons in sorted(flagged.items()))
-                         + ". 내용을 읽고 확인했다고 표시해야 등록할 수 있습니다.")
+        listed = ", ".join(f"{name}({'·'.join(reasons)})" for name, reasons in sorted(flagged.items()))
+        raise ValueError(f"도구 설명에 모델을 조종하는 문구로 보이는 부분이 있습니다: {listed}. 내용을 읽고 확인했다고 표시해야 등록할 수 있습니다.")
     # What a person scoped, tool by tool; a tool without it is registered but not enabled.
     tool_reviews = review.normalize_tool_reviews(request["tools"], request.get("tool_reviews"), actor)
     for name, item in tool_reviews.items():
@@ -846,7 +846,7 @@ async def register_server(request: dict, actor: str) -> dict:
     assurance = request.get("supplier_assurance") or {}
     assurance_errors = supplier_assurance.validate(assurance, required=False)
     if assurance_errors:
-        raise ValueError("등록할 수 없습니다: " + " / ".join(assurance_errors))
+        raise ValueError(f"등록할 수 없습니다: {' / '.join(assurance_errors)}")
     # The tier is read again from the stated input the approval was made on, and the approval
     # must have recorded that same input. A data grade above what the applicant stated understates the tier.
     stated = risk_tier.assess(intake.get("risk_input"))
@@ -1031,7 +1031,7 @@ async def review_tool_scopes(server_id: str, reviews: dict, actor: str) -> dict:
             raise LookupError(server_id)
         unknown = sorted(set(reviews) - set(spec["tools"]))
         if unknown:
-            raise ValueError("등록에서 승인하지 않은 도구입니다: " + ", ".join(unknown))
+            raise ValueError(f"등록에서 승인하지 않은 도구입니다: {', '.join(unknown)}")
         intake = await db.fetch_one("SELECT submitted_by FROM mcp_intake_requests WHERE id=%s::uuid", (spec["intake_id"],))
         applicant = intake["submitted_by"] if intake else None
         await review.require_independent("tool-scope-review", "server", server_id, actor, applicant)
@@ -1168,7 +1168,7 @@ async def update_server_audience(server_id: str, audience: str, users: list[str]
                                       (wanted,)) if wanted else []
             missing = sorted(set(wanted) - {r["user_id"] for r in rows})
             if not wanted or missing:
-                raise ValueError("활성 계정이 아닌 사용자: " + ", ".join(missing) if missing else "사용 대상 직원을 지정하세요.")
+                raise ValueError(f"활성 계정이 아닌 사용자: {', '.join(missing)}" if missing else "사용 대상 직원을 지정하세요.")
             principals = sorted(r["token"] for r in rows)
         previous = spec.get("allowed_principals")
         at = datetime.now(UTC).isoformat(timespec="seconds")
@@ -2291,7 +2291,7 @@ async def _inspected_result(payload: dict, ignore: privacy.Ignore | None = None)
             # Assignment rules need key/value context and line rules decoded text.
             scan = "\n".join([json.dumps(result, ensure_ascii=False, allow_nan=False), *_decoded_strings(result)])
             if remaining := await secret_scan.labels(scan):
-                raise ResultRejected("응답에 마스킹되지 않은 Secret이 있어 보류했습니다: " + ", ".join(remaining), payload)
+                raise ResultRejected(f"응답에 마스킹되지 않은 Secret이 있어 보류했습니다: {', '.join(remaining)}", payload)
             # Masking can expand text; the released representation must fit too.
             if len(json.dumps(result, ensure_ascii=False).encode()) > MAX_RESULT_BYTES or classify.result_items(result) > MAX_RESULT_ITEMS:
                 raise ResultRejected("검사 후 도구 결과가 반환 상한을 넘었습니다.", result)
@@ -2686,7 +2686,7 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                     payload = {**payload, "pac_request_id": nonce}
         if tool_review.get("inputs") is not None and (outside := sorted(set(arguments) - set(tool_review["inputs"]))):
             base_event.update(local_verdict(
-                "P-INPUT-FIELD-001", "Block", "승인된 입력 항목 밖의 인자는 보내지 않습니다: " + ", ".join(outside[:10])))
+                "P-INPUT-FIELD-001", "Block", f"승인된 입력 항목 밖의 인자는 보내지 않습니다: {', '.join(outside[:10])}"))
             return await _decision_payload(base_event, laps)
         laps.lap("schema")
 
@@ -2774,8 +2774,7 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
         if contract.get("baseline_changes"):
             base_event.update(local_verdict(
                 "POL-O-09", "Block",
-                "승인 기준과 달라진 서버입니다(" + " / ".join(contract.get("baseline_changes"))
-                + "). 관리자가 변경 내용을 검토해 승인하기 전에는 이 서버를 사용할 수 없습니다."))
+                f"승인 기준과 달라진 서버입니다({' / '.join(contract.get('baseline_changes'))}). 관리자가 변경 내용을 검토해 승인하기 전에는 이 서버를 사용할 수 없습니다."))
             return await _decision_payload(base_event, laps)
         policy_input = {
             # 환경정보와 상황정보. 시각은 Gateway가 재고 정책이 판단한다.

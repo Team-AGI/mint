@@ -248,8 +248,9 @@ def _render(outcome: dict, protocol_version: str | None = None) -> types.CallToo
             content = [types.TextContent(type="text", text=json.dumps(structured, ensure_ascii=False, allow_nan=False))]
         if decision != "Allow":
             applied = outcome.get("restrictions_applied") or []
+            restricted_by = f"({', '.join(applied)})" if applied else ""
             note = {"Alert": "실행되었으며 보안 경보로 기록되었습니다",
-                    "Restrict": "제한을 적용해 실행되었습니다" + (f"({', '.join(applied)})" if applied else "")}.get(decision, "실행되었습니다")
+                    "Restrict": f"제한을 적용해 실행되었습니다{restricted_by}"}.get(decision, "실행되었습니다")
             content.append(types.TextContent(type="text", text=f"\n(MCP Gateway: {note} · {outcome.get('policy_id')})"))
         result_type = _NullStructuredResult if "structured" in result and structured is None else types.CallToolResult
         return result_type(content=content or [types.TextContent(type="text", text="(빈 결과)")],

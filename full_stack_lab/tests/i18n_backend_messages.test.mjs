@@ -40,6 +40,13 @@ const CASES = [
   ["3 (4일 전)", "3 (4 days ago)"],
   ["더보기", "More"],
   ["[상위 전달] 1차 담당자에게 전달하지 못해 전달합니다.", "[Escalation] Forwarded because the primary contact could not be reached."],
+  ["보류: x / y", "On hold: x / y"],
+  ["출처 정보 누락: a, b", "Missing provenance: a, b"],
+  ["위험 등급 입력 누락: a, b", "Missing risk tier inputs: a, b"],
+  ["허용한 이미지 저장소가 아닙니다: a, b", "Not an allowed image repository: a, b"],
+  ["관리 계정은 엔드포인트에서 차단 · a", "Managed account is blocked on the endpoint · a"],
+  ["운영자 3건 · 직원 2건 · 점검 필요 1건", "Operator 3 · Employee 2 · 1 to review"],
+  ["설정에서 변경", "Change in settings"],
 ];
 
 test("backend messages translate to English", () => {

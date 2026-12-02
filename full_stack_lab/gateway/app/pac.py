@@ -137,10 +137,10 @@ def _argument_error(error) -> str:
     path = ".".join(str(part) for part in error.absolute_path)
     if error.validator == "additionalProperties":
         names = sorted(str(k) for k in set(error.instance) - set(error.schema.get("properties") or {}))
-        return "승인되지 않은 인자 " + ", ".join(f"{path}.{n}" if path else n for n in names)
+        return f"승인되지 않은 인자 {', '.join(f'{path}.{n}' if path else n for n in names)}"
     if error.validator == "required":
         names = [str(k) for k in error.validator_value if k not in error.instance]
-        return "필요한 인자 " + ", ".join(f"{path}.{n}" if path else n for n in names) + " 없음"
+        return f"필요한 인자 {', '.join(f'{path}.{n}' if path else n for n in names)} 없음"
     kind = {"pattern": "값이 승인된 주소·형식 밖", "enum": "값이 승인된 값이 아님", "const": "값이 승인된 값이 아님",
             "type": "형식이 승인 범위와 다름"}.get(error.validator, "값이 승인 범위 밖")
     return f"인자 {path or '(전체)'}: {kind}"

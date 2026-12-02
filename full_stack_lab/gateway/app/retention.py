@@ -31,7 +31,7 @@ HEX = re.compile(r"[0-9a-f]{64}")
 def floor(jurisdictions) -> int:
     unknown = sorted(set(jurisdictions) - FLOORS.keys())
     if unknown:
-        raise ValueError("알 수 없는 관할입니다: " + ", ".join(unknown))
+        raise ValueError(f"알 수 없는 관할입니다: {', '.join(unknown)}")
     # Two packs apply together: the longer floor wins.
     return max((FLOORS[j][0] for j in jurisdictions), default=DEFAULT_DAYS)
 

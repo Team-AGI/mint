@@ -502,3 +502,13 @@ dialog[open]::backdrop{animation:fade-in var(--t2) ease-out}
 .detail-title{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}.detail-title h3{margin:0;font-size:17px;overflow-wrap:anywhere}
 .detail-actions{display:flex;flex-wrap:wrap;gap:8px;flex-shrink:0}
 .tabs .tab.divider{margin-left:12px;padding-left:16px;border-left:1px solid var(--line)}
+.setting-line{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin:0 0 14px;padding:10px 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel);font-size:13px;color:var(--ink-2)}
+.setting-line b{color:var(--ink);font-weight:650}
+.setting-line a{margin-left:auto;color:var(--brand-2);font-weight:600;text-decoration:none}
+.setting-line a:hover{text-decoration:underline}
+.settings-layout{display:grid;grid-template-columns:200px minmax(0,1fr);gap:24px;align-items:start}
+.settings-nav{display:flex;flex-direction:column;gap:2px;position:sticky;top:16px}
+.settings-nav a{padding:9px 12px;border-radius:6px;color:var(--ink-2);font-size:14px;text-decoration:none}
+.settings-nav a:hover{background:var(--panel-2);color:var(--ink)}
+.settings-nav a[aria-current="page"]{background:var(--brand-soft);color:var(--brand-2);font-weight:700}
+@media(max-width:900px){.settings-layout{grid-template-columns:minmax(0,1fr)}.settings-nav{flex-direction:row;flex-wrap:wrap;position:static}}

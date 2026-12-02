@@ -152,7 +152,7 @@ def endpoint_item_state(device: dict | None, approved: bool) -> tuple[str, str, 
     if device["state"] == "endpoint_enforced":
         return "endpoint_enforced", device["evidence"], []
     if device["account_state"] == "endpoint_enforced":
-        return "bypass_possible", "관리 계정은 엔드포인트에서 차단 · " + device["evidence"], device["bypass"]
+        return "bypass_possible", f"관리 계정은 엔드포인트에서 차단 · {device['evidence']}", device["bypass"]
     return ("observed_only" if approved else "bypass_possible"), device["evidence"], device["bypass"] or [device["evidence"]]
 
 
@@ -167,7 +167,7 @@ def harness_item_state(device: dict | None, approved: bool, active: bool, status
         return "observed_only", "마지막 보고에서 사라짐", bypass
     if device is None:
         return "observed_only", "하네스에서 비활성 보고", bypass
-    return state, "하네스에서 비활성 · " + evidence, bypass
+    return state, f"하네스에서 비활성 · {evidence}", bypass
 
 
 async def snapshot() -> dict:
@@ -215,7 +215,7 @@ async def snapshot() -> dict:
             "key": f"gateway:{server['id']}", "name": server["display_name"] or server["id"], "target": server["endpoint"],
             "harness": None, "owner": ", ".join(holders) or "—", "device": None,
             "discovered_from": "서버 등록", "discovered_at": spec.get("registered_at"),
-            "source": spec.get("source_url") or ("도입 신청 " + str(spec["intake_id"]) if spec.get("intake_id") else "검토 카탈로그"),
+            "source": spec.get("source_url") or (f"도입 신청 {spec['intake_id']}" if spec.get("intake_id") else "검토 카탈로그"),
             "managed_by": "gateway", "enforced": True,
             "state": "bypass_possible" if operating and bypass else "gateway_enforced",
             "evidence": (f"게이트웨이 실행 기록 · 7일 {seen['calls_7d']}건"
