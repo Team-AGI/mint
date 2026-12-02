@@ -1666,6 +1666,7 @@ export const EN = {
   "읽기": "Read",
   "쓰기": "Write",
   "외부 전송·실행": "External send/run",
+  "삭제·전송·실행": "Delete/send/run",
   "공개": "Public",
   "내부": "Internal",
   "중요": "Sensitive",

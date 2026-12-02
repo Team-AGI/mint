@@ -634,16 +634,23 @@ REGISTER_LOCK = asyncio.Lock()
 # A tool that publishes no behaviour hints and whose name starts with one of these verbs is suggested as a read
 # (QA-SA-014: list_notes classed as a write was answered from a stored earlier result under POL-E-22).
 READ_VERBS = {"get", "list", "search", "read", "query", "find", "fetch", "describe", "show", "count", "lookup",
-              "resolve", "view", "browse", "check", "inspect", "summarize", "summarise"}
+              "resolve", "view", "browse", "check", "inspect", "summarize", "summarise",
+              # Local analysis that returns a view of the input without changing it (reverse engineering, diffing).
+              "decompile", "disassemble", "analyze", "analyse", "compare", "diff", "explain", "validate", "verify"}
+# Names that remove or destroy state rank with external send and execution when the server declares nothing.
+DELETE_VERBS = {"delete", "remove", "drop", "destroy", "purge", "erase", "wipe", "truncate"}
 
 
 def suggested_action(annotations: dict | None, name: str = "") -> str:
     # upstream.tool_view stores the SDK's field names (read_only_hint); the wire form is readOnlyHint.
     hints = {key.replace("_", "").lower(): value for key, value in (annotations or {}).items()}
     if not any(key in hints for key in ("readonlyhint", "destructivehint", "openworldhint")):
-        first = re.split(r"[_\-\s.]|(?<=[a-z])(?=[A-Z])", str(name or ""), maxsplit=1)[0].lower()
-        if first in READ_VERBS:
+        words = [w.lower() for w in re.split(r"[_\-\s.]|(?<=[a-z])(?=[A-Z])", str(name or "")) if w]
+        first = words[0] if words else ""
+        if first in READ_VERBS or (first in {"gen", "generate", "build"} and any("graph" in w or w in {"cfg", "xrefs"} for w in words[1:])):
             return "r"
+        if first in DELETE_VERBS:
+            return "x"
     return "r" if hints.get("readonlyhint") else "x" if hints.get("destructivehint") or hints.get("openworldhint") else "w"
 
 

@@ -182,7 +182,7 @@ async function planes() {
   if (!planesCache.data || Date.now() - planesCache.at > 15000) planesCache = { at: Date.now(), data: await api("/api/integrations") };
   return planesCache.data;
 }
-const ACTION = { r: "읽기", w: "쓰기", x: "외부 전송·실행" };
+const ACTION = { r: "읽기", w: "쓰기", x: "삭제·전송·실행" };
 const DATA_CLASS = { public: "공개", nonimportant: "내부", important: "중요" };
 const ROLE = { admin: "관리자", employee: "직원", partner: "협력사" };
 const PLATFORM_KIT = { linux: "Linux", macos: "macOS", windows: "Windows" };
@@ -450,11 +450,11 @@ const tabGroups = (groups, labels = []) => groups.flatMap((g, i) => g.map((t, j)
 
 const PAGES = [
   { id: "overview", label: "홈", group: "홈", badge: "inbox" },
-  { id: "intake", label: "도입 심사", group: "MCP", badge: "intake" },
-  { id: "servers", label: "MCP 서버", group: "MCP", badge: "termination" },
+  { id: "activity", label: "호출·감사", group: "기록" },
   { id: "policy", label: "정책", group: "통제" },
   { id: "connections", label: "연결 통제", group: "통제", badge: "coverage" },
-  { id: "activity", label: "호출·감사", group: "기록" },
+  { id: "intake", label: "도입 심사", group: "MCP", badge: "intake" },
+  { id: "servers", label: "MCP 서버", group: "MCP", badge: "termination" },
   { id: "people", label: "사용자", group: "사람·엔드포인트" },
   { id: "endpoints", label: "엔드포인트", group: "사람·엔드포인트" },
   { id: "settings", label: "설정", group: "관리" },

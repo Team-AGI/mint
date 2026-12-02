@@ -977,10 +977,10 @@
           "rule": "P-HIGH-IMPACT-001",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 1951,
-          "end": 1956,
+          "start": 1958,
+          "end": 1963,
           "refs": [
-            1956
+            1963
           ],
           "code": "    if impact.get(\"high_impact\") or pac_payload.get(\"impact_scope_sha256\"):\n        approved = await db.fetch_one(\"SELECT * FROM approvals WHERE id=%s\", (approval_id,)) if approval_id else None\n        if not (high_impact.bound(approved, pac_payload, impact, canonical_hash)\n                and high_impact.live(approved, datetime.now(UTC))):\n            raise DispatchRejected(\"Human approval required\", local_verdict(\n                \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 개별 승인이 없습니다.\"))"
         },
@@ -989,10 +989,10 @@
           "rule": "P-HIGH-IMPACT-001",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2063,
-          "end": 2116,
+          "start": 2070,
+          "end": 2123,
           "refs": [
-            2096
+            2103
           ],
           "code": "            if problem is None:\n                stage = \"intent\"\n                # The last transaction before the send: past this line a cutover or a\n                # revocation no longer stops this call, so it is on record that it may have gone out.\n                async def recheck(connection):\n                    return await _dispatch_flow_recheck(connection, principal, server_id,\n                                                        dispatch_state[\"policy_input\"], pac_payload[\"arguments\"])\n                try:\n                    refused = await dispatch.record(dispatch_state[\"request_id\"], dispatch_state[\"action\"], approval_id,\n                                                     recheck=recheck,\n                                                     idempotency_key=pac_payload.get(\"idempotency_key\"))\n                except Exception:\n                    refused = \"control\"\n                if refused == \"control\":\n                    problem, blocked_verdict = \"Final dispatch checks unavailable\", local_verdict(\n                        \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"전송 직전 확인을 완료하지 못해 실행을 차단했습니다.\")\n                elif refused == \"terminated\":\n                    problem, blocked_verdict = \"Server entered termination before dispatch\", local_verdict(\n                        \"MCP-DECOMM-001\", \"Block\", \"종료·폐기 절차에 들어간 이용 관계입니다. 실행하지 않습니다.\")\n                elif refused == \"principal\":\n                    problem, blocked_verdict = \"Principal was revoked before dispatch\", local_verdict(\n                        \"P-INPUT-001\", \"Block\", \"활성 상태의 등록 계정이 아닙니다.\")\n                elif refused == \"suspended\":\n                    problem, blocked_verdict = \"Server suspended before dispatch\", local_verdict(\n                        \"MCP-REGISTRY-002\", \"Block\", \"자동 중지된 서버입니다.\")\n                elif refused == \"user-suspended\":\n                    problem, blocked_verdict = \"Use suspended before dispatch\", local_verdict(\n                        \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\")\n                elif refused == \"contract\":\n                    problem, blocked_verdict = \"Tool restricted before dispatch\", local_verdict(\n                        \"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")\n                elif refused == \"impact\":\n                    problem, blocked_verdict = \"Human approval changed before dispatch\", local_verdict(\n                        \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 승인 또는 심사 범위가 유효하지 않습니다.\")\n                elif refused == \"consent\":\n                    problem, blocked_verdict = \"Consent changed before dispatch\", local_verdict(\n                        \"P-CONSENT-001\", \"Block\", \"이 도구의 데이터 이용에 유효한 사용자 동의가 없습니다.\")\n                elif refused == \"flow\":\n                    problem, blocked_verdict = \"Flow sources changed before dispatch\", local_verdict(\n                        \"P-FLOW-001\", \"Block\", \"중요정보 열람 이력이 변경되어 다시 판정해야 합니다.\")\n                elif refused == \"approval\":\n                    problem = \"Approval expired or was withdrawn before execution\"\n                elif refused == \"key-conflict\":\n                    problem, blocked_verdict = \"Idempotency key conflict at dispatch\", local_verdict(\n                        \"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON)\n                elif refused in {\"duplicate\", \"duplicate-uncertain\", \"duplicate-completed\"}:\n                    reason = {\"duplicate\": dispatch.IN_PROGRESS_REASON,\n                              \"duplicate-uncertain\": dispatch.UNCERTAIN_REASON,\n                              \"duplicate-completed\": dispatch.COMPLETED_REASON}[refused]\n                    problem, blocked_verdict = \"Duplicate write at dispatch\", local_verdict(\n                        \"P-RATE-003\", \"Block\", reason)\n                elif refused:\n                    problem = \"call reservation expired before dispatch\"\n                laps.lap(\"intent\")"
         },
@@ -1001,10 +1001,10 @@
           "rule": "P-HIGH-IMPACT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2893,
-          "end": 2901,
+          "start": 2900,
+          "end": 2908,
           "refs": [
-            2897
+            2904
           ],
           "code": "        if (tool_review.get(\"high_impact\") or payload.get(\"impact_scope_sha256\")) and result[\"decision\"] != \"Block\":\n            approved = await db.fetch_one(\"SELECT * FROM approvals WHERE id=%s\", (approval_id,)) if approval_id else None\n            if not (high_impact.bound(approved, payload, tool_review, canonical_hash)\n                    and high_impact.live(approved, datetime.now(UTC))):\n                result = local_verdict(\"P-HIGH-IMPACT-001\", \"Approval\", \"중대 영향 호출은 개별 사람 승인이 필요합니다.\",\n                                       conflicts=[policy_basis])\n                base_event.update(result)\n                span.set_attribute(\"mcp.decision\", result[\"decision\"])\n                span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -2906,10 +2906,10 @@
           "rule": "P-CONSENT-001",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2063,
-          "end": 2116,
+          "start": 2070,
+          "end": 2123,
           "refs": [
-            2099
+            2106
           ],
           "code": "            if problem is None:\n                stage = \"intent\"\n                # The last transaction before the send: past this line a cutover or a\n                # revocation no longer stops this call, so it is on record that it may have gone out.\n                async def recheck(connection):\n                    return await _dispatch_flow_recheck(connection, principal, server_id,\n                                                        dispatch_state[\"policy_input\"], pac_payload[\"arguments\"])\n                try:\n                    refused = await dispatch.record(dispatch_state[\"request_id\"], dispatch_state[\"action\"], approval_id,\n                                                     recheck=recheck,\n                                                     idempotency_key=pac_payload.get(\"idempotency_key\"))\n                except Exception:\n                    refused = \"control\"\n                if refused == \"control\":\n                    problem, blocked_verdict = \"Final dispatch checks unavailable\", local_verdict(\n                        \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"전송 직전 확인을 완료하지 못해 실행을 차단했습니다.\")\n                elif refused == \"terminated\":\n                    problem, blocked_verdict = \"Server entered termination before dispatch\", local_verdict(\n                        \"MCP-DECOMM-001\", \"Block\", \"종료·폐기 절차에 들어간 이용 관계입니다. 실행하지 않습니다.\")\n                elif refused == \"principal\":\n                    problem, blocked_verdict = \"Principal was revoked before dispatch\", local_verdict(\n                        \"P-INPUT-001\", \"Block\", \"활성 상태의 등록 계정이 아닙니다.\")\n                elif refused == \"suspended\":\n                    problem, blocked_verdict = \"Server suspended before dispatch\", local_verdict(\n                        \"MCP-REGISTRY-002\", \"Block\", \"자동 중지된 서버입니다.\")\n                elif refused == \"user-suspended\":\n                    problem, blocked_verdict = \"Use suspended before dispatch\", local_verdict(\n                        \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\")\n                elif refused == \"contract\":\n                    problem, blocked_verdict = \"Tool restricted before dispatch\", local_verdict(\n                        \"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")\n                elif refused == \"impact\":\n                    problem, blocked_verdict = \"Human approval changed before dispatch\", local_verdict(\n                        \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 승인 또는 심사 범위가 유효하지 않습니다.\")\n                elif refused == \"consent\":\n                    problem, blocked_verdict = \"Consent changed before dispatch\", local_verdict(\n                        \"P-CONSENT-001\", \"Block\", \"이 도구의 데이터 이용에 유효한 사용자 동의가 없습니다.\")\n                elif refused == \"flow\":\n                    problem, blocked_verdict = \"Flow sources changed before dispatch\", local_verdict(\n                        \"P-FLOW-001\", \"Block\", \"중요정보 열람 이력이 변경되어 다시 판정해야 합니다.\")\n                elif refused == \"approval\":\n                    problem = \"Approval expired or was withdrawn before execution\"\n                elif refused == \"key-conflict\":\n                    problem, blocked_verdict = \"Idempotency key conflict at dispatch\", local_verdict(\n                        \"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON)\n                elif refused in {\"duplicate\", \"duplicate-uncertain\", \"duplicate-completed\"}:\n                    reason = {\"duplicate\": dispatch.IN_PROGRESS_REASON,\n                              \"duplicate-uncertain\": dispatch.UNCERTAIN_REASON,\n                              \"duplicate-completed\": dispatch.COMPLETED_REASON}[refused]\n                    problem, blocked_verdict = \"Duplicate write at dispatch\", local_verdict(\n                        \"P-RATE-003\", \"Block\", reason)\n                elif refused:\n                    problem = \"call reservation expired before dispatch\"\n                laps.lap(\"intent\")"
         },
@@ -2918,10 +2918,10 @@
           "rule": "P-CONSENT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2878,
-          "end": 2891,
+          "start": 2885,
+          "end": 2898,
           "refs": [
-            2887
+            2894
           ],
           "code": "        if result[\"decision\"] in {\"Allow\", \"Alert\", \"Restrict\"} and tool_review.get(\"consent\"):\n            try:\n                reason = await consent.missing(user_token, server_id, tool, cls.data_class, tool_review,\n                                               principal=principal)\n            except Exception as exc:\n                result = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"동의 요청을 확인할 수 없어 실행하지 않았습니다.\",\n                                       error=_root_cause(exc))\n            else:\n                if reason:\n                    result = local_verdict(\"P-CONSENT-001\", \"Block\", reason,\n                                           conditions={\"matched\": [\"tool_reviews.consent\"], \"violated\": [\"user_consents\"]})\n            base_event.update(result)\n            span.set_attribute(\"mcp.decision\", result[\"decision\"])\n            span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -3003,10 +3003,10 @@
           "rule": "P-CONSENT-001",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2063,
-          "end": 2116,
+          "start": 2070,
+          "end": 2123,
           "refs": [
-            2099
+            2106
           ],
           "code": "            if problem is None:\n                stage = \"intent\"\n                # The last transaction before the send: past this line a cutover or a\n                # revocation no longer stops this call, so it is on record that it may have gone out.\n                async def recheck(connection):\n                    return await _dispatch_flow_recheck(connection, principal, server_id,\n                                                        dispatch_state[\"policy_input\"], pac_payload[\"arguments\"])\n                try:\n                    refused = await dispatch.record(dispatch_state[\"request_id\"], dispatch_state[\"action\"], approval_id,\n                                                     recheck=recheck,\n                                                     idempotency_key=pac_payload.get(\"idempotency_key\"))\n                except Exception:\n                    refused = \"control\"\n                if refused == \"control\":\n                    problem, blocked_verdict = \"Final dispatch checks unavailable\", local_verdict(\n                        \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"전송 직전 확인을 완료하지 못해 실행을 차단했습니다.\")\n                elif refused == \"terminated\":\n                    problem, blocked_verdict = \"Server entered termination before dispatch\", local_verdict(\n                        \"MCP-DECOMM-001\", \"Block\", \"종료·폐기 절차에 들어간 이용 관계입니다. 실행하지 않습니다.\")\n                elif refused == \"principal\":\n                    problem, blocked_verdict = \"Principal was revoked before dispatch\", local_verdict(\n                        \"P-INPUT-001\", \"Block\", \"활성 상태의 등록 계정이 아닙니다.\")\n                elif refused == \"suspended\":\n                    problem, blocked_verdict = \"Server suspended before dispatch\", local_verdict(\n                        \"MCP-REGISTRY-002\", \"Block\", \"자동 중지된 서버입니다.\")\n                elif refused == \"user-suspended\":\n                    problem, blocked_verdict = \"Use suspended before dispatch\", local_verdict(\n                        \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\")\n                elif refused == \"contract\":\n                    problem, blocked_verdict = \"Tool restricted before dispatch\", local_verdict(\n                        \"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")\n                elif refused == \"impact\":\n                    problem, blocked_verdict = \"Human approval changed before dispatch\", local_verdict(\n                        \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 승인 또는 심사 범위가 유효하지 않습니다.\")\n                elif refused == \"consent\":\n                    problem, blocked_verdict = \"Consent changed before dispatch\", local_verdict(\n                        \"P-CONSENT-001\", \"Block\", \"이 도구의 데이터 이용에 유효한 사용자 동의가 없습니다.\")\n                elif refused == \"flow\":\n                    problem, blocked_verdict = \"Flow sources changed before dispatch\", local_verdict(\n                        \"P-FLOW-001\", \"Block\", \"중요정보 열람 이력이 변경되어 다시 판정해야 합니다.\")\n                elif refused == \"approval\":\n                    problem = \"Approval expired or was withdrawn before execution\"\n                elif refused == \"key-conflict\":\n                    problem, blocked_verdict = \"Idempotency key conflict at dispatch\", local_verdict(\n                        \"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON)\n                elif refused in {\"duplicate\", \"duplicate-uncertain\", \"duplicate-completed\"}:\n                    reason = {\"duplicate\": dispatch.IN_PROGRESS_REASON,\n                              \"duplicate-uncertain\": dispatch.UNCERTAIN_REASON,\n                              \"duplicate-completed\": dispatch.COMPLETED_REASON}[refused]\n                    problem, blocked_verdict = \"Duplicate write at dispatch\", local_verdict(\n                        \"P-RATE-003\", \"Block\", reason)\n                elif refused:\n                    problem = \"call reservation expired before dispatch\"\n                laps.lap(\"intent\")"
         },
@@ -3015,10 +3015,10 @@
           "rule": "P-CONSENT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2878,
-          "end": 2891,
+          "start": 2885,
+          "end": 2898,
           "refs": [
-            2887
+            2894
           ],
           "code": "        if result[\"decision\"] in {\"Allow\", \"Alert\", \"Restrict\"} and tool_review.get(\"consent\"):\n            try:\n                reason = await consent.missing(user_token, server_id, tool, cls.data_class, tool_review,\n                                               principal=principal)\n            except Exception as exc:\n                result = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"동의 요청을 확인할 수 없어 실행하지 않았습니다.\",\n                                       error=_root_cause(exc))\n            else:\n                if reason:\n                    result = local_verdict(\"P-CONSENT-001\", \"Block\", reason,\n                                           conditions={\"matched\": [\"tool_reviews.consent\"], \"violated\": [\"user_consents\"]})\n            base_event.update(result)\n            span.set_attribute(\"mcp.decision\", result[\"decision\"])\n            span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -3219,10 +3219,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2011,
-          "end": 2028,
+          "start": 2018,
+          "end": 2035,
           "refs": [
-            2024
+            2031
           ],
           "code": "            if problem is None and approval_id is not None:\n                # Discovery may take longer than the remaining approval lifetime.\n                approval = await db.fetch_one(\"SELECT * FROM approvals WHERE id=%s\", (approval_id,))\n                if not high_impact.live(approval, datetime.now(UTC)):\n                    problem = \"Approval expired or was withdrawn before execution\"\n                if problem is None:\n                    # Stored claims passed ingress once; approval does not undo a later logout or disposal.\n                    try:\n                        claims = pac_payload.get(\"transport_claims\") or {}\n                        revoked = await asyncio.to_thread(disposal.blocked, jti=claims.get(\"jti\"), raise_errors=True) or bool(await db.fetch_one(\n                            \"SELECT jti FROM agent_revoked_tokens WHERE jti=%s\", (claims.get(\"jti\"),)))\n                    except Exception:\n                        problem, blocked_verdict = \"Requester revocation check unavailable\", local_verdict(\n                            \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"요청자 인증의 철회 상태를 확인하지 못해 실행을 차단했습니다.\")\n                    else:\n                        if revoked:\n                            problem, blocked_verdict = \"Requester token revoked before dispatch\", local_verdict(\n                                \"P-INPUT-001\", \"Block\", \"폐기되었거나 철회된 요청자 인증입니다.\")"
         },
@@ -3231,10 +3231,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2029,
-          "end": 2061,
+          "start": 2036,
+          "end": 2068,
           "refs": [
-            2057
+            2064
           ],
           "code": "            if problem is None:\n                person = await db.fetch_one(\"SELECT * FROM principals WHERE token=%s\", (principal,))\n                from .endpoint_plane import managed_failure\n                failure = await managed_failure(person or {}, pac_payload.get(\"transport_claims\") or {}, server=server_id)\n                if failure:\n                    problem = failure\n                    blocked_verdict = local_verdict(\"ENDPOINT-MANAGED-001\", \"Block\", failure)\n                if not person or person[\"status\"] != \"active\":\n                    problem = \"Principal was revoked before dispatch\"\n                elif not failure:\n                    final_input = dict(dispatch_state[\"policy_input\"])\n                    final_input[\"now\"] = datetime.now(UTC).isoformat()\n                    live = next(row for row in registered if row[\"name\"] == tool)\n                    # The description and schema were just matched above; the build id this connection\n                    # happened to report is not part of the reviewed contract.\n                    live = {**live, \"observed_server_version\": live[\"approved_server_version\"],\n                            \"observed_description_hash\": canonical_hash(observed[tool][\"description\"]),\n                            \"observed_schema_hash\": canonical_hash(observed[tool][\"input_schema\"])}\n                    original = pac_payload[\"arguments\"]\n                    final_input[\"contract\"] = await _contract(server_id, tool)\n                    final_input[\"pac\"] = await pac.build(\n                        pac_payload, person, classify.classify(server_id, tool, original, principal), live,\n                        final_input[\"contract\"], final_input[\"context\"], dispatch_state[\"request_id\"],\n                        GATEWAY_ENVIRONMENT, approval_id)\n                    dispatch_state[\"policy_input\"] = final_input\n                    try:\n                        verdict = await _policy(final_input)\n                    except Exception:\n                        verdict = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"실행 직전 PAC 재검증에 실패했습니다.\")\n                    if verdict[\"decision\"] not in {\"Allow\", \"Alert\", \"Restrict\"}:\n                        problem, blocked_verdict = \"PAC changed before dispatch\", verdict\n                    elif verdict.get(\"restrictions\", {}) != dispatch_state.get(\"restrictions\", {}):\n                        problem = \"Restrictions changed before dispatch\""
         },
@@ -3243,10 +3243,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2063,
-          "end": 2116,
+          "start": 2070,
+          "end": 2123,
           "refs": [
-            2078
+            2085
           ],
           "code": "            if problem is None:\n                stage = \"intent\"\n                # The last transaction before the send: past this line a cutover or a\n                # revocation no longer stops this call, so it is on record that it may have gone out.\n                async def recheck(connection):\n                    return await _dispatch_flow_recheck(connection, principal, server_id,\n                                                        dispatch_state[\"policy_input\"], pac_payload[\"arguments\"])\n                try:\n                    refused = await dispatch.record(dispatch_state[\"request_id\"], dispatch_state[\"action\"], approval_id,\n                                                     recheck=recheck,\n                                                     idempotency_key=pac_payload.get(\"idempotency_key\"))\n                except Exception:\n                    refused = \"control\"\n                if refused == \"control\":\n                    problem, blocked_verdict = \"Final dispatch checks unavailable\", local_verdict(\n                        \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"전송 직전 확인을 완료하지 못해 실행을 차단했습니다.\")\n                elif refused == \"terminated\":\n                    problem, blocked_verdict = \"Server entered termination before dispatch\", local_verdict(\n                        \"MCP-DECOMM-001\", \"Block\", \"종료·폐기 절차에 들어간 이용 관계입니다. 실행하지 않습니다.\")\n                elif refused == \"principal\":\n                    problem, blocked_verdict = \"Principal was revoked before dispatch\", local_verdict(\n                        \"P-INPUT-001\", \"Block\", \"활성 상태의 등록 계정이 아닙니다.\")\n                elif refused == \"suspended\":\n                    problem, blocked_verdict = \"Server suspended before dispatch\", local_verdict(\n                        \"MCP-REGISTRY-002\", \"Block\", \"자동 중지된 서버입니다.\")\n                elif refused == \"user-suspended\":\n                    problem, blocked_verdict = \"Use suspended before dispatch\", local_verdict(\n                        \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\")\n                elif refused == \"contract\":\n                    problem, blocked_verdict = \"Tool restricted before dispatch\", local_verdict(\n                        \"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")\n                elif refused == \"impact\":\n                    problem, blocked_verdict = \"Human approval changed before dispatch\", local_verdict(\n                        \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 승인 또는 심사 범위가 유효하지 않습니다.\")\n                elif refused == \"consent\":\n                    problem, blocked_verdict = \"Consent changed before dispatch\", local_verdict(\n                        \"P-CONSENT-001\", \"Block\", \"이 도구의 데이터 이용에 유효한 사용자 동의가 없습니다.\")\n                elif refused == \"flow\":\n                    problem, blocked_verdict = \"Flow sources changed before dispatch\", local_verdict(\n                        \"P-FLOW-001\", \"Block\", \"중요정보 열람 이력이 변경되어 다시 판정해야 합니다.\")\n                elif refused == \"approval\":\n                    problem = \"Approval expired or was withdrawn before execution\"\n                elif refused == \"key-conflict\":\n                    problem, blocked_verdict = \"Idempotency key conflict at dispatch\", local_verdict(\n                        \"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON)\n                elif refused in {\"duplicate\", \"duplicate-uncertain\", \"duplicate-completed\"}:\n                    reason = {\"duplicate\": dispatch.IN_PROGRESS_REASON,\n                              \"duplicate-uncertain\": dispatch.UNCERTAIN_REASON,\n                              \"duplicate-completed\": dispatch.COMPLETED_REASON}[refused]\n                    problem, blocked_verdict = \"Duplicate write at dispatch\", local_verdict(\n                        \"P-RATE-003\", \"Block\", reason)\n                elif refused:\n                    problem = \"call reservation expired before dispatch\"\n                laps.lap(\"intent\")"
         },
@@ -3255,10 +3255,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2568,
-          "end": 2572,
+          "start": 2575,
+          "end": 2579,
           "refs": [
-            2570
+            2577
           ],
           "code": "        if suspension_error:\n            base_event.update(local_verdict(\n                \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"사용자 중지 상태를 확인할 수 없어 실행하지 않았습니다.\",\n                error=_root_cause(suspension_error)))\n            return await _decision_payload(base_event, laps)"
         },
@@ -3267,10 +3267,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2620,
-          "end": 2626,
+          "start": 2627,
+          "end": 2633,
           "refs": [
-            2624
+            2631
           ],
           "code": "        try:\n            context = await _reserve_call(request_id, user_token, server_id, tool, arguments, cls.data_class, cls.action)\n        except Exception as exc:\n            base_event.update(local_verdict(\n                \"P-CONTROL-FAIL-CLOSED\", \"Block\",\n                \"호출 예약 상태 저장소를 사용할 수 없어 실행하지 않았습니다.\", error=_root_cause(exc)))\n            return await _decision_payload(base_event, laps)"
         },
@@ -3279,10 +3279,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2633,
-          "end": 2650,
+          "start": 2640,
+          "end": 2657,
           "refs": [
-            2638
+            2645
           ],
           "code": "        if replay_key and cls.action in {\"w\", \"x\"}:\n            try:\n                kind, stored = await call_replay.lookup(user_token, replay_fingerprint, replay_key)\n            except Exception:\n                logging.getLogger(__name__).warning(\"replay lookup failed\", exc_info=True)\n                base_event.update(local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\",\n                                                \"이전 요청 결과 저장소를 확인할 수 없어 실행하지 않았습니다.\"))\n                return await _decision_payload(base_event, laps)\n            if kind == \"conflict\":\n                base_event.update(local_verdict(\"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON))\n                return await _decision_payload(base_event, laps)\n            if kind == \"replay\":\n                masked = list(stored[\"masked_types\"] or [])\n                base_event.update(local_verdict(\n                    \"POL-E-22\", \"Allow\", call_replay.REPLAY_REASON, result=stored[\"result\"], replayed=True,\n                    result_evidence={**response_evidence(stored[\"result\"], \"masked\" if masked else \"returned\", masked),\n                                     \"replay_of\": str(stored[\"request_id\"])}))\n                return await _decision_payload(base_event, laps)"
         },
@@ -3291,10 +3291,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2814,
-          "end": 2818,
+          "start": 2821,
+          "end": 2825,
           "refs": [
-            2817
+            2824
           ],
           "code": "        try:\n            result = await _policy(policy_input)\n        except Exception as exc:\n            result = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"OPA 정책 결정에 실패하여 기본 차단했습니다.\")\n            base_event[\"error\"] = _root_cause(exc)"
         },
@@ -3303,10 +3303,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2878,
-          "end": 2891,
+          "start": 2885,
+          "end": 2898,
           "refs": [
-            2883
+            2890
           ],
           "code": "        if result[\"decision\"] in {\"Allow\", \"Alert\", \"Restrict\"} and tool_review.get(\"consent\"):\n            try:\n                reason = await consent.missing(user_token, server_id, tool, cls.data_class, tool_review,\n                                               principal=principal)\n            except Exception as exc:\n                result = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"동의 요청을 확인할 수 없어 실행하지 않았습니다.\",\n                                       error=_root_cause(exc))\n            else:\n                if reason:\n                    result = local_verdict(\"P-CONSENT-001\", \"Block\", reason,\n                                           conditions={\"matched\": [\"tool_reviews.consent\"], \"violated\": [\"user_consents\"]})\n            base_event.update(result)\n            span.set_attribute(\"mcp.decision\", result[\"decision\"])\n            span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -3315,10 +3315,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2905,
-          "end": 2918,
+          "start": 2912,
+          "end": 2925,
           "refs": [
-            2909
+            2916
           ],
           "code": "        if result[\"decision\"] in {\"Allow\", \"Alert\", \"Restrict\"}:\n            try:\n                state, confirmation_id = await self_confirm.gate(user_token, cls, tool_review, arguments)\n            except Exception as exc:\n                result = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"본인 확인 상태를 확인할 수 없어 실행하지 않았습니다.\",\n                                       error=_root_cause(exc))\n            else:\n                if state in {\"pending\", \"mismatch\"}:\n                    result = local_verdict(self_confirm.POLICY_ID, \"Block\", self_confirm.REASON[state],\n                                           confirmation_id=confirmation_id, conflicts=[policy_basis])\n            if result[\"decision\"] == \"Block\":\n                base_event.update(result)\n                span.set_attribute(\"mcp.decision\", result[\"decision\"])\n                span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -3327,10 +3327,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3021,
-          "end": 3032,
+          "start": 3028,
+          "end": 3039,
           "refs": [
-            3023
+            3030
           ],
           "code": "            except (DispatchRejected, upstream.CredentialUnavailable) as exc:\n                base_event.update(exc.verdict if isinstance(exc, DispatchRejected) and exc.verdict else local_verdict(\n                    \"P-CONTROL-FAIL-CLOSED\", \"Block\",\n                    \"실행 직전 계약 또는 승인 재검증에 실패하여 도구 호출을 전달하지 않았습니다.\",\n                    upstream_attempted=False, error=str(exc),\n                ))\n                span.record_exception(RuntimeError(_root_cause(exc)))\n                # Record the drift now so the next call is refused up front.\n                try:\n                    await refresh_catalog(server_id)\n                except Exception:\n                    pass"
         },
@@ -3548,10 +3548,10 @@
           "rule": "MCP-OUTPUT-001",
           "function": "_upstream_failure",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2187,
-          "end": 2227,
+          "start": 2194,
+          "end": 2234,
           "refs": [
-            2203
+            2210
           ],
           "code": "def _upstream_failure(exc: Exception, event: dict) -> dict:\n    executed = bool(event.get(\"upstream_executed\"))\n    attempted = bool(event.get(\"upstream_attempted\"))\n    timed_out = False\n    pending = [exc]\n    seen = set()\n    while pending:\n        error = pending.pop()\n        if id(error) in seen:\n            continue\n        seen.add(id(error))\n        if getattr(error, 'local_policy', None):\n            return local_verdict(error.local_policy, 'Block', str(error), upstream_executed=executed,\n                                 upstream_attempted=attempted, result=None,\n                                 result_evidence={'disposition':'unknown' if attempted else 'not_executed'})\n        if isinstance(error, output_contract.WireRejected):\n            return local_verdict(\"MCP-OUTPUT-001\", \"Block\", \"협상된 출력 형식과 일치하지 않아 결과를 보류했습니다.\",\n                                 upstream_executed=True, upstream_attempted=True, result=None,\n                                 result_evidence={\"disposition\": \"withheld\"})\n        if isinstance(error, output_contract.OutputSchemaTooComplex):\n            return local_verdict(\"MCP-CATALOG-001\", \"Block\", \"도구 출력 스키마의 검사 한도를 초과했습니다.\",\n                                 upstream_executed=executed, upstream_attempted=attempted, result=None,\n                                 result_evidence={\"disposition\": \"withheld\" if executed else \"not_executed\"})\n        if isinstance(error, httpx.HTTPStatusError):\n            event[\"upstream_http_status\"] = error.response.status_code\n        if isinstance(error, (TimeoutError, httpx.TimeoutException)):\n            timed_out = True\n        if isinstance(error, DestinationBlocked):\n            return local_verdict(error.policy_id, \"Block\", str(error) if str(error) else \"연결 목적지 주소 검사에 실패하여 연결을 차단했습니다.\",\n                                 upstream_executed=executed, upstream_attempted=attempted, result=None,\n                                 result_evidence={\"disposition\": \"withheld\" if executed else \"unknown\" if attempted else \"not_executed\"},\n                                 error=_root_cause(error))\n        pending.extend(getattr(error, \"exceptions\", ()))\n        if error.__cause__ is not None:\n            pending.append(error.__cause__)\n    return local_verdict(\"MCP-UPSTREAM-001\", \"Block\",\n                         \"허용 후 MCP 처리를 완료하지 못했습니다. 실제 실행 여부는 하위 시스템 증거와 함께 확인해야 합니다.\",\n                         restrictions=event.get(\"restrictions\") or {}, exception=event.get(\"exception\"),\n                         upstream_executed=executed, upstream_attempted=attempted, result=None,\n                         result_evidence={\"disposition\": \"withheld\" if executed else \"unknown\" if attempted else \"not_executed\"},\n                         error=_root_cause(exc), error_kind=\"timeout\" if timed_out else None)"
         },
@@ -3560,10 +3560,10 @@
           "rule": "MCP-OUTPUT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3040,
-          "end": 3050,
+          "start": 3047,
+          "end": 3057,
           "refs": [
-            3043
+            3050
           ],
           "code": "            except ResultRejected as exc:\n                # The call did run upstream; only the answer is withheld.\n                base_event.update(local_verdict(\n                    \"MCP-OUTPUT-001\", \"Block\",\n                    \"upstream 결과가 출력 통제에 걸려 반환하지 않았습니다. 호출 자체는 실행됐습니다.\",\n                    restrictions=base_event.get(\"restrictions\") or {},\n                    exception=base_event.get(\"exception\"),\n                    upstream_executed=True, result=None, error=str(exc),\n                    result_evidence=exc.evidence or {\"disposition\": \"withheld\"},\n                ))\n                span.record_exception(RuntimeError(_root_cause(exc)))"
         },
@@ -3683,10 +3683,10 @@
           "rule": "P-INPUT-FIELD-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2687,
-          "end": 2690,
+          "start": 2694,
+          "end": 2697,
           "refs": [
-            2689
+            2696
           ],
           "code": "        if tool_review.get(\"inputs\") is not None and (outside := sorted(set(arguments) - set(tool_review[\"inputs\"]))):\n            base_event.update(local_verdict(\n                \"P-INPUT-FIELD-001\", \"Block\", f\"승인된 입력 항목 밖의 인자는 보내지 않습니다: {', '.join(outside[:10])}\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4152,10 +4152,10 @@
           "rule": "POL-E-09",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2695,
-          "end": 2703,
+          "start": 2702,
+          "end": 2710,
           "refs": [
-            2697
+            2704
           ],
           "code": "        try:\n            reason = file_scope.check(scope_spec, principal, cls, tool_row, arguments)\n            policy_id = \"POL-E-09\"\n            if not reason:\n                reason = await requester_acl.check(scope_spec, principal, cls, tool_row, arguments)\n                policy_id = \"POL-E-18\"\n        except Exception as exc:\n            reason, policy_id = \"요청 대상의 권한을 확인하지 못해 실행하지 않았습니다.\", \"POL-E-18\"\n            base_event[\"error\"] = _root_cause(exc)"
         },
@@ -4507,10 +4507,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2654,
-          "end": 2657,
+          "start": 2661,
+          "end": 2664,
           "refs": [
-            2656
+            2663
           ],
           "code": "        if len(json.dumps(arguments, ensure_ascii=False).encode()) > MAX_ARGUMENT_BYTES:\n            base_event.update(local_verdict(\n                \"P-INPUT-SCHEMA-001\", \"Block\", f\"도구 인자가 {MAX_ARGUMENT_BYTES // 1024}KB를 넘어 보내지 않았습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4519,10 +4519,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2660,
-          "end": 2663,
+          "start": 2667,
+          "end": 2670,
           "refs": [
-            2662
+            2669
           ],
           "code": "        if any(\"\\x00\" in value for value in _decoded_strings(arguments)):\n            base_event.update(local_verdict(\n                \"P-INPUT-SCHEMA-001\", \"Block\", \"도구 인자에 기록할 수 없는 NUL 문자가 있어 보내지 않았습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4531,10 +4531,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2668,
-          "end": 2672,
+          "start": 2675,
+          "end": 2679,
           "refs": [
-            2671
+            2678
           ],
           "code": "        if tool_row and tool_row.get(\"input_schema\") and tool_row[\"enabled\"]:\n            if not Draft202012Validator(tool_row[\"input_schema\"]).is_valid(arguments):\n                base_event.update(local_verdict(\n                    \"P-INPUT-SCHEMA-001\", \"Block\", \"도구 인자가 승인된 입력 형식과 다릅니다.\"))\n                return await _decision_payload(base_event, laps)"
         },
@@ -4727,10 +4727,10 @@
           "rule": "P-INPUT-FIELD-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2687,
-          "end": 2690,
+          "start": 2694,
+          "end": 2697,
           "refs": [
-            2689
+            2696
           ],
           "code": "        if tool_review.get(\"inputs\") is not None and (outside := sorted(set(arguments) - set(tool_review[\"inputs\"]))):\n            base_event.update(local_verdict(\n                \"P-INPUT-FIELD-001\", \"Block\", f\"승인된 입력 항목 밖의 인자는 보내지 않습니다: {', '.join(outside[:10])}\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4739,10 +4739,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2654,
-          "end": 2657,
+          "start": 2661,
+          "end": 2664,
           "refs": [
-            2656
+            2663
           ],
           "code": "        if len(json.dumps(arguments, ensure_ascii=False).encode()) > MAX_ARGUMENT_BYTES:\n            base_event.update(local_verdict(\n                \"P-INPUT-SCHEMA-001\", \"Block\", f\"도구 인자가 {MAX_ARGUMENT_BYTES // 1024}KB를 넘어 보내지 않았습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4751,10 +4751,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2660,
-          "end": 2663,
+          "start": 2667,
+          "end": 2670,
           "refs": [
-            2662
+            2669
           ],
           "code": "        if any(\"\\x00\" in value for value in _decoded_strings(arguments)):\n            base_event.update(local_verdict(\n                \"P-INPUT-SCHEMA-001\", \"Block\", \"도구 인자에 기록할 수 없는 NUL 문자가 있어 보내지 않았습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4763,10 +4763,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2668,
-          "end": 2672,
+          "start": 2675,
+          "end": 2679,
           "refs": [
-            2671
+            2678
           ],
           "code": "        if tool_row and tool_row.get(\"input_schema\") and tool_row[\"enabled\"]:\n            if not Draft202012Validator(tool_row[\"input_schema\"]).is_valid(arguments):\n                base_event.update(local_verdict(\n                    \"P-INPUT-SCHEMA-001\", \"Block\", \"도구 인자가 승인된 입력 형식과 다릅니다.\"))\n                return await _decision_payload(base_event, laps)"
         },
@@ -4850,10 +4850,10 @@
           "rule": "MCP-OUTPUT-001",
           "function": "_upstream_failure",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2187,
-          "end": 2227,
+          "start": 2194,
+          "end": 2234,
           "refs": [
-            2203
+            2210
           ],
           "code": "def _upstream_failure(exc: Exception, event: dict) -> dict:\n    executed = bool(event.get(\"upstream_executed\"))\n    attempted = bool(event.get(\"upstream_attempted\"))\n    timed_out = False\n    pending = [exc]\n    seen = set()\n    while pending:\n        error = pending.pop()\n        if id(error) in seen:\n            continue\n        seen.add(id(error))\n        if getattr(error, 'local_policy', None):\n            return local_verdict(error.local_policy, 'Block', str(error), upstream_executed=executed,\n                                 upstream_attempted=attempted, result=None,\n                                 result_evidence={'disposition':'unknown' if attempted else 'not_executed'})\n        if isinstance(error, output_contract.WireRejected):\n            return local_verdict(\"MCP-OUTPUT-001\", \"Block\", \"협상된 출력 형식과 일치하지 않아 결과를 보류했습니다.\",\n                                 upstream_executed=True, upstream_attempted=True, result=None,\n                                 result_evidence={\"disposition\": \"withheld\"})\n        if isinstance(error, output_contract.OutputSchemaTooComplex):\n            return local_verdict(\"MCP-CATALOG-001\", \"Block\", \"도구 출력 스키마의 검사 한도를 초과했습니다.\",\n                                 upstream_executed=executed, upstream_attempted=attempted, result=None,\n                                 result_evidence={\"disposition\": \"withheld\" if executed else \"not_executed\"})\n        if isinstance(error, httpx.HTTPStatusError):\n            event[\"upstream_http_status\"] = error.response.status_code\n        if isinstance(error, (TimeoutError, httpx.TimeoutException)):\n            timed_out = True\n        if isinstance(error, DestinationBlocked):\n            return local_verdict(error.policy_id, \"Block\", str(error) if str(error) else \"연결 목적지 주소 검사에 실패하여 연결을 차단했습니다.\",\n                                 upstream_executed=executed, upstream_attempted=attempted, result=None,\n                                 result_evidence={\"disposition\": \"withheld\" if executed else \"unknown\" if attempted else \"not_executed\"},\n                                 error=_root_cause(error))\n        pending.extend(getattr(error, \"exceptions\", ()))\n        if error.__cause__ is not None:\n            pending.append(error.__cause__)\n    return local_verdict(\"MCP-UPSTREAM-001\", \"Block\",\n                         \"허용 후 MCP 처리를 완료하지 못했습니다. 실제 실행 여부는 하위 시스템 증거와 함께 확인해야 합니다.\",\n                         restrictions=event.get(\"restrictions\") or {}, exception=event.get(\"exception\"),\n                         upstream_executed=executed, upstream_attempted=attempted, result=None,\n                         result_evidence={\"disposition\": \"withheld\" if executed else \"unknown\" if attempted else \"not_executed\"},\n                         error=_root_cause(exc), error_kind=\"timeout\" if timed_out else None)"
         },
@@ -4862,10 +4862,10 @@
           "rule": "MCP-OUTPUT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3040,
-          "end": 3050,
+          "start": 3047,
+          "end": 3057,
           "refs": [
-            3043
+            3050
           ],
           "code": "            except ResultRejected as exc:\n                # The call did run upstream; only the answer is withheld.\n                base_event.update(local_verdict(\n                    \"MCP-OUTPUT-001\", \"Block\",\n                    \"upstream 결과가 출력 통제에 걸려 반환하지 않았습니다. 호출 자체는 실행됐습니다.\",\n                    restrictions=base_event.get(\"restrictions\") or {},\n                    exception=base_event.get(\"exception\"),\n                    upstream_executed=True, result=None, error=str(exc),\n                    result_evidence=exc.evidence or {\"disposition\": \"withheld\"},\n                ))\n                span.record_exception(RuntimeError(_root_cause(exc)))"
         },
@@ -4874,10 +4874,10 @@
           "rule": "P-VOLUME-002",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2708,
-          "end": 2710,
+          "start": 2715,
+          "end": 2717,
           "refs": [
-            2709
+            2716
           ],
           "code": "        if cls.action == \"r\" and (reason := classify.bulk_read_reason(server_id, tool, arguments, MAX_RESULT_ITEMS)):\n            base_event.update(local_verdict(\"P-VOLUME-002\", \"Block\", reason))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4981,11 +4981,11 @@
           "rule": "POL-E-17",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2715,
-          "end": 2731,
+          "start": 2722,
+          "end": 2738,
           "refs": [
-            2727,
-            2730
+            2734,
+            2737
           ],
           "code": "        if cls.action == \"r\":\n            try:\n                if window_exception := await policy_exceptions.live(user_token, server_id, tool):\n                    window_limit = window_exception[\"limit\"]\n                    base_event[\"policy_exception\"] = {\"id\": window_exception[\"id\"]}\n            except Exception:\n                pass  # an unreadable exception table leaves the reviewed limit in force\n            try:\n                window_used = await volume.used(user_token, server_id, tool, window_minutes)\n            except Exception as exc:\n                window_used = None\n                if volume.fails_closed(cls.data_class):\n                    base_event.update(local_verdict(\"POL-E-17\", \"Block\", volume.UNAVAILABLE, error=_root_cause(exc)))\n                    return await _decision_payload(base_event, laps)\n            if window_used is not None and window_used >= window_limit:\n                base_event.update(local_verdict(\"POL-E-17\", \"Block\", volume.full_reason(window_used, window_limit, window_minutes)))\n                return await _decision_payload(base_event, laps)"
         },
@@ -4994,10 +4994,10 @@
           "rule": "POL-E-17",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3033,
-          "end": 3039,
+          "start": 3040,
+          "end": 3046,
           "refs": [
-            3036
+            3043
           ],
           "code": "            except VolumeRejected as exc:\n                # The call ran upstream; its answer is not handed over, and it adds nothing to the window.\n                base_event.update(local_verdict(\n                    \"POL-E-17\", \"Block\", exc.reason, restrictions=base_event.get(\"restrictions\") or {},\n                    upstream_executed=True, result=None, error=None,\n                    result_evidence=exc.evidence or {\"disposition\": \"withheld\"}))\n                span.record_exception(RuntimeError(_root_cause(exc)))"
         },
@@ -5107,10 +5107,10 @@
           "rule": "MCP-CREDENTIAL-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2606,
-          "end": 2613,
+          "start": 2613,
+          "end": 2620,
           "refs": [
-            2611
+            2618
           ],
           "code": "        if user_credentials.service_for(own_spec) and (await db.fetch_one(\n                \"SELECT 1 FROM mcp_servers WHERE id=%s AND COALESCE(lifecycle,'OPERATING')='OPERATING'\", (server_id,))):\n            if await upstream.missing_connection(own_spec, user_token):\n                label = user_credentials.service_for(own_spec)[\"label\"]\n                base_event.update(local_verdict(\n                    \"MCP-CREDENTIAL-001\", \"Block\",\n                    f\"{label} 계정 연결이 없거나 만료되어 호출하지 않았습니다. MINT 콘솔 『내 연결』에서 {label} 계정을 연결하세요.\"))\n                return await _decision_payload(base_event, laps)"
         },
@@ -5119,11 +5119,11 @@
           "rule": "POL-E-18",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2695,
-          "end": 2703,
+          "start": 2702,
+          "end": 2710,
           "refs": [
-            2700,
-            2702
+            2707,
+            2709
           ],
           "code": "        try:\n            reason = file_scope.check(scope_spec, principal, cls, tool_row, arguments)\n            policy_id = \"POL-E-09\"\n            if not reason:\n                reason = await requester_acl.check(scope_spec, principal, cls, tool_row, arguments)\n                policy_id = \"POL-E-18\"\n        except Exception as exc:\n            reason, policy_id = \"요청 대상의 권한을 확인하지 못해 실행하지 않았습니다.\", \"POL-E-18\"\n            base_event[\"error\"] = _root_cause(exc)"
         },
@@ -5287,10 +5287,10 @@
           "rule": "P-HIGH-IMPACT-001",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 1951,
-          "end": 1956,
+          "start": 1958,
+          "end": 1963,
           "refs": [
-            1956
+            1963
           ],
           "code": "    if impact.get(\"high_impact\") or pac_payload.get(\"impact_scope_sha256\"):\n        approved = await db.fetch_one(\"SELECT * FROM approvals WHERE id=%s\", (approval_id,)) if approval_id else None\n        if not (high_impact.bound(approved, pac_payload, impact, canonical_hash)\n                and high_impact.live(approved, datetime.now(UTC))):\n            raise DispatchRejected(\"Human approval required\", local_verdict(\n                \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 개별 승인이 없습니다.\"))"
         },
@@ -5299,10 +5299,10 @@
           "rule": "P-HIGH-IMPACT-001",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2063,
-          "end": 2116,
+          "start": 2070,
+          "end": 2123,
           "refs": [
-            2096
+            2103
           ],
           "code": "            if problem is None:\n                stage = \"intent\"\n                # The last transaction before the send: past this line a cutover or a\n                # revocation no longer stops this call, so it is on record that it may have gone out.\n                async def recheck(connection):\n                    return await _dispatch_flow_recheck(connection, principal, server_id,\n                                                        dispatch_state[\"policy_input\"], pac_payload[\"arguments\"])\n                try:\n                    refused = await dispatch.record(dispatch_state[\"request_id\"], dispatch_state[\"action\"], approval_id,\n                                                     recheck=recheck,\n                                                     idempotency_key=pac_payload.get(\"idempotency_key\"))\n                except Exception:\n                    refused = \"control\"\n                if refused == \"control\":\n                    problem, blocked_verdict = \"Final dispatch checks unavailable\", local_verdict(\n                        \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"전송 직전 확인을 완료하지 못해 실행을 차단했습니다.\")\n                elif refused == \"terminated\":\n                    problem, blocked_verdict = \"Server entered termination before dispatch\", local_verdict(\n                        \"MCP-DECOMM-001\", \"Block\", \"종료·폐기 절차에 들어간 이용 관계입니다. 실행하지 않습니다.\")\n                elif refused == \"principal\":\n                    problem, blocked_verdict = \"Principal was revoked before dispatch\", local_verdict(\n                        \"P-INPUT-001\", \"Block\", \"활성 상태의 등록 계정이 아닙니다.\")\n                elif refused == \"suspended\":\n                    problem, blocked_verdict = \"Server suspended before dispatch\", local_verdict(\n                        \"MCP-REGISTRY-002\", \"Block\", \"자동 중지된 서버입니다.\")\n                elif refused == \"user-suspended\":\n                    problem, blocked_verdict = \"Use suspended before dispatch\", local_verdict(\n                        \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\")\n                elif refused == \"contract\":\n                    problem, blocked_verdict = \"Tool restricted before dispatch\", local_verdict(\n                        \"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")\n                elif refused == \"impact\":\n                    problem, blocked_verdict = \"Human approval changed before dispatch\", local_verdict(\n                        \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 승인 또는 심사 범위가 유효하지 않습니다.\")\n                elif refused == \"consent\":\n                    problem, blocked_verdict = \"Consent changed before dispatch\", local_verdict(\n                        \"P-CONSENT-001\", \"Block\", \"이 도구의 데이터 이용에 유효한 사용자 동의가 없습니다.\")\n                elif refused == \"flow\":\n                    problem, blocked_verdict = \"Flow sources changed before dispatch\", local_verdict(\n                        \"P-FLOW-001\", \"Block\", \"중요정보 열람 이력이 변경되어 다시 판정해야 합니다.\")\n                elif refused == \"approval\":\n                    problem = \"Approval expired or was withdrawn before execution\"\n                elif refused == \"key-conflict\":\n                    problem, blocked_verdict = \"Idempotency key conflict at dispatch\", local_verdict(\n                        \"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON)\n                elif refused in {\"duplicate\", \"duplicate-uncertain\", \"duplicate-completed\"}:\n                    reason = {\"duplicate\": dispatch.IN_PROGRESS_REASON,\n                              \"duplicate-uncertain\": dispatch.UNCERTAIN_REASON,\n                              \"duplicate-completed\": dispatch.COMPLETED_REASON}[refused]\n                    problem, blocked_verdict = \"Duplicate write at dispatch\", local_verdict(\n                        \"P-RATE-003\", \"Block\", reason)\n                elif refused:\n                    problem = \"call reservation expired before dispatch\"\n                laps.lap(\"intent\")"
         },
@@ -5311,10 +5311,10 @@
           "rule": "P-HIGH-IMPACT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2893,
-          "end": 2901,
+          "start": 2900,
+          "end": 2908,
           "refs": [
-            2897
+            2904
           ],
           "code": "        if (tool_review.get(\"high_impact\") or payload.get(\"impact_scope_sha256\")) and result[\"decision\"] != \"Block\":\n            approved = await db.fetch_one(\"SELECT * FROM approvals WHERE id=%s\", (approval_id,)) if approval_id else None\n            if not (high_impact.bound(approved, payload, tool_review, canonical_hash)\n                    and high_impact.live(approved, datetime.now(UTC))):\n                result = local_verdict(\"P-HIGH-IMPACT-001\", \"Approval\", \"중대 영향 호출은 개별 사람 승인이 필요합니다.\",\n                                       conflicts=[policy_basis])\n                base_event.update(result)\n                span.set_attribute(\"mcp.decision\", result[\"decision\"])\n                span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -5550,10 +5550,10 @@
           "rule": "POL-E-22",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2063,
-          "end": 2116,
+          "start": 2070,
+          "end": 2123,
           "refs": [
-            2107
+            2114
           ],
           "code": "            if problem is None:\n                stage = \"intent\"\n                # The last transaction before the send: past this line a cutover or a\n                # revocation no longer stops this call, so it is on record that it may have gone out.\n                async def recheck(connection):\n                    return await _dispatch_flow_recheck(connection, principal, server_id,\n                                                        dispatch_state[\"policy_input\"], pac_payload[\"arguments\"])\n                try:\n                    refused = await dispatch.record(dispatch_state[\"request_id\"], dispatch_state[\"action\"], approval_id,\n                                                     recheck=recheck,\n                                                     idempotency_key=pac_payload.get(\"idempotency_key\"))\n                except Exception:\n                    refused = \"control\"\n                if refused == \"control\":\n                    problem, blocked_verdict = \"Final dispatch checks unavailable\", local_verdict(\n                        \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"전송 직전 확인을 완료하지 못해 실행을 차단했습니다.\")\n                elif refused == \"terminated\":\n                    problem, blocked_verdict = \"Server entered termination before dispatch\", local_verdict(\n                        \"MCP-DECOMM-001\", \"Block\", \"종료·폐기 절차에 들어간 이용 관계입니다. 실행하지 않습니다.\")\n                elif refused == \"principal\":\n                    problem, blocked_verdict = \"Principal was revoked before dispatch\", local_verdict(\n                        \"P-INPUT-001\", \"Block\", \"활성 상태의 등록 계정이 아닙니다.\")\n                elif refused == \"suspended\":\n                    problem, blocked_verdict = \"Server suspended before dispatch\", local_verdict(\n                        \"MCP-REGISTRY-002\", \"Block\", \"자동 중지된 서버입니다.\")\n                elif refused == \"user-suspended\":\n                    problem, blocked_verdict = \"Use suspended before dispatch\", local_verdict(\n                        \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\")\n                elif refused == \"contract\":\n                    problem, blocked_verdict = \"Tool restricted before dispatch\", local_verdict(\n                        \"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")\n                elif refused == \"impact\":\n                    problem, blocked_verdict = \"Human approval changed before dispatch\", local_verdict(\n                        \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 승인 또는 심사 범위가 유효하지 않습니다.\")\n                elif refused == \"consent\":\n                    problem, blocked_verdict = \"Consent changed before dispatch\", local_verdict(\n                        \"P-CONSENT-001\", \"Block\", \"이 도구의 데이터 이용에 유효한 사용자 동의가 없습니다.\")\n                elif refused == \"flow\":\n                    problem, blocked_verdict = \"Flow sources changed before dispatch\", local_verdict(\n                        \"P-FLOW-001\", \"Block\", \"중요정보 열람 이력이 변경되어 다시 판정해야 합니다.\")\n                elif refused == \"approval\":\n                    problem = \"Approval expired or was withdrawn before execution\"\n                elif refused == \"key-conflict\":\n                    problem, blocked_verdict = \"Idempotency key conflict at dispatch\", local_verdict(\n                        \"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON)\n                elif refused in {\"duplicate\", \"duplicate-uncertain\", \"duplicate-completed\"}:\n                    reason = {\"duplicate\": dispatch.IN_PROGRESS_REASON,\n                              \"duplicate-uncertain\": dispatch.UNCERTAIN_REASON,\n                              \"duplicate-completed\": dispatch.COMPLETED_REASON}[refused]\n                    problem, blocked_verdict = \"Duplicate write at dispatch\", local_verdict(\n                        \"P-RATE-003\", \"Block\", reason)\n                elif refused:\n                    problem = \"call reservation expired before dispatch\"\n                laps.lap(\"intent\")"
         },
@@ -5562,11 +5562,11 @@
           "rule": "POL-E-22",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2633,
-          "end": 2650,
+          "start": 2640,
+          "end": 2657,
           "refs": [
-            2642,
-            2647
+            2649,
+            2654
           ],
           "code": "        if replay_key and cls.action in {\"w\", \"x\"}:\n            try:\n                kind, stored = await call_replay.lookup(user_token, replay_fingerprint, replay_key)\n            except Exception:\n                logging.getLogger(__name__).warning(\"replay lookup failed\", exc_info=True)\n                base_event.update(local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\",\n                                                \"이전 요청 결과 저장소를 확인할 수 없어 실행하지 않았습니다.\"))\n                return await _decision_payload(base_event, laps)\n            if kind == \"conflict\":\n                base_event.update(local_verdict(\"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON))\n                return await _decision_payload(base_event, laps)\n            if kind == \"replay\":\n                masked = list(stored[\"masked_types\"] or [])\n                base_event.update(local_verdict(\n                    \"POL-E-22\", \"Allow\", call_replay.REPLAY_REASON, result=stored[\"result\"], replayed=True,\n                    result_evidence={**response_evidence(stored[\"result\"], \"masked\" if masked else \"returned\", masked),\n                                     \"replay_of\": str(stored[\"request_id\"])}))\n                return await _decision_payload(base_event, laps)"
         },
@@ -6862,10 +6862,10 @@
           "rule": "POL-O-09",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2002,
-          "end": 2006,
+          "start": 2009,
+          "end": 2013,
           "refs": [
-            2004
+            2011
           ],
           "code": "            if problem is None and moved:\n                problem = \"MCP server version changed before execution\"\n                blocked_verdict = local_verdict(\"POL-O-09\", \"Block\", f\"승인 기준과 달라진 서버입니다({moved}). 관리자가 변경 내용을 검토해 승인하기 전에는 사용할 수 없습니다.\")\n            elif problem:\n                blocked_verdict = local_verdict(\"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")"
         },
@@ -6874,10 +6874,10 @@
           "rule": "POL-O-09",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2774,
-          "end": 2778,
+          "start": 2781,
+          "end": 2785,
           "refs": [
-            2776
+            2783
           ],
           "code": "        if contract.get(\"baseline_changes\"):\n            base_event.update(local_verdict(\n                \"POL-O-09\", \"Block\",\n                f\"승인 기준과 달라진 서버입니다({' / '.join(contract.get('baseline_changes'))}). 관리자가 변경 내용을 검토해 승인하기 전에는 이 서버를 사용할 수 없습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -7624,10 +7624,10 @@
           "rule": "P-SUSPEND-001",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2063,
-          "end": 2116,
+          "start": 2070,
+          "end": 2123,
           "refs": [
-            2090
+            2097
           ],
           "code": "            if problem is None:\n                stage = \"intent\"\n                # The last transaction before the send: past this line a cutover or a\n                # revocation no longer stops this call, so it is on record that it may have gone out.\n                async def recheck(connection):\n                    return await _dispatch_flow_recheck(connection, principal, server_id,\n                                                        dispatch_state[\"policy_input\"], pac_payload[\"arguments\"])\n                try:\n                    refused = await dispatch.record(dispatch_state[\"request_id\"], dispatch_state[\"action\"], approval_id,\n                                                     recheck=recheck,\n                                                     idempotency_key=pac_payload.get(\"idempotency_key\"))\n                except Exception:\n                    refused = \"control\"\n                if refused == \"control\":\n                    problem, blocked_verdict = \"Final dispatch checks unavailable\", local_verdict(\n                        \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"전송 직전 확인을 완료하지 못해 실행을 차단했습니다.\")\n                elif refused == \"terminated\":\n                    problem, blocked_verdict = \"Server entered termination before dispatch\", local_verdict(\n                        \"MCP-DECOMM-001\", \"Block\", \"종료·폐기 절차에 들어간 이용 관계입니다. 실행하지 않습니다.\")\n                elif refused == \"principal\":\n                    problem, blocked_verdict = \"Principal was revoked before dispatch\", local_verdict(\n                        \"P-INPUT-001\", \"Block\", \"활성 상태의 등록 계정이 아닙니다.\")\n                elif refused == \"suspended\":\n                    problem, blocked_verdict = \"Server suspended before dispatch\", local_verdict(\n                        \"MCP-REGISTRY-002\", \"Block\", \"자동 중지된 서버입니다.\")\n                elif refused == \"user-suspended\":\n                    problem, blocked_verdict = \"Use suspended before dispatch\", local_verdict(\n                        \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\")\n                elif refused == \"contract\":\n                    problem, blocked_verdict = \"Tool restricted before dispatch\", local_verdict(\n                        \"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")\n                elif refused == \"impact\":\n                    problem, blocked_verdict = \"Human approval changed before dispatch\", local_verdict(\n                        \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 승인 또는 심사 범위가 유효하지 않습니다.\")\n                elif refused == \"consent\":\n                    problem, blocked_verdict = \"Consent changed before dispatch\", local_verdict(\n                        \"P-CONSENT-001\", \"Block\", \"이 도구의 데이터 이용에 유효한 사용자 동의가 없습니다.\")\n                elif refused == \"flow\":\n                    problem, blocked_verdict = \"Flow sources changed before dispatch\", local_verdict(\n                        \"P-FLOW-001\", \"Block\", \"중요정보 열람 이력이 변경되어 다시 판정해야 합니다.\")\n                elif refused == \"approval\":\n                    problem = \"Approval expired or was withdrawn before execution\"\n                elif refused == \"key-conflict\":\n                    problem, blocked_verdict = \"Idempotency key conflict at dispatch\", local_verdict(\n                        \"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON)\n                elif refused in {\"duplicate\", \"duplicate-uncertain\", \"duplicate-completed\"}:\n                    reason = {\"duplicate\": dispatch.IN_PROGRESS_REASON,\n                              \"duplicate-uncertain\": dispatch.UNCERTAIN_REASON,\n                              \"duplicate-completed\": dispatch.COMPLETED_REASON}[refused]\n                    problem, blocked_verdict = \"Duplicate write at dispatch\", local_verdict(\n                        \"P-RATE-003\", \"Block\", reason)\n                elif refused:\n                    problem = \"call reservation expired before dispatch\"\n                laps.lap(\"intent\")"
         },
@@ -7636,10 +7636,10 @@
           "rule": "P-SUSPEND-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2599,
-          "end": 2602,
+          "start": 2606,
+          "end": 2609,
           "refs": [
-            2601
+            2608
           ],
           "code": "        if principal.get(\"server_suspended\"):\n            base_event.update(local_verdict(\n                \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },

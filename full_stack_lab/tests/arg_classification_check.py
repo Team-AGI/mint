@@ -28,3 +28,14 @@ for key in NOT_ADDRESS:
     assert not ADDRESS_ARG.search(key), key
 
 print(f'{{"title": "argument classification", "checks": {len(EXEC) + 3 + len(ADDRESS) + len(NOT_ADDRESS)}}}')
+
+# Tool names without declared hints: local analysis reads, deletion ranks with send/run, the rest writes.
+from app.core import suggested_action  # noqa: E402
+
+NAMED = {"decompile_function": "r", "disassemble": "r", "gen_callgraph": "r", "search_strings": "r", "list_exports": "r",
+         "analyzeBinary": "r", "rename_function": "w", "import_binary": "w", "set_comment": "w", "save": "w",
+         "delete_project_binary": "x", "removeItem": "x", "generate_image": "w"}
+for tool_name, expected in NAMED.items():
+    assert suggested_action(None, tool_name) == expected, (tool_name, suggested_action(None, tool_name))
+assert suggested_action({"readOnlyHint": False, "destructiveHint": False}, "decompile_function") == "w"
+print(f'{{"title": "tool name classification", "checks": {len(NAMED) + 1}}}')

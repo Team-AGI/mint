@@ -19,7 +19,7 @@ CHECKS = Checks("QA-SA 3차 수정")
 async def main() -> int:
     await apply_schema()
     for name, expected in (("list_notes", "r"), ("get_note", "r"), ("searchNotes", "r"), ("resolve-library-id", "r"),
-                           ("add_note", "w"), ("delete_note", "w"), ("update_note", "w"), ("listing_maker", "w")):
+                           ("add_note", "w"), ("delete_note", "x"), ("update_note", "w"), ("listing_maker", "w")):
         CHECKS.ok(f"행위 제안 {name} → {expected}", core.suggested_action(None, name) == expected)
     CHECKS.ok("행위 힌트가 있으면 이름보다 힌트", core.suggested_action({"readOnlyHint": False, "destructiveHint": True}, "get_x") == "x"
               and core.suggested_action({"read_only_hint": True}, "add_x") == "r")

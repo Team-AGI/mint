@@ -59,7 +59,7 @@ const source = readFileSync(new URL("../gateway/app/agent_static/console.js", im
 
 test("the menu has the five groups, settings at the bottom and no separate inbox or termination page", () => {
   const pages = source.slice(source.indexOf("const PAGES = ["), source.indexOf("];", source.indexOf("const PAGES = [")));
-  assert.deepEqual([...new Set([...pages.matchAll(/group: "([^"]+)"/g)].map((m) => m[1]))], ["홈", "MCP", "통제", "기록", "사람·엔드포인트", "관리"]);
+  assert.deepEqual([...new Set([...pages.matchAll(/group: "([^"]+)"/g)].map((m) => m[1]))], ["홈", "기록", "통제", "MCP", "사람·엔드포인트", "관리"]);
   assert.match(pages, /id: "settings", label: "설정", group: "관리"/);
   assert.doesNotMatch(pages, /id: "inbox"|id: "termination"/);
 });

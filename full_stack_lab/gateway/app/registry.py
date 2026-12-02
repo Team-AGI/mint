@@ -211,8 +211,11 @@ async def sync() -> dict:
         console_reviews = (spec.get("tool_reviews") or {}) if server_id in registered["servers"] and server_id not in reviewed_ids else None
         # Every advertised tool gets a row, approved or not: an unapproved tool that
         # appears or disappears is still a change to the contract.
+        from .core import suggested_action  # lazy: core imports registry
         for name in sorted(set(approved) | set(pinned_tools)):
-            action = approved.get(name, "x")
+            # An unapproved tool stays disabled; its row shows what the tool does, not a placeholder risk class.
+            entry = pinned_tools.get(name)
+            action = approved.get(name) or suggested_action((entry or {}).get("annotations") if isinstance(entry, dict) else None, name)
             enabled = (name in approved and (console_reviews is None or name in console_reviews)
                        and name not in (spec.get("blocked_tools") or []))
             review = (spec.get("tool_reviews") or {}).get(name)
