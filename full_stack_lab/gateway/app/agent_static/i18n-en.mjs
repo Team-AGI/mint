@@ -2106,6 +2106,7 @@ export const EN = {
   "유형별 대기 건수": "Waiting count by type",
   "대기 중": "Waiting",
   "최근 호출 없음": "No recent calls",
+  "정책 판정 기록": "Policy decision records",
   "같은 사용자·서버 최근 호출": "Recent calls by this user on this server",
   "전송 시각": "Sent at",
   "호출 기록 보기": "View call record",

@@ -924,6 +924,15 @@ async def register_server(request: dict, actor: str) -> dict:
                     "allowed_resources": []}
     async with REGISTER_LOCK:
         doc = registry.runtime()
+        if previous := doc["servers"].get(server_id):
+            # Registering a live id again (provisional to formal approval) rebuilds the spec from the approval;
+            # what an administrator changed after approval stays unless the new approval dropped the tool.
+            for name, item in tool_reviews.items():
+                for key in ("window_document_limit", "window_minutes", "confirm"):
+                    if key not in item and key in ((previous.get("tool_reviews") or {}).get(name) or {}):
+                        item[key] = previous["tool_reviews"][name][key]
+            if kept := sorted(set(previous.get("blocked_tools") or []) & set(spec["tools"])):
+                spec["blocked_tools"] = kept
         doc["servers"][server_id] = spec
         doc["contracts"][server_id] = contract
         doc["usage_relationships"] = [r for r in doc["usage_relationships"] if r["id"] != relationship["id"]] + [relationship]
@@ -1036,6 +1045,10 @@ async def review_tool_scopes(server_id: str, reviews: dict, actor: str) -> dict:
                 review.check_inputs(name, pinned.get(name) or spec["parameter_constraints"].get(name) or {}, item["inputs"])
         if spec.get('local'):
             await local_jobs.quiesce(server_id=server_id)
+        for name, item in normalized.items():
+            for key in ("window_document_limit", "window_minutes", "confirm"):
+                if key not in item and key in ((spec.get("tool_reviews") or {}).get(name) or {}):
+                    item[key] = spec["tool_reviews"][name][key]
         spec["tool_reviews"] = {**(spec.get("tool_reviews") or {}), **normalized}
         if spec.get("constraints_derived"):
             # New destinations move the address patterns with them.

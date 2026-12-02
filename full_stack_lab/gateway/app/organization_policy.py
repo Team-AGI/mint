@@ -39,7 +39,10 @@ def catalog() -> dict:
 
 
 def _override_items(rows: list[tuple[str, str, str]], limit: int = 50) -> dict:
-    return {"count": len(rows), "items": [{"server_id": s, "tool": t, "value": v} for s, t, v in rows[:limit]]}
+    from . import registry
+
+    return {"count": len(rows), "items": [{"server_id": s, "server_name": (registry.server(s) or {}).get("display_name") or s,
+                                           "tool": t, "value": v} for s, t, v in rows[:limit]]}
 
 
 def _scope_label(review: dict, blocked: bool) -> str:
