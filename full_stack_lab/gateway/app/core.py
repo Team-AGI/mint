@@ -556,6 +556,8 @@ async def bootstrap() -> None:
     await disposal.capture_existing()
     await disposal.reconcile()
     await policy_ledger(refresh=True)
+    from . import tunable_settings  # imports core
+    await tunable_settings.load()
     if POLICY_PATH.exists():
         files = [path for path in (POLICY_PATH.parent / name for name in POLICY_BUNDLE) if path.exists()]
         bundle = hashlib.sha256()
@@ -1101,7 +1103,8 @@ async def approve_tool(server_id: str, tool: str, reason: str, actor: str) -> di
         pinned = ((doc["contracts"].get(server_id) or {}).get("tools") or {}).get(tool)
         intake = await db.fetch_one("SELECT * FROM mcp_intake_requests WHERE id=%s::uuid", (spec["intake_id"],))
         proposal = ((intake or {}).get("evidence") or {}).get("approval_proposal") or {}
-        reviewed = next((t for t in (proposal.get("catalog") or {}).get("tools") or [] if t.get("name") == tool), None)
+        reviewed = (spec.get("reviewed_definitions") or {}).get(tool) or next(
+            (t for t in (proposal.get("catalog") or {}).get("tools") or [] if t.get("name") == tool), None)
         if not pinned or not reviewed or not registry.review_matches(pinned, reviewed):
             raise ValueError(f"{tool}: 승인 검토 때 확인한 도구 정의가 아닙니다. 새 도입 신청에서 검토하세요.")
         await review.require_independent("tool-approve", "server", server_id, actor, intake["submitted_by"])
@@ -1121,6 +1124,168 @@ async def approve_tool(server_id: str, tool: str, reason: str, actor: str) -> di
                               reason=reason, scope={"tool": tool, "action": action, "confirm": action == "x"})
     await tool_sunset.approve_review(server_id, [tool], actor)
     return {"server_id": server_id, "tool": tool, "action": action, "confirm": action == "x"}
+
+
+REVISION_DECISIONS = {"changed-approved": {"adopt", "keep"}, "changed": {"pin", "approve", "keep"},
+                      "added": {"pin", "approve", "keep"}, "removed": {"drop", "keep"}}
+RANK = "rwx"
+
+
+def _definition(tool: dict) -> dict:
+    return {key: tool.get(key) for key in ("name", "description", "input_schema", "output_schema", "annotations")}
+
+
+async def _reviewed_definitions(spec: dict) -> dict:
+    """The definition each tool was last reviewed on: a later adoption, else the approval screen's catalog."""
+    intake = await db.fetch_one("SELECT evidence FROM mcp_intake_requests WHERE id=%s::uuid", (spec["intake_id"],))
+    proposal = ((intake or {}).get("evidence") or {}).get("approval_proposal") or {}
+    return {**{t["name"]: t for t in (proposal.get("catalog") or {}).get("tools") or [] if t.get("name")},
+            **(spec.get("reviewed_definitions") or {})}
+
+
+async def revision_changes(server_id: str) -> dict:
+    """What a remote server now advertises against what was approved, tool by tool (the candidate revision).
+
+    Read live, so the review shows what a client would get now; the catalog hash goes back with the decision
+    and a server that changed again in between is refused rather than approved unseen."""
+    spec = (registry.runtime()["servers"] or {}).get(server_id)
+    if not spec or not spec.get("intake_id"):
+        raise LookupError(server_id)
+    if spec.get("local"):
+        raise ValueError("PC에서 실행하는 서버는 PC 실행기가 호출마다 정의를 대조합니다.")
+    discovered = await _discover(server_id)
+    observed = {t["name"]: t for t in discovered["tools"]}
+    rows = {r["name"]: r for r in await db.fetch_all("SELECT * FROM mcp_tools WHERE server_id=%s", (server_id,))}
+    reviewed = await _reviewed_definitions(spec)
+    changes = []
+    for name in sorted(set(observed) | set(rows)):
+        tool, row, current = observed.get(name), rows.get(name), spec["tools"].get(name)
+        if tool is None:
+            changes.append({"tool": name, "change": "removed", "approved": bool(current), "action_now": current})
+            continue
+        if row is None or row.get("approved_schema_hash") is None:
+            kind, fields = "added", []
+        else:
+            fields = [label for label, same in (
+                ("description", row["approved_description_hash"] == canonical_hash(tool["description"])),
+                ("schema", row["approved_schema_hash"] == canonical_hash(tool["input_schema"])),
+                ("output_schema", output_contract.matches(row, tool.get("output_schema")))) if not same]
+            if not fields:
+                continue
+            kind = "changed-approved" if current else "changed"
+        old = reviewed.get(name)
+        suggested = suggested_action(tool.get("annotations"), name)
+        before = suggested_action(old.get("annotations"), name) if old else None
+        # A class the reviewer set stays unless the server's own hints now claim more than they did.
+        action = current if current and RANK.index(suggested) <= RANK.index(before or current) else suggested
+        changes.append({"tool": name, "change": kind, "fields": fields, "approved": bool(current), "action_now": current,
+                        "action": action, "poisoning": poisoning.findings(tool),
+                        "old": {"description": (old or {}).get("description"), "input_schema": (old or {}).get("input_schema")},
+                        "new": {"description": tool.get("description"), "input_schema": tool.get("input_schema")}})
+    return {"server_id": server_id, "version": discovered["version"], "catalog_hash": canonical_hash(discovered["tools"]),
+            "changes": changes, "observed": observed}
+
+
+async def adopt_revision(server_id: str, catalog_hash: str, decisions: dict, actions: dict, reason: str,
+                         poisoning_ack: bool, actor: str) -> dict:
+    """Takes an administrator's tool-by-tool decision on a changed remote server, under the same server id.
+
+    adopt: an approved tool's new definition replaces the approved one (the per-call contract follows).
+    approve: a new or unapproved tool opens with a scope review, as at intake. pin: its definition is recorded
+    but it stays unapproved. drop: a tool the server no longer offers leaves the approval. keep: nothing
+    changes, so a changed approved tool stays blocked by MCP-CATALOG-001."""
+    reason = (reason or "").strip()
+    if not 4 <= len(reason) <= 500:
+        raise ValueError("검토 사유를 4자 이상 500자 이하로 적으세요.")
+    async with REGISTER_LOCK:
+        view = await revision_changes(server_id)
+        if view["catalog_hash"] != catalog_hash:
+            raise ValueError("검토 화면을 연 뒤 서버의 도구 정의가 또 바뀌었습니다. 다시 열어 확인하세요.")
+        by_tool = {c["tool"]: c for c in view["changes"]}
+        unknown = sorted(set(decisions) - set(by_tool))
+        if unknown:
+            raise ValueError(f"바뀐 도구가 아닙니다: {', '.join(unknown)}")
+        for name, decision in decisions.items():
+            if decision not in REVISION_DECISIONS[by_tool[name]["change"]]:
+                raise ValueError(f"{name}: 이 변경에 쓸 수 없는 결정입니다({decision}).")
+            if name in actions and (decision not in {"adopt", "approve"}
+                                    or RANK.index(actions[name]) > RANK.index(by_tool[name]["action"])):
+                raise ValueError(f"{name}: 도구 분류는 제안값 이하로만 바꿀 수 있습니다.")
+        opened = {n for n, d in decisions.items() if d in {"adopt", "approve", "pin"}}
+        flagged = sorted(n for n in opened if by_tool[n].get("poisoning"))
+        if flagged and not poisoning_ack:
+            raise ValueError(f"설명에 지시성 문구가 있는 도구입니다. 확인했다고 표시하세요: {', '.join(flagged)}")
+        spec = registry.runtime()["servers"][server_id]
+        intake = await db.fetch_one("SELECT * FROM mcp_intake_requests WHERE id=%s::uuid", (spec["intake_id"],))
+        await review.require_independent("revision-adopt", "server", server_id, actor, intake["submitted_by"])
+        doc = registry.runtime()
+        spec, contract = doc["servers"][server_id], doc["contracts"].setdefault(server_id, {}).setdefault("tools", {})
+        reviewed_defs = spec.setdefault("reviewed_definitions", {})
+        constraints = spec.setdefault("parameter_constraints", {})
+        applied = {}
+        for name, decision in sorted(decisions.items()):
+            change = by_tool[name]
+            if decision == "keep":
+                continue
+            if decision == "drop":
+                for key in ("tools", "tool_reviews", "parameter_constraints", "reviewed_definitions", "poisoning_review"):
+                    (spec.get(key) or {}).pop(name, None)
+                spec["blocked_tools"] = [t for t in spec.get("blocked_tools") or [] if t != name]
+                contract.pop(name, None)
+                applied[name] = {"decision": decision, "change": change["change"]}
+                continue
+            tool = view["observed"][name]
+            contract[name] = registry.tool_hashes(tool)
+            reviewed_defs[name] = _definition(tool)
+            if change.get("poisoning"):
+                spec.setdefault("poisoning_review", {})[name] = registry.tool_hashes(tool)
+            action = actions.get(name, change["action"])
+            addressed = {name} if review.has_address_argument(tool.get("input_schema")) else set()
+            fresh = intake_proposal.tool_reviews(intake, [tool], addressed)[name]
+            if decision == "adopt":
+                item = dict((spec.get("tool_reviews") or {}).get(name) or fresh)
+                old_inputs = set(((change["old"] or {}).get("input_schema") or {}).get("properties") or {})
+                new_inputs = list((tool.get("input_schema") or {}).get("properties") or {})
+                # A review that allowed every argument keeps allowing every argument of the new schema; a narrowed
+                # one keeps only the arguments that still exist.
+                item["inputs"] = (new_inputs if item.get("inputs") is None or set(item["inputs"]) == old_inputs
+                                  else [i for i in item["inputs"] if i in new_inputs])
+                if action == "x" and change["action_now"] != "x":
+                    item["confirm"] = True
+                normalized = review.normalize_tool_reviews({name: action}, {name: item}, actor)
+            elif decision == "approve":
+                item = {**fresh, **({"confirm": True} if action == "x" else {})}
+                normalized = review.normalize_tool_reviews({name: action}, {name: item}, actor)
+            else:
+                applied[name] = {"decision": decision, "change": change["change"], "to": contract[name]}
+                continue
+            spec["tools"] = dict(sorted({**spec["tools"], name: action}.items()))
+            spec["tool_reviews"] = {**(spec.get("tool_reviews") or {}), **normalized}
+            constraints[name] = review.derived_constraints({name: tool}, normalized)[name]
+            applied[name] = {"decision": decision, "change": change["change"], "action": action, "to": contract[name]}
+        doc["history"].append({"type": "revision-adopted", "server_id": server_id, "catalog_hash": catalog_hash,
+                               "tools": applied, "actor": actor, "at": datetime.now(UTC).isoformat(timespec="seconds")})
+        registry.save_runtime(doc)
+        await registry.sync()
+        for name, item in applied.items():
+            if "to" in item:
+                # The per-call contract compares these columns; registry.sync only fills empty ones.
+                await db.execute(
+                    """UPDATE mcp_tools SET approved_description_hash=%s, approved_schema_hash=%s, approved_output_schema_hash=%s
+                       WHERE server_id=%s AND name=%s""",
+                    (item["to"]["description_sha256"], item["to"]["schema_sha256"], item["to"].get("output_schema_sha256"),
+                     server_id, name))
+    await review.record_event("revision-adopt", "approved", "server", server_id, actor, applicant=intake["submitted_by"],
+                              reason=reason, scope={"catalog_hash": catalog_hash, "version": view["version"],
+                                                    "tools": {n: {k: v for k, v in i.items() if k != "to"} for n, i in applied.items()},
+                                                    "kept": sorted(n for n, d in decisions.items() if d == "keep")})
+    opened_now = sorted(n for n, i in applied.items() if i["decision"] in {"adopt", "approve"})
+    if opened_now:
+        await tool_sunset.approve_review(server_id, opened_now, actor)
+    refreshed = await refresh_catalog(server_id)
+    await upstream.release_pool((registry.server(server_id) or {}).get("endpoint"), None, "revision-adopted")
+    return {"server_id": server_id, "applied": {n: {k: v for k, v in i.items() if k != "to"} for n, i in applied.items()},
+            "status": refreshed["status"]}
 
 
 async def set_tool_blocked(server_id: str, tool: str, blocked: bool, actor: str) -> dict:

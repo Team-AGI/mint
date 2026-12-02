@@ -105,5 +105,17 @@ async def tunables() -> list[dict]:
         "alert_escalate": f"{alert_delivery.ESCALATE_SECONDS // 60}분",
     }
     overrides = {"window_documents": window, "tool_scope": scope, "audience": audience}
-    return [{**item, "current": current.get(item["key"]), "overrides": _override_items(overrides.get(item["key"], []))}
-            for item in behaviors()["tunables"]]
+    from . import tunable_settings  # imports core
+
+    try:
+        stored = await tunable_settings.stored()
+    except Exception:  # noqa: BLE001 - without the settings table the deployment values are what runs
+        stored = {}
+    items = []
+    for item in behaviors()["tunables"]:
+        edit = tunable_settings.describe(item["key"], stored)
+        if edit:
+            # Set on this screen; the deployment file holds the default that the reset returns to.
+            item = {**item, "where": "이 화면(배포 설정은 기본 값)", "when": "저장 즉시", "edit": edit}
+        items.append({**item, "current": current.get(item["key"]), "overrides": _override_items(overrides.get(item["key"], []))})
+    return items

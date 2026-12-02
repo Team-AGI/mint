@@ -1,10 +1,10 @@
 let loaded = [];
 const KINDS = [
   ["approval", "호출 승인"], ["intake", "도입 신청"], ["endpoint", "엔드포인트 요청"],
-  ["people", "가입·엔드포인트"], ["execution", "실행 확인"],
+  ["people", "가입·엔드포인트"], ["execution", "실행 확인"], ["change", "정의 변경"],
 ];
 export const KIND_LABEL = { approval: "호출 승인", intake: "도입 신청", endpoint: "엔드포인트 요청", signup: "가입 요청", device: "엔드포인트 활성화",
-  execution: "실행 확인" };
+  execution: "실행 확인", change: "정의 변경" };
 export const ALERTS_HREF = "#/activity?t=alerts&alert_state=new";
 const INTAKE_OPEN = ["HOLD", "VALIDATED", "REMOTE_REVIEWED", "FAILED"];
 const HOUR = 3600000;
@@ -35,7 +35,7 @@ const stamp = (value) => { const n = new Date(value).getTime(); return Number.is
 export async function loadInbox(c) {
   const failed = new Set();
   const ok = (name) => (error) => { failed.add(name); return null; };
-  const [first, intents, signups, inventory, requests, asked, unread, ledger] = await Promise.all([
+  const [first, intents, signups, inventory, requests, asked, unread, ledger, registry] = await Promise.all([
     c.api("/approvals").catch(ok("approval")),
     c.gw("dispatch-intents").catch(ok("execution")),
     c.api("/api/signup-requests?status=pending").catch(ok("people")),
@@ -44,6 +44,7 @@ export async function loadInbox(c) {
     c.gw("endpoint/requests").catch(ok("endpoint")),
     c.gw("audit/alerts?limit=1").catch(() => null),
     c.gw("policy/ledger").catch(() => null),
+    c.gw("registry").catch(ok("change")),
   ]);
   if (ledger) c.setLedger(ledger.policies || []);
   let pending = first?.approvals || [];
@@ -80,6 +81,12 @@ export async function loadInbox(c) {
   for (const u of intents?.rows || []) {
     items.push({ key: `execution:${u.request_id}`, kind: "execution", type: "execution", at: u.attempted_at, who: u.display_name || u.user_token,
       summary: `${u.server_id}.${u.tool_name}`, sub: c.ACTION[u.action] || "", raw: u });
+  }
+  // A console-approved remote server whose tools changed waits on a tool-by-tool decision (its changed tools are blocked meanwhile).
+  for (const s of registry?.servers || []) {
+    if (s.status !== "DRIFT" || !registry.registrations?.[s.id]?.intake_id || s.deployment === "local" || s.lifecycle !== "OPERATING") continue;
+    items.push({ key: `change:${s.id}`, kind: "change", type: "change", at: s.drift_observed_at || s.last_seen_at, who: s.supplier || "—",
+      summary: s.display_name || s.id, sub: s.status_reason || "", href: `#/servers/${encodeURIComponent(s.id)}`, raw: s });
   }
   items.sort((x, y) => (stamp(x.at) || Infinity) - (stamp(y.at) || Infinity));
   return { items, failed, approvals: first, unreadAlerts: Number(unread?.unread_count) || 0 };

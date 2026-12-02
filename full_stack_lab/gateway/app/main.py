@@ -839,6 +839,27 @@ async def policy_tunables() -> list[dict]:
         return []
 
 
+class TunableUpdate(StrictModel):
+    values: dict[str, int] = Field(min_length=1, max_length=5)
+
+
+@app.put("/api/policy/tunables/{key}")
+async def policy_tunable_update(key: str, request: TunableUpdate, user: dict = Depends(admin_caller)) -> dict:
+    from . import tunable_settings
+    try:
+        return await tunable_settings.update(key, request.values, user["principal"])
+    except LookupError as exc:
+        raise HTTPException(404, "화면에서 바꿀 수 있는 조정 값이 아닙니다.") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/policy/tunables/reset")
+async def policy_tunable_reset(user: dict = Depends(admin_caller)) -> dict:
+    from . import tunable_settings
+    return await tunable_settings.reset(user["principal"])
+
+
 @app.get("/api/policy/activity")
 async def policy_activity(hours: int = Query(24, ge=1, le=720), user: dict = Depends(admin_caller)) -> dict:
     """Final-decision counts per policy rule over a window, and the equal window before it."""
@@ -1224,6 +1245,40 @@ class ToolApprove(StrictModel):
 async def registry_tool_approve(server_id: str, tool: str, request: ToolApprove, user: dict = Depends(admin_caller)) -> dict:
     try:
         return await core.approve_tool(server_id, tool, request.reason, user["principal"])
+    except LookupError as exc:
+        raise HTTPException(404, "도입 승인으로 Console에서 등록한 서버가 아닙니다.") from exc
+    except review.NotIndependent as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/api/registry/servers/{server_id}/revision")
+async def registry_revision(server_id: str, user: dict = Depends(admin_caller)) -> dict:
+    try:
+        view = await core.revision_changes(server_id)
+    except LookupError as exc:
+        raise HTTPException(404, "도입 승인으로 Console에서 등록한 서버가 아닙니다.") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:  # the server could not be read: nothing to review against
+        raise HTTPException(502, f"서버의 도구 목록을 읽지 못했습니다: {type(exc).__name__}") from exc
+    return {k: v for k, v in view.items() if k != "observed"}
+
+
+class RevisionAdopt(StrictModel):
+    catalog_hash: str = Field(min_length=8, max_length=128)
+    decisions: dict[str, Literal["adopt", "approve", "pin", "drop", "keep"]] = Field(min_length=1, max_length=300)
+    actions: dict[str, Literal["r", "w", "x"]] = Field(default_factory=dict, max_length=300)
+    reason: str = Field(min_length=4, max_length=500)
+    poisoning_ack: bool = False
+
+
+@app.post("/api/registry/servers/{server_id}/revision")
+async def registry_revision_adopt(server_id: str, request: RevisionAdopt, user: dict = Depends(admin_caller)) -> dict:
+    try:
+        return await core.adopt_revision(server_id, request.catalog_hash, request.decisions, request.actions,
+                                         request.reason, request.poisoning_ack, user["principal"])
     except LookupError as exc:
         raise HTTPException(404, "도입 승인으로 Console에서 등록한 서버가 아닙니다.") from exc
     except review.NotIndependent as exc:

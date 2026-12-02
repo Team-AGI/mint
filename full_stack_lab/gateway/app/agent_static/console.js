@@ -1621,6 +1621,27 @@ ROUTES.servers = async (id, tab, query) => {
   };
 };
 
+const REVISION_CHANGE = { "changed-approved": ["alert", "정의 변경 · 승인 도구"], changed: ["outline", "정의 변경 · 미승인 도구"],
+  added: ["approval", "새 도구"], removed: ["block", "사라진 도구"] };
+const REVISION_FIELD = { description: "설명", schema: "입력", output_schema: "출력" };
+const REVISION_CHOICES = {
+  "changed-approved": { adopt: "새 정의로 승인", keep: "차단 유지" },
+  changed: { pin: "미승인으로 기록", approve: "승인", keep: "보류" },
+  added: { pin: "미승인으로 기록", approve: "승인", keep: "보류" },
+  removed: { drop: "승인 목록에서 제거", keep: "보류" },
+};
+// A changed approved tool whose class does not rise and whose text carries no instruction-like phrase is adopted by default.
+const revisionDefault = (c) => c.change === "removed" ? "drop" : c.change !== "changed-approved" ? "pin"
+  : !c.poisoning?.length && "rwx".indexOf(c.action) <= "rwx".indexOf(c.action_now || c.action) ? "adopt" : "keep";
+const revisionRow = (c) => html`<div class="revision-row">
+  <div><code>${breakName(c.tool)}</code> ${chip(...REVISION_CHANGE[c.change])}${(c.fields || []).map((f) => chip("outline", REVISION_FIELD[f]))}
+    ${c.action ? html`<span class="sub">행위 ${c.action_now && c.action_now !== c.action ? `${ACTION[c.action_now]} → ` : ""}${ACTION[c.action]}</span>` : ""}
+    ${c.poisoning?.length ? html`<span class="sub">${chip("block", "지시성 문구")} ${c.poisoning.join(", ")}</span>` : ""}
+    ${c.change !== "removed" ? html`<details><summary>설명 비교</summary>${c.old?.description != null ? html`<p class="sub">이전: ${short(c.old.description, 300)}</p>` : ""}<p class="sub">지금: ${short(c.new?.description, 300)}</p></details>` : ""}</div>
+  ${field.select(`d:${c.tool}`, "결정", REVISION_CHOICES[c.change], revisionDefault(c))}
+  ${c.action && c.action !== "r" && c.change !== "removed" ? field.select(`a:${c.tool}`, "행위", Object.fromEntries([..."rwx"].slice(0, "rwx".indexOf(c.action) + 1).reverse().map((a) => [a, ACTION[a]])), c.action) : html`<span></span>`}
+</div>`;
+
 async function showServer(id) {
   const s = registry?.servers.find((row) => row.id === id);
   if (!s) return;
@@ -1648,12 +1669,15 @@ async function showServer(id) {
       ${(rel?.readiness?.blockers || []).length ? html`<ul class="small">${rel.readiness.blockers.map((b) => html`<li>${b}</li>`)}</ul>` : ""}</div>`;
   const access = [...(serverMatrix.capabilities || []).filter((g) => (g.servers || []).includes(id)), ...(serverMatrix.runtime_envelopes || []).filter((g) => g.server_id === id)];
   const changes = (history?.events || []).filter((e) => !["user-consent", "runtime-egress"].includes(e.kind));
+  const reviewable = registration?.intake_id && s.deployment !== "local" && s.lifecycle === "OPERATING";
   const primary = html`${s.status === "DRIFT" && !registration ? html`<button class="btn sm primary" data-act="approve-contract" data-id="${s.id}">승인본 갱신</button>` : ""}
+    ${reviewable && s.status === "DRIFT" ? html`<button class="btn sm primary" type="button" data-act="revision-review" data-id="${s.id}" data-name="${s.display_name}">변경 검토</button>` : ""}
     ${s.status === "DRIFT" && (s.status_reason || "").startsWith("승인 기준과 다름") ? html`<button class="btn sm primary" data-act="approve-baseline" data-id="${s.id}">변경 승인</button>` : ""}
     ${registration && tools.some((t) => registration.tools?.[t.name] && !registration.tool_reviews?.[t.name]) ? html`<button class="btn sm primary" type="button" data-act="tool-scope" data-id="${s.id}">범위 심사</button>` : ""}
     ${s.lifecycle === "OPERATING" ? (s.status === "DISABLED" ? html`<button class="btn sm" type="button" data-act="server-resume" data-id="${s.id}" data-name="${s.display_name}">재개</button>`
       : html`<button class="btn sm danger" type="button" data-act="server-suspend" data-id="${s.id}" data-name="${s.display_name}">긴급 중지</button>`) : ""}`;
   const more = html`${s.lifecycle !== "RETIRED" ? html`<button type="button" data-act="server-check" data-id="${s.id}">연결 확인</button>` : ""}
+    ${reviewable && s.status !== "DRIFT" ? html`<button type="button" data-act="revision-review" data-id="${s.id}" data-name="${s.display_name}">정의 변경 검토</button>` : ""}
     ${startable ? html`<button type="button" class="danger" data-act="open-termination" data-id="${rel.id}" data-name="${rel.display_name}" data-grade="${rel.readiness?.best_attainable_grade || ""}">종료 시작</button>`
       : rel?.latest_case ? html`<button type="button" data-act="goto" data-href="#/termination/${rel.latest_case}">종료 처리 보기</button>` : ""}`;
   openDrawer(s.display_name, html`${detailHead({ title: "", status: html`${serverChips({ ...s, registration })}${chip("outline", s.deployment === "provider" ? "제공자 운영" : "사내 운영")} ${validityChip(registration)}`, primary, more })}
@@ -2688,6 +2712,7 @@ function intakeDock(out, id, formal = false) {
 
 const APPROVABLE = ["HOLD", "VALIDATED", "REMOTE_REVIEWED", "APPROVED"];
 let intakeApproval = null;
+let lastPolicyTunables = [];
 const remoteContract = (r) => r.evidence?.intake_contract || r.evidence?.approval_proposal?.catalog || null;
 const LIGHT_TEXT = { allow: "통과", alert: "주의", block: "차단", outline: "미확인", na: "해당 없음" };
 const intakeLightsView = (r) => html`<span class="lights">${intakeLights(r).map(([key, label, tone]) => html`<span class="light ${tone}" title="${label} · ${LIGHT_TEXT[tone]}"><i aria-hidden="true"></i><span>${label}</span>${tone === "allow" ? "" : html`<b>${LIGHT_TEXT[tone]}</b>`}</span>`)}</span>`;
@@ -3564,6 +3589,7 @@ ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
   if (!behaviorName[f.behavior]) f.behavior = "";
   const byBehavior = f.view === "behavior";
   const tunables = ledger.tunables || [];
+  lastPolicyTunables = tunables;
   const byRule = policyActivityByRule(activity);
   const rows = organizationPolicies.map((p) => ({ p, counts: policyCounts(p, byRule), state: policyState(p, enforcement) }));
   const total = organizationPolicies.length;
@@ -3606,9 +3632,13 @@ ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
     ${panel("정책", total ? html`<table class="data policy-table" id="organization-policy-list"><thead><tr><th>번호</th><th>정책 이름</th><th>집행 방식</th><th>현재 상태</th><th>위험도</th><th>근거</th></tr></thead>${table}</table>
       <p class="empty" role="status" data-list-empty="organization-policy-list" hidden>조건에 맞는 결과 없음</p>`
       : empty(ledger.organization?.source_state === "available" ? "등록된 정책 없음" : "정책 원본 조회 실패"), { flush: true, tools: controls })}`;
-  const tunableTab = panel("조정 값", html`<table class="data"><thead><tr><th>값</th><th>현재 기본 값</th><th>도구별로 덮어쓴 값</th><th>바꾸는 곳</th><th>적용 시점</th><th>관련 정책</th></tr></thead><tbody>
-    ${tunables.map((item) => html`<tr><td><b>${item.name}</b></td><td>${item.current ?? NONE}</td><td>${tunableOverrides(item)}</td><td>${item.where}</td><td>${item.when}</td>
-      <td>${item.policies.length ? item.policies.map((id) => html`<button class="btn sm" type="button" data-act="organization-policy" data-id="${id}">${id}</button>`) : NONE}</td></tr>`)}</tbody></table>`, { flush: true });
+  const tunedAny = tunables.some((item) => item.edit?.overridden);
+  const tunableDefault = (item) => item.edit?.overridden ? html`${chip("approval", "조정됨")}<span class="sub">기본 ${item.edit.fields.map((f) => `${f.default.toLocaleString()}${f.unit}`).join(" / ")}</span>` : "";
+  const tunableTab = panel("조정 값", html`<table class="data"><thead><tr><th>값</th><th>현재 값</th><th>도구별로 덮어쓴 값</th><th>바꾸는 곳</th><th>적용 시점</th><th>관련 정책</th><th></th></tr></thead><tbody>
+    ${tunables.map((item) => html`<tr><td><b>${item.name}</b></td><td>${item.current ?? NONE}${tunableDefault(item)}</td><td>${tunableOverrides(item)}</td><td>${item.where}</td><td>${item.when}</td>
+      <td>${item.policies.length ? item.policies.map((id) => html`<button class="btn sm" type="button" data-act="organization-policy" data-id="${id}">${id}</button>`) : NONE}</td>
+      <td class="num">${viewer.admin && item.edit ? html`<button class="btn sm" type="button" data-act="tunable-edit" data-key="${item.key}">조정</button>` : ""}</td></tr>`)}</tbody></table>`,
+    { flush: true, end: viewer.admin ? html`<button class="btn sm" type="button" data-act="tunable-reset" ${tunedAny ? "" : raw("disabled")}>기본 값으로 초기화</button>` : "" });
   const offRules = policyLedger.filter(ruleOff);
   const ruleFilter = query.get("state") === "off" ? "off" : "all";
   const ruleRows = ruleFilter === "off" ? offRules : policyLedger;
@@ -4548,6 +4578,42 @@ const ACTIONS = {
     const blocked = el.dataset.blocked === "1";
     await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/tools/${encodeURIComponent(el.dataset.tool)}/block`, { method: "POST", body: { blocked } });
     closeDrawer(); toast(blocked ? "도구를 차단했습니다." : "도구 차단을 해제했습니다."); reload();
+  },
+  async "tunable-edit"(el) {
+    const item = (lastPolicyTunables || []).find((t) => t.key === el.dataset.key);
+    if (!item?.edit) return;
+    const fd = await ask({ title: `조정 · ${item.name}`, body: "저장하면 실행 중인 게이트웨이에 바로 적용되고, 재시작 뒤에도 유지됩니다.",
+      fields: html`${item.edit.fields.map((f) => field.text(f.name, `${f.label}(${f.unit}) · 기본 ${f.default.toLocaleString()}`, `type="number" required min="${f.min}" max="${f.max}" step="1"`, f.value))}`, confirm: "저장" });
+    if (!fd) return;
+    const values = Object.fromEntries(item.edit.fields.map((f) => [f.name, Number(fd.get(f.name))]));
+    await gw(`policy/tunables/${encodeURIComponent(item.key)}`, { method: "PUT", body: { values } });
+    toast("조정 값을 저장했습니다."); reload();
+  },
+  async "tunable-reset"() {
+    const ok = await ask({ title: "기본 값으로 초기화", body: "화면에서 바꾼 조정 값을 모두 지우고 배포 설정의 기본 값으로 되돌립니다. 도구별로 덮어쓴 값은 그대로입니다.", confirm: "초기화", danger: true });
+    if (!ok) return;
+    await gw("policy/tunables/reset", { method: "POST" });
+    toast("조정 값을 기본 값으로 되돌렸습니다."); reload();
+  },
+  async "revision-review"(el) {
+    const view = await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/revision`);
+    if (!view.changes.length) { toast("승인한 정의와 다른 도구가 없습니다."); return; }
+    const flagged = view.changes.some((c) => c.poisoning?.length);
+    const fd = await ask({ title: `정의 변경 검토 · ${el.dataset.name}`,
+      body: "서버가 지금 알리는 도구 정의를 승인한 정의와 비교합니다. 바뀐 승인 도구는 결정 전까지 차단됩니다.",
+      fields: html`<div class="revision-list">${view.changes.map(revisionRow)}</div>
+        ${flagged ? html`<label class="check"><input type="checkbox" name="poisoning_ack" value="1" /> 지시성 문구 표시를 읽고 확인했습니다</label>` : ""}
+        ${field.text("reason", "검토 사유", 'required minlength="4" maxlength="500"')}`, confirm: "결정 저장" });
+    if (!fd) return;
+    const decisions = {}, actions = {};
+    for (const c of view.changes) {
+      decisions[c.tool] = fd.get(`d:${c.tool}`);
+      const lowered = fd.get(`a:${c.tool}`);
+      if (lowered && lowered !== c.action && ["adopt", "approve"].includes(decisions[c.tool])) actions[c.tool] = lowered;
+    }
+    const out = await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/revision`, { method: "POST",
+      body: { catalog_hash: view.catalog_hash, decisions, actions, reason: fd.get("reason").trim(), poisoning_ack: fd.get("poisoning_ack") === "1" } });
+    closeDrawer(); toast(`변경 검토를 저장했습니다 · 서버 ${SERVER_STATUS[out.status] || out.status}`); reload();
   },
   async "tool-approve"(el) {
     const risky = el.dataset.action === "x";
