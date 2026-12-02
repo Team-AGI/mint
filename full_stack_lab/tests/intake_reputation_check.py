@@ -131,6 +131,78 @@ class Lookups(unittest.TestCase):
             self.assertEqual(rep.package_spec(root, "u")["index"], "npm")
 
 
+def monorepo(folder: str) -> Path:
+    root = Path(folder)
+    (root / "src" / "time").mkdir(parents=True)
+    (root / "src" / "plain").mkdir(parents=True)
+    (root / "package.json").write_text('{"name": "@o/servers", "version": "0.6.2"}')
+    (root / "src" / "time" / "pyproject.toml").write_text("[project]\nname = 'mcp-server-time'\nversion = '1.2.3'\n")
+    return root
+
+
+class Subpath(unittest.TestCase):
+    def test_package_spec_reads_the_requested_folder_not_the_root(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = monorepo(folder)
+            spec = rep.package_spec(root, "u", "src/time")
+            self.assertEqual((spec["index"], spec["name"], spec["version"]), ("pypi", "mcp-server-time", "1.2.3"))
+            self.assertEqual(spec["scope"], {"path": "src/time", "manifest_path": "src/time", "fallback": False})
+            up = rep.package_spec(root, "u", "src/plain")
+            self.assertEqual((up["name"], up["scope"]["fallback"], up["scope"]["manifest_path"]), ("@o/servers", True, ""))
+            self.assertEqual(rep.package_spec(root, "u", "../../etc")["name"], "@o/servers")
+            self.assertNotIn("scope", rep.package_spec(root, "u", ""))
+
+    def test_deps_dev_looks_up_only_the_subfolder_package(self):
+        asked = []
+
+        def fetch(url, body=None):
+            asked.append(url)
+            return {"versions": [{"publishedAt": "2024-01-01T00:00:00Z"}]} if "/packages/" in url else None
+        spec = {"index": "pypi", "name": "mcp-server-time", "version": "1.2.3", "git": "https://github.com/o/r",
+                "scope": {"path": "src/time", "manifest_path": "src/time", "fallback": False}}
+        out = rep.deps_dev(spec, fetch, NOW)
+        self.assertEqual(out["scope"]["path"], "src/time")
+        self.assertTrue(asked and all("servers" not in u and "mcp-server-time" in u or "/projects/" in u for u in asked), asked)
+
+    def test_osv_separates_components_inside_and_outside_the_folder(self):
+        inventory = [{"name": "a", "version": "1", "purl": "pkg:pypi/a@1", "locations": ["/source/src/time/uv.lock"]},
+                     {"name": "b", "version": "1", "purl": "pkg:npm/b@1", "locations": ["/source/package-lock.json"]},
+                     {"name": "c", "version": "1", "purl": "pkg:pypi/c@1", "locations": ["/win_amd64/c/METADATA"]}]
+        reply = {"results": [{"vulns": [{"id": "MAL-1"}]}, {"vulns": [{"id": "MAL-2"}]}, {"vulns": []}]}
+        out = rep.osv_malicious(inventory, fake({"querybatch": reply}), "src/time", "source/")
+        self.assertEqual([h["id"] for h in out["hits"]], ["MAL-1"])
+        self.assertEqual([h["id"] for h in out["other_hits"]], ["MAL-2"])
+        self.assertEqual((out["scope_checked"], out["checked"]), (2, 3))
+        whole = rep.osv_malicious(inventory, fake({"querybatch": reply}))
+        self.assertEqual((len(whole["hits"]), "other_hits" in whole), (2, False))
+        self.assertEqual(rep.summarize(CLEAN_GD, {**out, "hits": []}, DEPS_OK)["grade"], "trusted")
+
+    def test_guarddog_scans_the_subfolder_and_marks_outside_hits(self):
+        seen = []
+
+        def run(command, timeout, cwd=None, extra_env=None):
+            seen.append(command[3])
+            doc = {"results": {"threat-a": [{"location": "main.py:1"}],
+                               "threat-b": [{"location": f"{command[3].rsplit('/src', 1)[0]}/scripts/x.mjs:9"}]}}
+            return SimpleNamespace(stdout=json.dumps(doc), stderr="", returncode=0)
+        with tempfile.TemporaryDirectory() as folder, patch.object(worker, "prepare_guarddog"), patch.object(worker, "run", run):
+            root = monorepo(folder)
+            out = worker.malware_check(root, "src/time")
+            self.assertEqual(seen, [str(root / "src" / "time")])
+            self.assertEqual(out["scope"], {"path": "src/time", "scanned_path": "src/time", "fallback": False})
+            found = {f["rule"]: f for f in out["findings"]}
+            self.assertEqual(found["threat-a"]["locations"], ["src/time/main.py:1"])
+            self.assertNotIn("out_of_scope", found["threat-a"])
+            self.assertTrue(found["threat-b"]["out_of_scope"])
+            self.assertEqual(rep.suspected(out["findings"]), 1)
+            seen.clear()
+            fallback = worker.malware_check(root, "src/plain")
+            self.assertEqual((seen, fallback["scope"]["fallback"], fallback["ecosystems"]), ([str(root)], True, ["npm"]))
+            seen.clear()
+            self.assertNotIn("scope", worker.malware_check(root))
+            self.assertEqual(seen, [str(root)])
+
+
 class GuardDog(unittest.TestCase):
     def test_summary_and_test_only(self):
         found = {f["rule"]: f for f in worker.malware_findings(GD_DOC, Path("/work/1/src"))}

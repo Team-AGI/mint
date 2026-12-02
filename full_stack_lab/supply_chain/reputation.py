@@ -38,8 +38,34 @@ def http_json(url: str, body: dict | None = None) -> dict | None:
 
 
 def suspected(findings: list[dict]) -> int:
-    """GuardDog rules that count as suspicion: test-only hits and capability markers are shown but not counted."""
-    return sum(1 for f in findings if not f.get("test_only") and not f.get("capability"))
+    """GuardDog rules that count as suspicion: test-only hits, capability markers and hits outside the requested path are shown but not counted."""
+    return sum(1 for f in findings if not f.get("test_only") and not f.get("capability") and not f.get("out_of_scope"))
+
+
+def clean_subpath(value) -> str:
+    """The requested repository subfolder as a safe relative posix path ('' = the repository root)."""
+    parts = [p for p in str(value or "").replace("\\", "/").split("/") if p not in ("", ".")]
+    return "" if ".." in parts else "/".join(parts)
+
+
+def in_subpath(path: str, subpath: str) -> bool:
+    return not subpath or path == subpath or path.startswith(subpath + "/")
+
+
+def scan_scope(checkout: Path, subpath: str, manifests: tuple[str, ...]) -> dict:
+    """Folder to check for a request: its subfolder, or the nearest parent that has a manifest when the subfolder has none."""
+    sub = clean_subpath(subpath)
+    if sub and (checkout / sub).is_file():
+        sub = sub.rpartition("/")[0]
+    if sub and not (checkout / sub).is_dir():
+        sub = ""
+    current = sub
+    while not any((checkout / current / m).is_file() for m in manifests):
+        if not current:
+            current = sub
+            break
+        current = current.rpartition("/")[0]
+    return {"path": sub, "folder": current, "fallback": current != sub}
 
 
 def _project_of(url: str | None) -> str | None:
@@ -47,9 +73,14 @@ def _project_of(url: str | None) -> str | None:
     return f"{match[1]}/{match[2]}/{match[3]}".lower() if match else None
 
 
-def package_spec(root: Path, repository_url: str) -> dict:
-    """The published package this checkout describes (name and version from its manifest), plus its repository."""
+def package_spec(checkout: Path, repository_url: str, subpath: str = "") -> dict:
+    """The published package the requested folder describes (name and version from its manifest), plus its repository."""
     spec = {"index": "git", "name": "", "version": "", "git": repository_url}
+    root = checkout
+    if clean_subpath(subpath):
+        scope = scan_scope(checkout, subpath, ("package.json", "pyproject.toml"))
+        root = checkout / scope["folder"]
+        spec["scope"] = {"path": scope["path"], "manifest_path": scope["folder"], "fallback": scope["fallback"]}
     try:
         package = json.loads((root / "package.json").read_text(encoding="utf-8"))
         if isinstance(package, dict) and isinstance(package.get("name"), str):
@@ -107,8 +138,24 @@ def _excluded(detail: dict, version: str) -> bool:
     return bool(version and listed and not any(a.get("ranges") for a in entries) and version not in listed)
 
 
-def osv_malicious(inventory: list[dict], fetch=http_json) -> dict:
+def _outside(component: dict, subpath: str, prefix: str) -> bool:
+    """True when every place the SBOM found this component is inside the checkout but outside the requested subfolder.
+
+    prefix: the checkout's folder inside the scan root (source/) when the scan also holds the locked wheels, which count as in scope.
+    """
+    if not subpath:
+        return False
+    paths = [str(p).lstrip("/") for p in component.get("locations") or []]
+    if prefix and any(not p.startswith(prefix) for p in paths):
+        return False
+    paths = [p[len(prefix):] for p in paths]
+    return bool(paths) and not any(in_subpath(p, subpath) for p in paths)
+
+
+def osv_malicious(inventory: list[dict], fetch=http_json, subpath: str = "", prefix: str = "") -> dict:
     """Components that OSV lists under the OpenSSF malicious-packages database (ids start with MAL-).
+
+    With a subpath, components found only outside it are reported as other_hits and do not count for the grade.
 
     Withdrawn records and version exceptions are dropped. A record whose detail cannot be read stays a match,
     marked unverified: a known-malicious match is kept conservatively.
@@ -123,8 +170,9 @@ def osv_malicious(inventory: list[dict], fetch=http_json) -> dict:
     except Exception as exc:  # noqa: BLE001  any failure is "undetermined", never a block
         return {"status": "FAILED", "error": f"{type(exc).__name__}: {str(exc)[:200]}", "hits": []}
     details: dict[str, dict | None] = {}
-    hits, withdrawn = [], 0
+    hits, other, withdrawn = [], [], 0
     for component, found in zip(items, ids):
+        outside = _outside(component, subpath, prefix)
         version = str(component.get("version") or "")
         for vuln_id in dict.fromkeys(found):
             if vuln_id not in details:
@@ -139,8 +187,11 @@ def osv_malicious(inventory: list[dict], fetch=http_json) -> dict:
             hit = {"id": vuln_id, "package": str(component.get("name")), "version": version}
             if detail is None:
                 hit["unverified"] = "detail lookup failed"
-            hits.append(hit)
-    return {"status": "DONE", "checked": len(items), "hits": hits[:50], "excluded": withdrawn}
+            (other if outside else hits).append(hit)
+    result = {"status": "DONE", "checked": len(items), "hits": hits[:50], "excluded": withdrawn}
+    if subpath:
+        result.update(scope=subpath, scope_checked=sum(1 for c in items if not _outside(c, subpath, prefix)), other_hits=other[:50])
+    return result
 
 
 def _quote(index: str, name: str) -> str:
@@ -174,6 +225,8 @@ def deps_dev(spec: dict, fetch=http_json, now: datetime | None = None) -> dict:
         return {"status": "DISABLED", "signals": []}
     now = now or datetime.now(UTC)
     info: dict = {"status": "DONE", "signals": [], "ecosystem": index}
+    if spec.get("scope"):
+        info["scope"] = spec["scope"]
     try:
         project = _project_of(spec.get("git"))
         if index in SYSTEM:

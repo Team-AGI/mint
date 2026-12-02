@@ -27,7 +27,7 @@ from psycopg.types.json import Jsonb
 
 from exit_terms import conclude, investigate, readme
 from provenance import tree_digest
-from reputation import deps_dev, osv_malicious, package_spec, summarize
+from reputation import clean_subpath, deps_dev, in_subpath, osv_malicious, package_spec, scan_scope, summarize
 from supplier_metadata import collect as supplier_metadata
 from trivy_scan import database_time, trivy_counts
 from dependency_locks import generate as dependency_locks, verify_sbom
@@ -278,8 +278,12 @@ def malware_ecosystems(root: Path) -> list[str]:
     return found
 
 
-def malware_findings(document: dict, root: Path) -> list[dict]:
-    """Keep rule names and file locations only (no code snippets). Metadata rules are strings and have no location."""
+def malware_findings(document: dict, root: Path, base: str = "", subpath: str = "") -> list[dict]:
+    """Keep rule names and file locations only (no code snippets). Metadata rules are strings and have no location.
+
+    base: the scanned folder inside the checkout, prefixed to locations GuardDog prints relative to it.
+    subpath: the requested folder; a rule whose hits are all outside it is marked out_of_scope.
+    """
     results = document.get("results") if isinstance(document, dict) else None
     if not isinstance(results, dict):
         raise TypeError("GuardDog output has no results")
@@ -287,13 +291,21 @@ def malware_findings(document: dict, root: Path) -> list[dict]:
     for rule, hit in sorted(results.items()):
         if not hit:
             continue
-        places = [relative(str(item.get("location", "")), root)[:200] for item in hit
+        places = [place(str(item.get("location", "")), root, base)[:200] for item in hit
                   if isinstance(item, dict) and item.get("location")] if isinstance(hit, list) else []
         # capability-* marks what a package can do (spawn, network); normal MCP servers have it. Kept, not counted.
-        findings.append({"rule": str(rule)[:80], "locations": places[:5],
-                         "test_only": bool(places) and all(TEST_PATH.search(p) for p in places),
-                         "capability": str(rule).startswith("capability-")})
+        finding = {"rule": str(rule)[:80], "locations": places[:5],
+                   "test_only": bool(places) and all(TEST_PATH.search(p) for p in places),
+                   "capability": str(rule).startswith("capability-")}
+        if subpath and places and not any(in_subpath(p.rsplit(":", 1)[0], subpath) for p in places):
+            finding["out_of_scope"] = True
+        findings.append(finding)
     return findings[:200]
+
+
+def place(location: str, root: Path, base: str) -> str:
+    path = relative(location, root)
+    return f"{base}/{path}" if base and not path.startswith("/") and path == location else path
 
 
 def prepare_guarddog() -> None:
@@ -307,17 +319,24 @@ def prepare_guarddog() -> None:
             shutil.copyfile(item, GUARDDOG_CACHE / item.name)
 
 
-def malware_check(root: Path) -> dict:
-    """GuardDog malware detection. Any failure is recorded as FAILED and never fails the intake or blocks approval."""
-    ecosystems = malware_ecosystems(root)
+def malware_check(root: Path, subpath: str = "") -> dict:
+    """GuardDog malware detection. Any failure is recorded as FAILED and never fails the intake or blocks approval.
+
+    The requested subfolder is the scan target; a parent folder is scanned only when the subfolder has no package manifest.
+    """
+    scope = scan_scope(root, subpath, ("package.json", "pyproject.toml", "setup.py", "setup.cfg")) if clean_subpath(subpath) else None
+    target = root / scope["folder"] if scope else root
+    ecosystems = malware_ecosystems(target)
     evidence = {"status": "NOT_APPLICABLE", "scanner": "GuardDog", "version": GUARDDOG_VERSION,
                 "ecosystems": ecosystems, "findings": []}
+    if scope:
+        evidence["scope"] = {"path": scope["path"], "scanned_path": scope["folder"], "fallback": scope["fallback"]}
     errors = []
     for ecosystem in ecosystems:
         evidence["status"] = "DONE"
         try:
             prepare_guarddog()
-            done = run([GUARDDOG, ecosystem, "scan", str(root), "--output-format", "json"],
+            done = run([GUARDDOG, ecosystem, "scan", str(target), "--output-format", "json"],
                        timeout=GUARDDOG_TIMEOUT,
                        extra_env={"GUARDDOG_TOP_PACKAGES_CACHE_LOCATION": str(GUARDDOG_CACHE),
                                   "GIT_PYTHON_REFRESH": "quiet"})
@@ -326,7 +345,8 @@ def malware_check(root: Path) -> dict:
                 tail = (done.stderr or out).strip().splitlines()
                 raise ValueError(f"exit {done.returncode}: " + (tail[-1] if tail else "no output"))
             # GuardDog may print log lines before the JSON.
-            evidence["findings"] += malware_findings(json.loads(out[out.index("{"):]), root)
+            evidence["findings"] += malware_findings(json.loads(out[out.index("{"):]), root,
+                                                          scope["folder"] if scope else "", scope["path"] if scope else "")
         except Exception as exc:  # noqa: BLE001  undetermined, not a block
             errors.append(f"{ecosystem}: {type(exc).__name__}: {str(exc)[:200]}")
     if errors:
@@ -337,7 +357,10 @@ def malware_check(root: Path) -> dict:
 def all_components(report: Path) -> list[dict]:
     """Every SBOM component, unlike the 200-item display inventory: OSV must see them all."""
     document = json.loads(report.read_text(encoding="utf-8"))
-    return [{k: c.get(k) for k in ("name", "version", "type", "purl")} for c in document.get("components") or []]
+    return [{**{k: c.get(k) for k in ("name", "version", "type", "purl")},
+             "locations": [str(p.get("value")) for p in c.get("properties") or []
+                           if isinstance(p, dict) and re.fullmatch(r"syft:location:\d+:path", str(p.get("name")))]}
+            for c in document.get("components") or []]
 
 
 def job_result(job) -> dict:
@@ -404,8 +427,9 @@ def validate(connection, request: dict) -> None:
     inventory: list[dict] = []
     # Reputation lookups run beside the scanners so a slow GuardDog scan does not double the intake time.
     pool = ThreadPoolExecutor(max_workers=2)
-    malware_job = pool.submit(malware_check, checkout)
-    deps_job = pool.submit(deps_dev, package_spec(checkout, url))
+    subpath = clean_subpath(request.get("repository_path"))
+    malware_job = pool.submit(malware_check, checkout, subpath)
+    deps_job = pool.submit(deps_dev, package_spec(checkout, url, subpath))
     for name, (path, command) in scans.items():
         # An old output must not make a retried failed scanner look successful.
         path.unlink(missing_ok=True)
@@ -453,7 +477,7 @@ def validate(connection, request: dict) -> None:
                WHERE id=%s AND status='VALIDATING'""", (Jsonb(evidence), request["id"]))
         connection.commit()
     # None of these checks is in `failures`: a tool or lookup failure leaves the result undetermined and the intake goes on.
-    osv = osv_malicious(inventory)
+    osv = osv_malicious(inventory, subpath=subpath, prefix="" if scan_root == checkout else "source/")
     evidence["malware"] = {**job_result(malware_job), "osv": osv}
     evidence["reputation"] = job_result(deps_job)
     evidence["reputation_summary"] = summarize(evidence["malware"], osv, evidence["reputation"])
@@ -483,6 +507,8 @@ def validate(connection, request: dict) -> None:
         note += " · 악성 패키지로 등록된 구성요소가 있어 보류했습니다."
     elif evidence["reputation_summary"]["grade"] == "review" and not failures:
         note += " · 패키지 평판 검토가 필요합니다."
+    if osv.get("other_hits") and not failures:
+        note += f" · 저장소의 다른 경로에서 악성 패키지 기록 {len(osv['other_hits'])}건이 있으나 신청 경로 밖이라 판정에서 제외했습니다."
     if failures:
         note = "격리 검증 미완료 · " + " · ".join(failures)
     connection.execute(
