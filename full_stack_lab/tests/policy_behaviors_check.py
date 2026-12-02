@@ -77,7 +77,7 @@ async def main_check() -> int:
         CHECKS.ok("approval windows list one use, 10 and 30 minutes", values["approval_window"]["current"] == "1회 · 10분 · 30분")
         CHECKS.ok("enforcement mode and new-PC activation come from settings", values["enforcement"]["current"] == "관찰" and values["endpoint_activation"]["current"] == "관리자 확인 후")
         window = values["window_documents"]["overrides"]
-        CHECKS.ok("tool-level window replaces the default and is counted", window["count"] == 1 and window["items"][0] == {"server_id": "docs", "tool": "search", "value": "100건 / 30분"}, window=window)
+        CHECKS.ok("tool-level window replaces the default and is counted", window["count"] == 1 and window["items"][0] == {"server_id": "docs", "server_name": "docs", "tool": "search", "value": "100건 / 30분"}, window=window)
         scope = values["tool_scope"]["overrides"]
         CHECKS.ok("tool scope overrides list blocked and reviewed tools", scope["count"] == 2 and {i["tool"] for i in scope["items"]} == {"export", "old"}
                   and next(i for i in scope["items"] if i["tool"] == "export")["value"] == "본인 확인 · 가림", scope=scope)
