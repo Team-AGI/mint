@@ -40,6 +40,7 @@ from .core import (
 from .mcp_facade import build_mcp, transport_security
 from .agent_contract import CONSOLE_SCOPE, ResidencyFields, ToolReview, authenticate, authenticated_user
 from .release import build_info, policy_info
+from . import exceptions as policy_exceptions
 from . import organization_policy
 from . import activity, alert_delivery, audit, incidents, registry, residency, retention, review, risk_tier, siem, supplier_assurance, tool_sunset, vuln_scan
 
@@ -821,6 +822,56 @@ async def policy_activity(hours: int = Query(24, ge=1, le=720), user: dict = Dep
     return {"window_hours": hours, "since": since.isoformat(), "until": until.isoformat(),
             "rows": [{"policy_id": row["policy_id"], "decision": row["decision"], "n": int(row["n"])} for row in rows],
             "previous": [{"decision": row["decision"], "n": int(row["n"])} for row in previous]}
+
+
+class PolicyExceptionRequest(StrictModel):
+    policy_id: Literal["POL-E-17"]
+    user_id: str = Field(min_length=1, max_length=200)
+    server_id: str = Field(min_length=1, max_length=120)
+    tool: str = Field(min_length=1, max_length=200)
+    terms: dict
+    minutes: int
+    reason: str = Field(max_length=1000)
+    approver_role: Literal["data_owner", "security_admin"]
+
+
+class PolicyExceptionRevoke(StrictModel):
+    reason: str = Field(max_length=1000)
+
+
+@app.post("/api/policy/exceptions")
+async def policy_exception_grant(request: PolicyExceptionRequest, user: dict = Depends(admin_caller)) -> dict:
+    if set(request.terms) != {"window_document_limit"}:
+        raise HTTPException(422, "예외로 바꿀 수 있는 값은 문서 수 한도뿐입니다.")
+    try:
+        row = await policy_exceptions.grant(user, user_id=request.user_id, server_id=request.server_id, tool=request.tool,
+                                            limit=request.terms["window_document_limit"], minutes=request.minutes,
+                                            reason=request.reason, approver_role=request.approver_role)
+    except review.NotIndependent as exc:
+        raise HTTPException(403, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return row
+
+
+@app.get("/api/policy/exceptions")
+async def policy_exception_list(state: Literal["active", "ended"] = "active", user: dict = Depends(admin_caller)) -> dict:
+    rows = await policy_exceptions.listing(state)
+    for row in rows:
+        reviewed = ((registry.server(row["server_id"]) or {}).get("tool_reviews") or {}).get(row["tool"]) or {}
+        row["base_limit"] = core.volume.terms(reviewed)[0]
+    return {"state": state, "allowed_minutes": policy_exceptions.allowed_minutes(), "exceptions": rows}
+
+
+@app.post("/api/policy/exceptions/{exception_id}/revoke")
+async def policy_exception_revoke(exception_id: uuid.UUID, request: PolicyExceptionRevoke, user: dict = Depends(admin_caller)) -> dict:
+    try:
+        done = await policy_exceptions.revoke(user, str(exception_id), request.reason)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    if not done:
+        raise HTTPException(404, "유효한 예외가 아닙니다.")
+    return {"revoked": True}
 
 
 async def policy_deployment_evidence() -> dict | None:

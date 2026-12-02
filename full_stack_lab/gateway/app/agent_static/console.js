@@ -218,7 +218,7 @@ const REVIEW_KIND = {
   "risk-lapse": "위험 수용 만료", "intake-reject": "거부", "intake-hold": "보류", "provenance-mismatch": "보류",
   "server-register": "게이트웨이 등록", "tool-scope-review": "범위 심사", "tool-block": "도구 차단", "tool-unblock": "도구 차단 해제", "tool-confirm-on": "본인 확인 켜기", "tool-confirm-off": "본인 확인 끄기", "residency-review": "처리 위치 검토", "intake-cosign": "1차 승인", "risk-input": "영향평가 입력",
   "tool-sunset": "자동 비활성", "tool-sunset-extension": "이용 기간 연장", "tool-sunset-review": "도구 재심사",
-  "tool-sunset-check": "이용 상태 확인", "tool-approval-extension": "승인 기간 연장",
+  "tool-sunset-check": "이용 상태 확인", "policy-exception": "시한부 예외", "tool-approval-extension": "승인 기간 연장",
   "auto-suspend-count-failed": "자동 중지 집계 실패",
   "alert-ack": "경보 확인", "baseline-adopted": "승인 기준 채택", "baseline-reapprove": "변경 승인", "intake-source-publish": "소스 재배포",
   "intake-one-click": "도입 승인",
@@ -596,7 +596,7 @@ function rememberTab(key) {
   history.replaceState(history.state, "", routeHash(q));
 }
 
-const ALERT_KIND = { "unapproved-endpoint-mcp": "미등록 MCP 사용", "endpoint-quarantined": "엔드포인트 격리", "unapproved-connection": "미승인 연결", "call-burst": "호출 급증",
+const ALERT_KIND = { "unapproved-endpoint-mcp": "미등록 MCP 사용", "endpoint-quarantined": "엔드포인트 격리", "unapproved-connection": "미승인 연결", "call-burst": "호출 급증", "policy-exception": "시한부 예외",
   "new-tool": "새 도구", "package-vulnerability": "패키지 취약점", "incident-deadline": "사고 보고 기한", "policy-self-test-failed": "정책 점검 실패" };
 const ALERT_SEEN_KEY = "mcp-console-alerts-seen";
 const alertsSeen = () => { try { const ranges = JSON.parse(localStorage.getItem(`${ALERT_SEEN_KEY}-${viewer.user_id}`) || "[]"); return Array.isArray(ranges) ? ranges.filter((p) => Array.isArray(p) && p.length === 2 && p.every(Number.isSafeInteger) && p[0] <= p[1]) : []; } catch { return []; } };
@@ -1418,9 +1418,11 @@ function decisionAction(r) {
   const stop = viewer.admin && !r.invalid && r.decision === "Block" && r.principal && r.principal !== viewer.principal
     && ["employee", "partner"].includes(r.role);
   const serverHref = viewer.admin && r.server_name ? `#/servers/${encodeURIComponent(r.server)}` : "";
+  const grantable = viewer.admin && !r.invalid && r.decision === "Block" && r.policy_id === "POL-E-17" && r.user_id && r.server && r.tool;
   return kv([["사유", r.reason || policyLabel(r.policy_id) || "—"],
     ["실행", r.outcome_axes?.execution || (r.executed ? "실행됨" : r.attempted ? "실행 미확인" : "실행 안 함")],
-    ["조치", href || stop || serverHref ? html`<div class="row-actions">
+    ["조치", href || stop || serverHref || grantable ? html`<div class="row-actions">
+      ${grantable ? html`<button class="btn sm" data-act="exception-grant" data-user="${r.user_id}" data-who="${r.who}" data-server="${r.server}" data-tool="${r.tool}">시한부 예외</button>` : ""}
       ${href ? html`<a class="btn sm" href="${href}">${ownConsent ? "도구 이용 동의" : "미등록 MCP 보기"}</a>` : ""}
       ${stop ? html`<button class="btn sm danger" data-act="account-stop" data-principal="${r.principal}" data-decision="${r.id}">계정 중지</button>` : ""}
       ${serverHref ? html`<a class="btn sm" href="${serverHref}">MCP 서버 보기</a>` : ""}
@@ -1460,6 +1462,7 @@ async function showDecision(id) {
         ["행위", r.action_ko || ACTION[r.action] || "—"], ["데이터 등급", r.data_class_ko], ["분류 근거", r.summary],
         ["개인정보", privacyText(r.privacy_types)], ["연쇄 탐지", (r.sequence_flags || []).join(", ")],
         ["무효 처리", r.invalid ? `${r.invalid.reason} · ${r.invalid.by} · ${when(r.invalid.at)}` : ""],
+        ["적용된 예외", r.exception_id ? html`<a href="#/policy?t=exceptions">시한부 예외로 실행됨</a>` : ""],
         ["승인 요청", r.approval_id], ["집행 모드", r.enforcement === "monitor" ? "관찰" : r.enforcement === "enforce" ? "집행" : r.enforcement],
         ["관찰 판정", r.would_decision ? (DECISION[r.would_decision]?.[1] || r.would_decision) : ""]])}` },
     { key: "execution", label: "실행 결과", body: html`${outcomeChips(r.outcome_axes)}${kv([
@@ -3190,6 +3193,29 @@ function endpointCallsTab(toolData) {
 }
 
 let policyWindow = { key: "24h", since: new Date(), until: new Date(), activity: null, enforcement: "enforce" };
+const EXCEPTION_ROLE = { data_owner: "자료 소유 부서", security_admin: "보안 관리자" };
+const EXCEPTION_MINUTES = { 10: "10분", 60: "1시간", 240: "4시간", 1440: "1일", 10080: "7일", 43200: "30일" };
+function exceptionLeft(row) {
+  const minutes = Math.max(1, Math.ceil((new Date(row.ends_at) - Date.now()) / 60000));
+  return minutes >= 1440 ? html`${Math.floor(minutes / 1440)}일 남음` : minutes >= 60 ? html`${Math.floor(minutes / 60)}시간 남음` : html`${minutes}분 남음`;
+}
+function exceptionRows(rows, active) {
+  return rows.map((row) => html`<tr><td><b>${row.display_name || row.user_id}</b></td>
+    <td>${row.server_id}<span class="sub mono">${row.tool}</span></td>
+    <td class="num">${row.base_limit.toLocaleString()} → ${row.terms.window_document_limit.toLocaleString()}</td>
+    <td>${active ? exceptionLeft(row) : row.revoked_at ? html`회수됨<span class="sub">${when(row.revoked_at)}</span>` : html`기간 종료<span class="sub">${when(row.ends_at)}</span>`}</td>
+    <td>${row.approver_name || row.approved_by}<span class="sub">${EXCEPTION_ROLE[row.approver_role] || row.approver_role}${row.solo_forced ? " · root 강제 집행" : ""}</span></td>
+    <td class="cut">${row.reason}${row.revoked_reason ? html`<span class="sub">${row.revoked_reason}</span>` : ""}</td>
+    <td class="num">${row.calls}</td>
+    <td class="num">${active ? html`<button class="btn sm danger" type="button" data-act="exception-revoke" data-id="${row.id}">회수</button>` : ""}</td></tr>`);
+}
+function exceptionsPanel(active, ended) {
+  if (!active || !ended) return panel("시한부 예외", empty("", { failed: true }));
+  const head = html`<thead><tr><th>직원</th><th>서버 · 도구</th><th>문서 수 한도</th><th>남은 시간</th><th>승인자</th><th>사유</th><th>실행된 호출</th><th></th></tr></thead>`;
+  const table = (rows, isActive) => html`<table class="data">${head}<tbody>${exceptionRows(rows, isActive)}</tbody></table>`;
+  return html`${panel("적용 중인 예외", active.exceptions.length ? table(active.exceptions, true) : empty("적용 중인 예외 없음"), { flush: true })}
+    ${panel("끝난 예외", ended.exceptions.length ? table(ended.exceptions, false) : empty("끝난 예외 없음"), { flush: true })}`;
+}
 const POLICY_RANGES = { "24h": ["24시간", 24], "7d": ["7일", 168], "30d": ["30일", 720] };
 const POLICY_MODE = { auto: "자동 집행", feature: "제품 기능", manual: "수동 점검", structural: "구조적 차단" };
 const POLICY_MODE_TONE = { auto: "brand", feature: "outline", manual: "alert", structural: "plain" };
@@ -3290,8 +3316,9 @@ ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
   const key = POLICY_RANGES[query.get("range")] ? query.get("range") : "24h";
   const hours = POLICY_RANGES[key][1], until = new Date(), since = new Date(until.getTime() - hours * 3600000);
   const soft = (promise) => promise.catch(() => null);
-  const [{ enforcement }, ledger, activity, analysis] = await Promise.all([gw("enforcement"), gw("policy/ledger"), soft(gw(`policy/activity?hours=${hours}`)),
-    soft(gw(`activity/analysis?${new URLSearchParams({ event_kind: "tools/call", since: since.toISOString(), until: until.toISOString() })}`))]);
+  const [{ enforcement }, ledger, activity, analysis, exceptionsActive, exceptionsEnded] = await Promise.all([gw("enforcement"), gw("policy/ledger"), soft(gw(`policy/activity?hours=${hours}`)),
+    soft(gw(`activity/analysis?${new URLSearchParams({ event_kind: "tools/call", since: since.toISOString(), until: until.toISOString() })}`)),
+    soft(gw("policy/exceptions?state=active")), soft(gw("policy/exceptions?state=ended"))]);
   policyLedger = ledger.policies;
   policyEvidence = ledger;
   organizationPolicies = ledger.organization?.policies || [];
@@ -3357,14 +3384,15 @@ ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
       head: head("보안 관리 정책", { status: html`${enforcement === "enforce" ? "" : modeChip(enforcement)}${ledger.deployment?.rules_match === true && ledger.deployment?.data_match === true ? "" : engineChip(ledger.deployment)}`,
         actions: html`<div class="seg" role="group" aria-label="기간">${Object.entries(POLICY_RANGES).map(([k, [text]]) => html`<button class="seg-btn" type="button" data-act="policy-range" data-range="${k}" aria-pressed="${String(k === key)}">${text}</button>`)}</div>
           <button class="btn" data-act="enforcement" data-mode="${enforcement === "enforce" ? "monitor" : "enforce"}">${enforcement === "enforce" ? "관찰 모드로 전환" : "집행 모드로 전환"}</button>` }),
-      active: tab === "ledger" ? "ledger" : "organization",
+      active: ["ledger", "exceptions"].includes(tab) ? tab : "organization",
       tabs: [{ key: "organization", label: "정책", n: total, body: policyTab },
         { key: "ledger", label: "운영 규칙", n: policyLedger.length, body: panel("운영 규칙", html`<table class="data"><thead><tr><th>규칙</th><th>집행 주체</th><th>등록 상태</th><th>정의된 결과</th><th>최근 24시간 판정</th><th>관련 보안 정책</th></tr></thead><tbody>
           ${policyLedger.map((p) => html`<tr class="clickable" tabindex="0" data-act="policy" data-id="${p.policy_id}">
             <td><b>${p.name}</b><span class="sub mono">${p.policy_id}</span></td><td>${policyExecutor(p)}</td><td>${["운영", "중지", "폐기"].includes(p.status) ? p.status : "—"}</td>
             <td>${UNSUPPORTED_POLICY.has(p.policy_id) ? chip("outline", "지원 안 함") : outcomeDecision(p.outcome) ? decisionChip(outcomeDecision(p.outcome)) : "—"}</td>
             <td>${chip(policyRecorded(p) ? "plain" : "outline", policyRecordLabel(p))}</td><td>${policyLinks(p).join(", ") || "—"}</td></tr>`)}
-          </tbody></table>${policyLedger.length ? "" : empty(ledger.source_state === "loaded" ? "등록된 정책 없음" : "정책 원본 조회 실패")}`, { flush: true }) }],
+          </tbody></table>${policyLedger.length ? "" : empty(ledger.source_state === "loaded" ? "등록된 정책 없음" : "정책 원본 조회 실패")}`, { flush: true }) },
+        { key: "exceptions", label: "예외", n: exceptionsActive ? exceptionsActive.exceptions.length : null, body: exceptionsPanel(exceptionsActive, exceptionsEnded) }],
     }),
     charts: policyCharts(organizationPolicies, activity, analysis, range, policyLedger),
     after: () => { if (query.get("mode") || query.get("stage")) $("#organization-policy-list")?.scrollIntoView?.({ block: "nearest" }); },
@@ -3737,6 +3765,30 @@ const ACTIONS = {
   async "vuln-scan-run"() {
     await gw("ops/vuln-scan/run", { method: "POST" });
     toast("취약점 점검을 시작했습니다. 잠시 뒤 새로 고치면 결과가 보입니다.");
+  },
+  async "exception-grant"(el) {
+    const info = await gw("policy/exceptions?state=active");
+    const fd = await ask({ title: "시한부 예외", confirm: "부여", fields: html`
+      <p class="small muted">지정한 직원이 이 도구로 받을 수 있는 문서 수 한도만 기간 동안 바꿉니다. 요청당 결과 상한과 다른 검사는 그대로 적용되며, 기간이 끝나거나 회수하면 기존 한도로 돌아갑니다.</p>
+      <p><b>${el.dataset.who}</b> · ${el.dataset.server} · <code>${el.dataset.tool}</code></p>
+      ${field.text("limit", "문서 수 한도", 'type="number" required min="1" max="1000000" step="1"')}
+      ${field.select("minutes", "기간", Object.fromEntries(info.allowed_minutes.map((m) => [m, EXCEPTION_MINUTES[m]])), "60")}
+      ${field.select("approver_role", "승인 주체", EXCEPTION_ROLE, "data_owner")}
+      ${field.area("reason", "사유", 'required minlength="10" maxlength="1000"')}` });
+    if (!fd) return;
+    await gw("policy/exceptions", { method: "POST", body: { policy_id: "POL-E-17", user_id: el.dataset.user, server_id: el.dataset.server,
+      tool: el.dataset.tool, terms: { window_document_limit: Number(fd.get("limit")) }, minutes: Number(fd.get("minutes")),
+      reason: String(fd.get("reason")), approver_role: String(fd.get("approver_role")) } });
+    toast("시한부 예외를 부여했습니다.");
+    reload();
+  },
+  async "exception-revoke"(el) {
+    const fd = await ask({ title: "예외 회수", confirm: "회수", danger: true, body: "이후 호출부터 기존 한도가 적용됩니다.",
+      fields: field.area("reason", "회수 사유", 'required minlength="10" maxlength="1000"') });
+    if (!fd) return;
+    await gw(`policy/exceptions/${el.dataset.id}/revoke`, { method: "POST", body: { reason: String(fd.get("reason")) } });
+    toast("예외를 회수했습니다.");
+    reload();
   },
   async "alert-ack"(el) {
     const result = await gw("audit/alerts/ack", { method: "POST", body: { ids: el.dataset.ids.split(",").map(Number) } });

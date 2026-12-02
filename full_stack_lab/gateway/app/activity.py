@@ -60,7 +60,7 @@ def describe(row: dict) -> dict:
     return {
         "id": row.get("id"), "at": row.get("created_at"), "decision": decision,
         "decision_ko": DECISION_KO.get(decision, decision), "tone": TONE.get(decision, ""),
-        "who": who, "principal": row.get("user_token"), "department": dept, "role": row.get("role"), "workstation": station,
+        "who": who, "principal": row.get("user_token"), "user_id": row.get("user_id"), "department": dept, "role": row.get("role"), "workstation": station,
         "agent": client.get("agent"), "task_id": client.get("task_id"), "traceparent": client.get("traceparent"),
         "harness": (client.get("harness") or {}).get("name"),
         "event_kind": client.get("event_kind") or "tools/call",
@@ -174,7 +174,7 @@ async def recent(after: int = 0, limit: int = 100, user_token: str | None = None
                    d.exception_id, d.enforcement, d.would_decision, d.risk_score, d.privacy_types,
                    d.sequence_flags, d.result_preview, d.conflicts, d.entry_sha256, d.timings, d.outcome,
                    (SELECT i.state FROM dispatch_intents i WHERE i.request_id=d.request_id) AS intent_state,
-                   p.display_name, p.department
+                   p.display_name, p.department, p.user_id
               FROM decisions d LEFT JOIN principals p ON p.token = d.user_token
              WHERE {' AND '.join(clauses) or 'true'} ORDER BY d.id {order} LIMIT %s OFFSET %s""",
         (*params, page_size, offset))

@@ -39,6 +39,8 @@ KINDS = {
                                 "콘솔 → 정책에서 정책 엔진 상태를 확인하고 배포 정책과 일치하는지 점검하십시오.", "#/policy"),
     "package-vulnerability": ("패키지 취약점", "high",
                               "콘솔 → 서버 → 공급망에서 영향 서버를 확인하고, 패치가 없으면 「긴급 중지」 또는 접근 제한으로 위험을 낮추십시오.", "#/servers?t=supply"),
+    "policy-exception": ("시한부 예외 부여", "medium",
+                         "콘솔 → 정책 → 예외에서 대상 직원·도구와 사유를 확인하고, 부당하면 「회수」를 누르십시오.", "#/policy?t=exceptions"),
 }
 DEFAULT_KIND = ("위험 경보", "medium", "콘솔 → 호출·감사 → 경보에서 내용을 확인하고 필요하면 서버를 「긴급 중지」하십시오.", "#/activity?t=alerts")
 
