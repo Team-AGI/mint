@@ -2102,9 +2102,10 @@ const endpointState = (r) => r.managed_state && MANAGED_STATE[r.managed_state] ?
 const osName = (platform) => PLATFORM[String(platform || "").split(/[\s-]/)[0].toLowerCase()] || String(platform || "");
 const REPORT_CHIP = { never: ["outline", "연결된 적 없음"], delayed: ["alert", "연결 끊김"], stale: ["block", "24시간 이상 미보고"] };
 const reportCell = (r) => {
-  const state = reportState(r), at = when(r.last_seen_at, { year: true, seconds: true });
-  return state === "fresh" ? html`<span title="${at}">${ago(r.last_seen_at)}</span>`
-    : html`${chip(...REPORT_CHIP[state])}<span class="sub" title="${at}">${ago(r.last_seen_at)}</span>`;
+  const state = reportState(r), seen = r.managed_state && r.managed_state !== "unmanaged" && r.heartbeat_at ? r.heartbeat_at : r.last_seen_at;
+  const at = when(seen, { year: true, seconds: true });
+  return state === "fresh" ? html`<span title="${at}">${ago(seen)}</span>`
+    : html`${chip(...REPORT_CHIP[state])}<span class="sub" title="${at}">${ago(seen)}</span>`;
 };
 function endpointChecks(r) {
   const entries = Object.entries(r.device?.checks || {});

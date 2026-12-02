@@ -1,15 +1,19 @@
 const MINUTE = 60000, HOUR = 3600000, DAY = 86400000;
 export const FRESH_MS = 15 * MINUTE;
+export const REPORT_LIMIT_MS = 180000;
+const managed = (agent) => agent.managed_state && agent.managed_state !== "unmanaged";
+const seenAt = (agent) => (managed(agent) ? agent.heartbeat_at : agent.last_seen_at);
+const freshLimit = (agent) => (managed(agent) ? REPORT_LIMIT_MS : FRESH_MS);
 
 const at = (value) => { const n = Date.parse(value); return Number.isFinite(n) ? n : null; };
 const age = (value, now) => { const n = at(value); return n == null ? Infinity : now - n; };
 const count = (rows, test) => rows.filter(test).length;
 
-export const isSilent = (agent, now = Date.now()) => age(agent.last_seen_at, now) > FRESH_MS;
+export const isSilent = (agent, now = Date.now()) => age(seenAt(agent), now) > freshLimit(agent);
 export const reportState = (agent, now = Date.now()) => {
-  if (agent.managed_state && agent.managed_state !== "unmanaged" && !agent.heartbeat_at) return "never";
-  const gap = age(agent.last_seen_at, now);
-  return gap <= FRESH_MS ? "fresh" : gap <= DAY ? "delayed" : "stale";
+  if (managed(agent) && !agent.heartbeat_at) return "never";
+  const gap = age(seenAt(agent), now);
+  return gap <= freshLimit(agent) ? "fresh" : gap <= DAY ? "delayed" : "stale";
 };
 
 export function endpointCards(agents, now = Date.now()) {
