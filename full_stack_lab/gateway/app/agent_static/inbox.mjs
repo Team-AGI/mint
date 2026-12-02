@@ -1,10 +1,11 @@
 let loaded = [];
 const KINDS = [
   ["approval", "호출 승인"], ["intake", "도입 신청"], ["endpoint", "엔드포인트 요청"],
-  ["people", "가입·기기"], ["execution", "실행 확인"], ["alert", "경보"],
+  ["people", "가입·엔드포인트"], ["execution", "실행 확인"],
 ];
-export const KIND_LABEL = { approval: "호출 승인", intake: "도입 신청", endpoint: "엔드포인트 요청", signup: "가입 요청", device: "기기 활성화",
-  execution: "실행 확인", alert: "경보" };
+export const KIND_LABEL = { approval: "호출 승인", intake: "도입 신청", endpoint: "엔드포인트 요청", signup: "가입 요청", device: "엔드포인트 활성화",
+  execution: "실행 확인" };
+export const ALERTS_HREF = "#/activity?t=alerts&alert_state=new";
 const INTAKE_OPEN = ["HOLD", "VALIDATED", "REMOTE_REVIEWED", "FAILED"];
 const HOUR = 3600000;
 
@@ -19,7 +20,7 @@ export function alertCallsHref(a) {
   return `#/activity?${q}`;
 }
 
-export const reviewHref = (item) => item.href || `#/inbox?${new URLSearchParams({ f: item.kind, open: item.key })}`;
+export const reviewHref = (item) => item.href || `#/overview?${new URLSearchParams({ t: "todo", f: item.kind, open: item.key })}`;
 
 export const waitText = (ms) => {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -34,14 +35,14 @@ const stamp = (value) => { const n = new Date(value).getTime(); return Number.is
 export async function loadInbox(c) {
   const failed = new Set();
   const ok = (name) => (error) => { failed.add(name); return null; };
-  const [first, intents, signups, inventory, requests, asked, alerts, ledger] = await Promise.all([
+  const [first, intents, signups, inventory, requests, asked, unread, ledger] = await Promise.all([
     c.api("/approvals").catch(ok("approval")),
     c.gw("dispatch-intents").catch(ok("execution")),
     c.api("/api/signup-requests?status=pending").catch(ok("people")),
     c.gw("endpoint/inventory").catch(ok("people")),
     c.api("/api/mcp-requests").catch(ok("intake")),
     c.gw("endpoint/requests").catch(ok("endpoint")),
-    c.gw(`audit/alerts?limit=100&read_ranges=${encodeURIComponent(c.alertsSeen().map(([a, b]) => (a === b ? String(a) : `${a}-${b}`)).join(","))}`).catch(ok("alert")),
+    c.gw("audit/alerts?limit=1").catch(() => null),
     c.gw("policy/ledger").catch(() => null),
   ]);
   if (ledger) c.setLedger(ledger.policies || []);
@@ -80,17 +81,8 @@ export async function loadInbox(c) {
     items.push({ key: `execution:${u.request_id}`, kind: "execution", type: "execution", at: u.attempted_at, who: u.display_name || u.user_token,
       summary: `${u.server_id}.${u.tool_name}`, sub: c.ACTION[u.action] || "", raw: u });
   }
-  const seen = c.alertsSeen();
-  const isSeen = (a) => seen.some(([low, high]) => a.id >= low && a.id <= high);
-  // An alert an administrator acknowledged (anywhere) is done; seen-in-this-browser only hides the unacknowledged rest.
-  for (const group of c.alertGroups((alerts?.alerts || []).filter((a) => !a.acked_at && !isSeen(a)))) {
-    const a = group.rows[0];
-    const [target] = c.alertTarget(a);
-    items.push({ key: `alert:${a.id}`, kind: "alert", type: "alert", at: group.last, who: target, summary: c.ALERT_KIND[a.kind] || "경보",
-      sub: (c.alertReason || c.alertDetail)(a), count: group.rows.length, raw: a, group });
-  }
-  items.sort((x, y) => stamp(x.at) - stamp(y.at));
-  return { items, failed, approvals: first };
+  items.sort((x, y) => (stamp(x.at) || Infinity) - (stamp(y.at) || Infinity));
+  return { items, failed, approvals: first, unreadAlerts: Number(unread?.unread_count) || 0 };
 }
 
 const waitCell = (c, item) => {
@@ -110,7 +102,7 @@ const targetCell = (c, item) => {
 const row = (c, item) => {
   const open = item.href ? c.html`data-act="goto" data-href="${item.href}"` : c.html`data-act="inbox-open" data-key="${item.key}"`;
   return c.html`<tr class="clickable" tabindex="0" ${c.raw(String(open))}>
-    <td class="nowrap">${c.chip(item.type === "alert" ? "alert" : "outline", KIND_LABEL[item.type])}</td>
+    <td class="nowrap">${c.chip("outline", KIND_LABEL[item.type])}</td>
     <td class="cut"><b>${item.summary}</b>${item.sub ? c.html` <span class="muted">${c.short(item.sub, 60)}</span>` : ""}${item.count > 1 ? c.html`<span class="sub">발생 ${item.count}건</span>` : ""}</td>
     <td class="cut">${targetCell(c, item)}</td>
     ${waitCell(c, item)}
@@ -118,31 +110,24 @@ const row = (c, item) => {
     <td class="num"><button class="btn sm" type="button" ${c.raw(String(open))}>검토</button></td></tr>`;
 };
 
-const dated = (items) => items.filter((item) => item.at);
-const average = (items) => (dated(items).length ? dated(items).reduce((sum, item) => sum + (Date.now() - stamp(item.at)), 0) / dated(items).length : 0);
-
-export async function inboxRoute(c, query) {
+export async function inboxRoute(c, query, data = null) {
   const filter = KINDS.some(([key]) => key === query.get("f")) ? query.get("f") : "";
   const history = query.get("view") === "history";
-  const { items, failed } = await loadInbox(c);
+  const { items, failed, unreadAlerts } = data || await loadInbox(c);
   const counts = Object.fromEntries(KINDS.map(([key]) => [key, items.filter((item) => item.kind === key).length]));
   const shown = filter ? items.filter((item) => item.kind === filter) : items;
-  const oldest = dated(items).length ? waitText(Date.now() - Math.min(...dated(items).map((item) => stamp(item.at)))) : "—";
-  const events = items.filter((item) => item.kind === "alert").reduce((sum, item) => sum + (item.count || 1), 0);
-  const chips = c.html`<nav class="feed-toolbar row-actions inbox-filters" aria-label="유형">
-    <a class="btn sm" href="#/inbox" ${filter || history ? "" : c.raw('aria-current="true"')}>전체 <b class="n">${items.length}</b></a>
-    ${KINDS.map(([key, label]) => c.html`<a class="btn sm ${counts[key] ? "" : "is-zero"}" href="#/inbox?f=${key}" ${filter === key && !history ? c.raw('aria-current="true"') : ""}>${label} <b class="n ${counts[key] ? "" : "zero"}">${counts[key]}</b></a>`)}
-    <a class="btn sm inbox-history" href="#/inbox?view=history" ${history ? c.raw('aria-current="true"') : ""}>처리 이력</a></nav>`;
+  const href = (extra = {}) => `#/overview?${new URLSearchParams({ t: "todo", ...extra })}`;
+  const chips = c.filterChips([["", "전체", items.length, href()], ...KINDS.map(([key, label]) => [key, label, counts[key], href({ f: key })]),
+    ["history", "처리 이력", null, href({ view: "history" })],
+    ...(unreadAlerts ? [["alerts", "읽지 않은 경보", unreadAlerts, ALERTS_HREF]] : [])], history ? "history" : filter);
   const table = shown.length ? c.html`<table class="data rows-32 inbox-table"><thead><tr><th>유형</th><th>요약</th><th>대상</th>
     <th class="num">대기</th><th class="num">만료</th><th></th></tr></thead><tbody>${shown.map((item) => row(c, item))}</tbody></table>`
     : c.empty("처리할 일 없음", { filtered: Boolean(filter) });
-  const kpis = c.kpiStrip([["처리할 일", items.length, items.length ? "approval" : ""], ["평균 대기", dated(items).length ? waitText(average(items)) : "—"],
-    ["가장 오래된 대기", oldest], ...(counts.alert ? [["경보", `${counts.alert}그룹 · 발생 ${events}건`]] : [])]);
-  const status = failed.size ? c.chip("alert", `조회 실패 ${[...failed].map((key) => KIND_LABEL[key] || key).join(", ")}`) : "";
+  const status = failed.size ? c.chip("alert", `조회 실패 ${[...failed].map((key) => new Map(KINDS).get(key) || key).join(", ")}`) : "";
   loaded = items;
   return {
-    html: c.html`${c.head("할 일", { status })}${kpis}${chips}
-      ${history ? c.approvalHistory() : c.panel("대기 중", table, { flush: true })}`,
+    html: c.html`${chips}${history ? c.approvalHistory() : c.panel("대기 중", table, { flush: true })}`,
+    status, total: items.length,
     open: query.get("open") || "",
   };
 }
@@ -175,7 +160,7 @@ const bodies = {
   approval: approvalBody,
   signup: async (c, item) => ({ title: item.summary, body: c.html`${c.kv([["아이디", c.html`<code>${item.raw.username}</code>`], ["이름", item.raw.display_name],
     ["요청 시각", c.when(item.raw.requested_at)]])}${decide(c, ["signup-reject", "거부", `data-id="${item.raw.id}"`], ["signup-approve", "승인", `data-id="${item.raw.id}"`])}` }),
-  device: async (c, item) => ({ title: item.summary, body: c.html`${c.kv([["사용자", item.who], ["호스트", item.raw.hostname], ["엔드포인트", c.entityRef(item.raw.endpoint_id)],
+  device: async (c, item) => ({ title: item.summary, body: c.html`${c.kv([["사용자", item.who], ["호스트 이름", item.raw.hostname], ["엔드포인트", c.entityRef(item.raw.endpoint_id)],
     ["관리 상태", c.MANAGED_STATE[item.raw.managed_state]], ["마지막 보고", c.ago(item.raw.last_seen_at)]])}
     ${decide(c, ["device-activate", "활성화", `data-id="${item.raw.endpoint_id}" data-hash="${item.raw.policy_hash}"`])}` }),
   execution: async (c, item) => ({ title: item.summary, body: c.html`${c.kv([["사용자", item.who], ["도구", c.html`<code>${item.summary}</code>`], ["행위", item.sub],
@@ -191,16 +176,6 @@ const bodies = {
       <div class="row-actions inbox-decide"><button class="btn" type="button" data-act="endpoint-request-close" data-id="${r.id}" data-name="${r.server_label}" data-endpoint="${r.hostname}">검토 종료</button>
       <a class="btn" href="#/intake?${draft}">검토 정보 보완</a></div>` };
   },
-  alert: async (c, item) => {
-    const a = item.raw;
-    const [target, href] = c.alertTarget(a);
-    const calls = alertCallsHref(a);
-    const rows = item.group.rows;
-    return { title: item.summary, body: c.html`${c.kv([["종류", c.ALERT_KIND[a.kind] || "경보"], ["대상", target], ["사유", c.alertDetail(a)],
-      ["건수", rows.length], ["최초 시각", c.when(item.group.first)], ["최근 시각", c.when(item.group.last)]])}
-      <div class="row-actions inbox-decide"><button class="btn" type="button" data-act="inbox-ack" data-key="${item.key}">읽음 처리</button>
-      ${href ? c.html`<a class="btn" href="${href}">대상 보기</a>` : ""}${calls ? c.html`<a class="btn" href="${calls}">관련 호출</a>` : ""}</div>` };
-  },
 };
 
 export function inboxActions(c) {
@@ -210,15 +185,6 @@ export function inboxActions(c) {
       if (!item) return;
       const { title, body } = await bodies[item.type](c, item);
       c.openDrawer(title, body);
-    },
-    async "inbox-ack"(el) {
-      const item = loaded.find((x) => x.key === el.dataset.key);
-      if (!item) return;
-      const ids = item.group.rows.filter((r) => !r.acked_at).map((r) => Number(r.id));
-      if (ids.length) await c.gw("audit/alerts/ack", { method: "POST", body: { ids } });
-      c.markAlertsSeen(item.group.rows);
-      c.reload();
-      c.refreshBadges();
     },
   };
 }

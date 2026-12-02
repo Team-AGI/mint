@@ -3664,4 +3664,13 @@ export const EN = {
   "사전 승인 목록 · 공급자 평판 높음 · 도구 설명 검사 통과": "Pre-approval list · high supplier reputation · tool description check passed",
   "평판이 높음이 아니면 사전 승인 서비스라도 임시 승인이 열리지 않고 일반 심사로 넘어갑니다.": "Unless the reputation is high, even a pre-approved service is not opened provisionally and goes to the normal review.",
   "공급자 평판 {}": "Supplier reputation {}",
+  "홈": "Home",
+  "현황": "Overview",
+  "보고 이상": "Report issue",
+  "읽지 않은 경보": "Unread alerts",
+  "조회 기간": "Period",
+  "호스트 이름": "Host name",
+  "가입·엔드포인트": "Sign-ups and endpoints",
+  "← 홈": "← Home",
+  "차단 사유 상위 5": "Top 5 block reasons",
 };

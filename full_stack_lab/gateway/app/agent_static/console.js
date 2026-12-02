@@ -7,7 +7,7 @@ import { mergeRows, harnessLabel, DECISIONS, EVIDENCE,
 import { scanSummary, intakeCards, intakeStages, riskMix, shadowGroups, shadowPcs, seriesRows, impactRows, serverCards, serverOrder, daysLeft, blockRate, terminationCards, stageCounts, gradeCounts, caseDone, caseDue, reportState, endpointCards, endpointRows, filterEndpoints, userCards, topBlocked, peopleStats, userRows } from "./screens.mjs";
 import * as charts from "./charts.mjs";
 import * as motion from "./motion.mjs";
-import { inboxRoute, inboxActions, loadInbox, alertCallsHref, waitText, reviewHref, KIND_LABEL } from "./inbox.mjs";
+import { inboxRoute, inboxActions, loadInbox, alertCallsHref } from "./inbox.mjs";
 import { myRoute } from "./my.mjs";
 import { purposePhrase, koStamp, koInput, koClock, koPeriod, parseKoStamp, baseline, remaining, executionView, nextStep, hostRows, mixParts, alertShort } from "./dash.mjs";
 
@@ -447,16 +447,14 @@ const detailHead = ({ title, status = "", primary = "", more = "" }) => html`<di
 const tabGroups = (groups) => groups.flatMap((g, i) => g.map((t, j) => (i > 0 && j === 0 ? { ...t, divider: true } : t)));
 
 const PAGES = [
-  { id: "overview", label: "대시보드", group: "운영" },
-  { id: "inbox", label: "할 일", group: "운영", badge: "inbox" },
-  { id: "activity", label: "호출·감사", group: "운영" },
-  { id: "intake", label: "도입 심사", group: "MCP 수명주기", badge: "intake" },
-  { id: "servers", label: "MCP 서버", group: "MCP 수명주기" },
-  { id: "connections", label: "연결 통제", group: "MCP 수명주기", badge: "coverage" },
-  { id: "termination", label: "종료·폐기", group: "MCP 수명주기", badge: "termination" },
+  { id: "overview", label: "홈", group: "홈", badge: "inbox" },
+  { id: "intake", label: "도입 심사", group: "MCP", badge: "intake" },
+  { id: "servers", label: "MCP 서버", group: "MCP", badge: "termination" },
+  { id: "policy", label: "정책", group: "통제" },
+  { id: "connections", label: "연결 통제", group: "통제", badge: "coverage" },
+  { id: "activity", label: "호출·감사", group: "기록" },
   { id: "people", label: "사용자", group: "사람·기기" },
   { id: "endpoints", label: "엔드포인트", group: "사람·기기" },
-  { id: "policy", label: "정책", group: "정책" },
 ];
 const STAFF_PAGES = [
   { id: "my", label: "내 MCP", group: "내 이용", badge: "consent" },
@@ -519,10 +517,14 @@ function canonicalRoute(at) {
   if (at.page === "intake" && !viewer.admin) return go("my", { approved: "available", list: "mine", new: "new" }[t] || "available");
   if (!viewer.admin) return at;
   if (at.page === "security") return go("activity", { integration: "audit", incidents: "incidents" }[t] || "alerts");
-  if (at.page === "overview" && t === "approvals") return go("inbox", "", at.query.get("approval_view") === "history" ? { view: "history" } : {});
-  if ((at.page === "overview" && t === "unsent") || (at.page === "activity" && t === "unsent")) return go("inbox", "", { f: "execution" });
-  if ((at.page === "activity" && t === "approval-history") || (at.page === "approvals" && t === "history")) return go("inbox", "", { view: "history" });
-  if (at.page === "approvals") return t === "consent" ? go("my", "consent") : t === "unsent" ? go("inbox", "", { f: "execution" }) : go("inbox");
+  if (at.page === "inbox") return go("overview", "todo");
+  if (at.page === "termination" && !at.arg) return go("servers", "termination");
+  if (at.page === "overview" && t === "summary") return go("overview", "status");
+  if (at.page === "overview" && t === "analysis") return go("activity", "stats");
+  if (at.page === "overview" && t === "approvals") return go("overview", "todo", at.query.get("approval_view") === "history" ? { view: "history" } : {});
+  if ((at.page === "overview" && t === "unsent") || (at.page === "activity" && t === "unsent")) return go("overview", "todo", { f: "execution" });
+  if ((at.page === "activity" && t === "approval-history") || (at.page === "approvals" && t === "history")) return go("overview", "todo", { view: "history" });
+  if (at.page === "approvals") return t === "consent" ? go("my", "consent") : t === "unsent" ? go("overview", "todo", { f: "execution" }) : go("overview", "todo");
   const destinations = {
     overview: at.query.get("t") === "traffic" ? ["activity", "live"] : ["connections", "items"],
     audit: at.query.get("t") === "incidents" ? ["activity", "incidents"]
@@ -623,19 +625,6 @@ function rememberTab(key) {
 const ALERT_KIND = { "unapproved-endpoint-mcp": "미등록 MCP 사용", "endpoint-quarantined": "엔드포인트 격리", "endpoint-report-lost": "엔드포인트 보고 중단", "unapproved-connection": "미승인 연결", "call-burst": "호출 급증", "policy-exception": "시한부 예외",
   "new-tool": "새 도구", "provisional-approval": "임시 승인", "package-vulnerability": "패키지 취약점", "incident-deadline": "사고 보고 기한", "policy-self-test-failed": "정책 점검 실패" };
 const RESOLVED_REASON = { "report-resumed": "정상 보고 재개", decommissioned: "PC 등록 해제" };
-const ALERT_SEEN_KEY = "mcp-console-alerts-seen";
-const alertsSeen = () => { try { const ranges = JSON.parse(localStorage.getItem(`${ALERT_SEEN_KEY}-${viewer.user_id}`) || "[]"); return Array.isArray(ranges) ? ranges.filter((p) => Array.isArray(p) && p.length === 2 && p.every(Number.isSafeInteger) && p[0] <= p[1]) : []; } catch { return []; } };
-function markAlertsSeen(alerts) {
-  const ranges = [...alertsSeen(), ...alerts.map((a) => [Number(a.id), Number(a.id)])].sort((a,b) => a[0]-b[0]);
-  const merged = [];
-  for (const pair of ranges) {
-    const last = merged.at(-1);
-    if (last && pair[0] <= last[1] + 1) last[1] = Math.max(last[1], pair[1]);
-    else merged.push([...pair]);
-  }
-  try { localStorage.setItem(`${ALERT_SEEN_KEY}-${viewer.user_id}`, JSON.stringify(merged)); } catch { }
-  refreshAlertBell();
-}
 function showAlertCount(n) {
   const count = $("#alert-count");
   count.hidden = !n;
@@ -646,7 +635,7 @@ async function refreshAlertBell() {
   if (!viewer.admin) return;
   $("#alert-bell").hidden = false;
   try {
-    const data = await gw(`audit/alerts?limit=1&read_ranges=${encodeURIComponent(alertsSeen().map(([a,b]) => a === b ? String(a) : `${a}-${b}`).join(","))}`);
+    const data = await gw("audit/alerts?limit=1");
     showAlertCount(data.unread_count ?? 0);
   } catch {  }
 }
@@ -842,20 +831,18 @@ function listPager(data, href) {
   const page = data.page || 1, pages = Math.max(1, Math.ceil((data.total || 0) / data.page_size));
   return pages > 1 ? html`<div class="row-actions">${page > 1 ? html`<a class="btn sm" href="${href(page - 1)}">이전</a>` : ""}<span>${page} / ${pages}</span>${page < pages ? html`<a class="btn sm" href="${href(page + 1)}">다음</a>` : ""}</div>` : "";
 }
-let dashboardTimer = null, dashboardRequest = null, dashboardBusy = false, dashboardGeneration = 0;
-function stopDashboardRefresh() {
-  clearInterval(dashboardTimer); dashboardTimer = null;
-  dashboardRequest?.abort(); dashboardRequest = null;
-  dashboardBusy = false; dashboardGeneration += 1;
-}
+let homeTimer = null, homeTicks = 0;
+function stopDashboardRefresh() { clearInterval(homeTimer); homeTimer = null; }
 function startDashboardRefresh() {
   stopDashboardRefresh();
-  dashboardTimer = setInterval(() => refreshDashboard(), 30000);
-}
-function dashboardCanRefresh() {
-  return current.page === "overview" && ["summary", "analysis"].includes(current.query.get("t") || "summary") && !document.hidden
-    && !$("#drawer")?.classList.contains("open") && !$("#dialog")?.open
-    && !document.activeElement?.closest?.("#dashboard-summary, #dashboard-bar");
+  homeTicks = 0;
+  homeTimer = setInterval(() => {
+    if (current.page !== "overview") { stopDashboardRefresh(); return; }
+    homeTicks += 1;
+    if (!$("#p-panel-status")?.hidden && homeTicks % 2) return;
+    if (document.hidden || $("#drawer").classList.contains("open") || $("#dialog").open || document.activeElement?.closest?.("#view table, #view .dash-bar")) return;
+    reload();
+  }, 15000);
 }
 
 const DASH_RANGES = { "24h": ["24시간", 86400000], "7d": ["7일", 604800000], "30d": ["30일", 2592000000] };
@@ -876,46 +863,11 @@ const dashboardHref = (page, params) => `#/${page}?${params}`;
 const decisionOf = (name) => DECISIONS.find((d) => [charts.DECISION_LABEL[d], DECISION[d][1]].some((label) => name === label || name === t(label)));
 const bucketLength = (data) => (data?.bucket === "day" ? 86400000 : data?.bucket === "month" ? 2678400000 : 3600000);
 
-async function dashboardModel(query, options = {}) {
-  const r = dashboardRange(query), server = query.get("server") || "";
-  const range = (since, until) => dashboardScope(since, until, server);
-  const soft = (promise) => promise.catch(() => null);
-  const [o, pl, inventory, cur, prev, blocked, health, alerts, previousAlerts, ledger, delivery, queue, credentials] = await Promise.all([
-    gw("overview", options), planes(), gw("endpoint/inventory", options),
-    soft(gw(`activity/analysis?${range(r.since, r.until)}`, options)),
-    soft(gw(`activity/analysis?${range(r.previousSince, r.previousUntil)}&series_only=true`, options)),
-    gw(`activity?${dashboardScope(r.since, r.until, server, { decision: "Block", limit: 10 })}`, options),
-    soft(gw("health", options)), soft(gw(`audit/alerts?${new URLSearchParams({ limit: 6, since: r.since.toISOString(), until: r.until.toISOString() })}`, options)),
-    soft(gw(`audit/alerts?${new URLSearchParams({ limit: 1, since: r.previousSince.toISOString(), until: r.previousUntil.toISOString() })}`, options)),
-    soft(gw("policy/ledger", options)), soft(gw("audit/siem", options)), soft(loadInbox(inboxContext())), soft(gw("ops/credentials", options))]);
-  return { r, server, o, pl, inventory, cur, prev, blocked, health, alerts, previousAlerts, ledger, delivery, queue, credentials };
-}
 
 function dashboardTotals(data) {
   const totals = Object.fromEntries(DECISIONS.map((d) => [d, 0]));
   for (const row of data?.series || []) if (row.decision in totals) totals[row.decision] += Number(row.n) || 0;
   return totals;
-}
-const count = (value) => (value == null || value === "" || !Number.isFinite(Number(value)) ? null : Number(value));
-const percent = (part, whole) => (whole > 0 ? part / whole * 100 : null);
-const percentText = (value) => (value == null ? "—" : value > 0 && value < 0.1 ? "<0.1%" : `${Math.round(value * 10) / 10}%`);
-function deltaView(now, before, { points = false, bad = "up" } = {}) {
-  if (now == null || before == null) return html`<span class="delta">—</span>`;
-  if (!points && before < 5) return html`<span class="delta">이전 ${before}</span>`;
-  const change = points ? now - before : (now - before) / before * 100;
-  const rounded = Math.round(change * 10) / 10;
-  if (Math.abs(rounded) < (points ? 0.1 : 1)) return html`<span class="delta">0${points ? "%p" : "%"}</span>`;
-  const worse = bad === "up" ? rounded > 0 : bad === "down" && rounded < 0;
-  return html`<span class="delta ${worse ? "bad" : ""}">${rounded > 0 ? "▲" : "▼"} ${Math.abs(rounded)}${points ? "%p" : "%"}</span>`;
-}
-
-function dashboardQueue(m) {
-  const items = m.queue?.items || [];
-  const bypass = dedupeItems(m.pl?.items || []).filter((i) => i.state === "bypass_possible").length;
-  const checks = [["연결 통제 점검", bypass, "개", "#/servers?t=items&state=bypass_possible"],
-    ["종료 처리", Number(m.o.termination?.action_required) || 0, "건", "#/termination?t=cases&attention=required"]].filter(([, n]) => n > 0);
-  const dated = items.filter((item) => item.at);
-  return { items, ok: Boolean(m.queue), total: items.length, oldest: dated.length ? dated[0].at : null, checks };
 }
 
 function kpiCard(label, value, foot, { href = "", tone = "", trend = "", of = null } = {}) {
@@ -929,30 +881,6 @@ function engineChip(deployment) {
   return html`<span title="${`룰셋 ${deployment.rules_match ? "일치" : "불일치"} · 정책 데이터 ${deployment.data_match ? "일치" : "불일치"}`}">${chip(same ? "allow" : "alert", same ? "정책 엔진 일치" : "정책 엔진 불일치")}</span>`;
 }
 
-function dashboardCards(m) {
-  const { o, r } = m, cur = m.cur, prev = m.prev;
-  const total = count(cur?.total), before = count(prev?.total);
-  const blockedTotal = cur ? dashboardTotals(cur).Block : null;
-  const rate = total == null ? null : percent(blockedTotal, total), previousRate = before == null ? null : percent(dashboardTotals(prev).Block, before);
-  const buckets = analysisSeries(cur);
-  const queue = dashboardQueue(m), base = baseline(r.key);
-  const stations = o.workstations ? new Set(o.workstations.filter((w) => Number(w.shadow) > 0).map((w) => w.endpoint_id)) : new Set();
-  const agents = m.inventory.agents.filter((a) => a.status !== "revoked");
-  const unmanaged = agents.filter((a) => a.managed_state !== "active");
-  const gap = new Set([...stations, ...unmanaged.map((a) => a.endpoint_id)]);
-  const attention = (o.servers || []).filter(serverNeedsAttention).length;
-  const alertTotal = count(m.alerts?.total), previousAlertTotal = count(m.previousAlerts?.total);
-  const logs = dashboardScope(r.since, r.until, m.server);
-  const alertRange = new URLSearchParams({ t: "alerts", since: r.since.toISOString(), until: r.until.toISOString() });
-  return html`<div class="kpis dash-kpis">
-    ${kpiCard("호출", total, html`${deltaView(total, before, { bad: "none" })}<span class="base">${base}</span>`, { href: dashboardHref("activity", logs), trend: charts.spark(buckets.map((b) => DECISIONS.reduce((s, d) => s + b[d], 0))) })}
-    ${kpiCard("차단 비율", percentText(rate), html`<span class="delta">${blockedTotal ?? "—"} / ${total ?? "—"}건</span>${deltaView(rate, previousRate, { points: true, bad: "none" })}`, { href: dashboardHref("activity", dashboardScope(r.since, r.until, m.server, { decision: "Block" })), trend: charts.spark(buckets.map((b) => b.Block)) })}
-    ${kpiCard("처리할 일", queue.ok ? queue.total : null, html`<span class="delta">${queue.oldest ? `최장 대기 ${waitText(Date.now() - Date.parse(queue.oldest))}` : queue.total ? "대기 시각 없음" : "대기 없음"}</span>`, { href: "#/inbox", tone: queue.total > 0 ? "alert" : "" })}
-    ${kpiCard("경보", alertTotal, html`<span class="base">기간 내 발생</span>${deltaView(alertTotal, previousAlertTotal)}`, { href: dashboardHref("activity", alertRange), tone: alertTotal > 0 ? "block" : "" })}
-    ${kpiCard("미적용", gap.size, html`<span class="delta">미등록 ${stations.size} · 미적용 ${unmanaged.length}</span>`, { href: stations.size ? "#/endpoints?t=shadow" : "#/endpoints?t=devices", tone: gap.size > 0 ? "alert" : "", of: new Set([...agents.map((a) => a.endpoint_id), ...stations]).size })}
-    ${kpiCard("점검 필요 서버", attention, "", { href: "#/servers?t=servers&attention=required", tone: attention > 0 ? "alert" : "", of: (o.servers || []).length })}
-  </div>`;
-}
 
 function dashboardCharts(m) {
   const { r } = m, cur = m.cur || {}, prev = m.prev || {};
@@ -999,17 +927,6 @@ function mixBar(totals, href) {
     <ul class="mix-legend">${parts.map((p) => html`<li class="${p.value ? "" : "is-zero"}">${href ? html`<a href="${href(p.key)}">${decisionChip(p.key)} <b>${p.value}</b></a>` : html`${decisionChip(p.key)} <b>${p.value}</b>`}</li>`)}</ul></div>`;
 }
 
-function dashboardTodo(m) {
-  const queue = dashboardQueue(m), rows = queue.items.slice(0, 5);
-  const wait = (item) => (item.at ? waitText(Date.now() - Date.parse(item.at)) : NONE);
-  const list = queue.ok ? rows.length ? html`<table class="data compact todo-table"><thead><tr><th>대상</th><th class="num">대기</th><th></th></tr></thead><tbody>
-    ${rows.map((item) => html`<tr class="clickable" tabindex="0" data-act="goto" data-href="${reviewHref(item)}"><td class="cut"><b>${item.summary}</b><span class="sub">${KIND_LABEL[item.type]} · ${String(item.who ?? "—").split(" · ")[0]}</span></td>
-      <td class="num nowrap">${wait(item)}</td><td class="num"><span class="btn sm">검토</span></td></tr>`)}</tbody></table>` : empty("처리할 일 없음") : empty("", { failed: true });
-  const checks = queue.checks.length ? html`<table class="data compact todo-checks"><thead><tr><th>점검 대상</th><th class="num">대상</th><th></th></tr></thead><tbody>
-    ${queue.checks.map(([label, n, unit, href]) => html`<tr class="clickable" tabindex="0" data-act="goto" data-href="${href}"><td>${label}</td><td class="num">${n}${unit}</td><td class="num"><span class="btn sm">점검</span></td></tr>`)}</tbody></table>` : "";
-  return panel("처리할 일", html`${list}${checks}`, { flush: true, sub: queue.ok && queue.total ? `${queue.total}건` : "",
-    end: queue.total > rows.length ? html`<a class="btn sm" href="#/inbox">전체 ${queue.total}건</a>` : "" });
-}
 
 function dashboardRecent(m) {
   const rows = [...(m.blocked?.rows || [])].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 5);
@@ -1020,16 +937,6 @@ function dashboardRecent(m) {
     end: html`<a class="btn sm" href="${dashboardHref("activity", dashboardScope(m.r.since, m.r.until, m.server, { decision: "Block" }))}">호출 기록 <span aria-hidden="true">↗</span></a>` });
 }
 
-function dashboardSummary(m) {
-  const cur = m.cur || {}, total = Number(cur.total) || 0;
-  const logs = (decision) => dashboardHref("activity", dashboardScope(m.r.since, m.r.until, m.server, { decision }));
-  return html`${dashboardCards(m)}
-    <div class="dash-grid dash-lead">
-      <div class="c8">${panel("시간대별 호출", html`${chartBox("c-dash-trend", "시간대별 호출 판정 추이", "d200")}${m.cur ? mixBar(dashboardTotals(cur), logs) : ""}`, { sub: m.cur ? `${total}건` : "" })}</div>
-      <div class="c4">${dashboardTodo(m)}</div>
-    </div>
-    <div class="dash-grid"><div class="c12">${dashboardRecent(m)}</div></div>`;
-}
 
 function dashboardAnalysis(m) {
   const box = (cls, title, id, label, size) => html`<div class="${cls}">${panel(title, chartBox(id, label, size))}</div>`;
@@ -1054,18 +961,6 @@ function dashboardStatus(m) {
   return html`${m.o.enforcement === "enforce" ? "" : modeChip(m.o.enforcement)}${String(health).includes("확인 필요") ? health : ""}${deliveryChip(m.alerts?.delivery)}${credentialChips(m.credentials)}${deployment?.rules_match === true && deployment?.data_match === true ? "" : engineChip(deployment)}`;
 }
 
-function dashboardBar(m) {
-  const r = m.r;
-  const servers = (m.o.servers || []).map((s) => [s.id, s.display_name || s.id]);
-  return html`<div class="dash-bar" id="dashboard-bar" role="group" aria-label="조회 조건">
-    <div class="seg" role="group" aria-label="기간">${[...Object.entries(DASH_RANGES).map(([k, [label]]) => [k, label]), ["custom", "직접"]].map(([k, label]) => html`<button class="seg-btn" type="button" data-act="dash-range" data-range="${k}" aria-pressed="${String(r.key === k)}">${label}</button>`)}</div>
-    ${r.key === "custom" ? html`<input type="text" inputmode="numeric" data-dash="since" data-ko="1" placeholder="2026.11.13 18:28" value="${koInput(r.since)}" aria-label="조회 시작 시각" /><input type="text" inputmode="numeric" data-dash="until" data-ko="1" placeholder="2026.11.14 18:28" value="${koInput(r.until)}" aria-label="조회 종료 시각" />` : ""}
-    <span class="muted period" id="dashboard-period">${koPeriod(r.since, r.key === "custom" ? r.until : null)}</span>
-    <select data-dash="server" aria-label="서버"><option value="">모든 서버</option>${servers.map(([id, name]) => html`<option value="${id}" ${id === m.server ? raw("selected") : ""}>${name}</option>`)}</select>
-    <button class="btn sm" type="button" data-act="dash-refresh">새로고침</button>
-    <span class="muted updated" id="dashboard-updated">${koClock()}</span>
-  </div>`;
-}
 
 function dashboardGo(patch) {
   const q = new URLSearchParams(current.query);
@@ -1073,56 +968,110 @@ function dashboardGo(patch) {
   location.hash = `#/overview?${q}`;
 }
 
-async function refreshDashboard() {
-  if (dashboardBusy || !dashboardCanRefresh()) return;
-  const generation = dashboardGeneration, seq = routeSeq;
-  const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 10000);
-  dashboardRequest = controller; dashboardBusy = true;
-  try {
-    const m = await dashboardModel(current.query, { signal: controller.signal });
-    if (generation !== dashboardGeneration || seq !== routeSeq || !dashboardCanRefresh()) return;
-    planesCache = { at: Date.now(), data: m.pl };
-    policyLedger = m.ledger?.policies || policyLedger;
-    organizationPolicies = m.ledger?.organization?.policies || organizationPolicies;
-    feed.rows = mergeRows([], m.blocked.rows);
-    $("#dashboard-summary").innerHTML = String(dashboardSummary(m));
-    const analysis = $("#dashboard-analysis");
-    if (analysis) analysis.innerHTML = String(dashboardAnalysis(m));
-    charts.disposeAll();
-    charts.register(dashboardCharts(m));
-    charts.mountVisible($("#view"));
-    const status = $("#view .page-head .status");
-    if (status) status.innerHTML = String(dashboardStatus(m));
-    $("#dashboard-updated").textContent = koClock();
-    $("#dashboard-refresh-status").innerHTML = "";
-  } catch {
-    controller.abort();
-    if (generation === dashboardGeneration && seq === routeSeq) $("#dashboard-refresh-status").innerHTML = String(chip("alert", "갱신 실패"));
-  } finally {
-    clearTimeout(timeout);
-    if (generation === dashboardGeneration) { dashboardBusy = false; dashboardRequest = null; }
-  }
+
+async function homeModel(query) {
+  const r = dashboardRange(query);
+  const soft = (promise) => promise.catch(() => null);
+  const [o, inventory, cur, blocked, health, alerts, ledger, queue, credentials] = await Promise.all([
+    gw("overview"), soft(gw("endpoint/inventory")), soft(gw(`activity/analysis?${dashboardScope(r.since, r.until, "")}`)),
+    soft(gw(`activity?${dashboardScope(r.since, r.until, "", { decision: "Block", limit: 10 })}`)),
+    soft(gw("health")), soft(gw("audit/alerts?limit=1")), soft(gw("policy/ledger")), soft(loadInbox(inboxContext())), soft(gw("ops/credentials"))]);
+  return { r, server: "", o, inventory, cur, blocked, health, alerts, ledger, queue, credentials };
+}
+
+function homeBar(r) {
+  return html`<div class="dash-bar" role="group" aria-label="조회 기간">
+    <div class="seg" role="group" aria-label="기간">${Object.entries(DASH_RANGES).map(([k, [label]]) => html`<button class="seg-btn" type="button" data-act="dash-range" data-range="${k}" aria-pressed="${String(r.key === k)}">${label}</button>`)}</div>
+    <span class="muted period">${koPeriod(r.since, null)}</span>
+    <button class="btn sm" type="button" data-act="dash-refresh">새로고침</button>
+    <span class="muted updated">${koClock()}</span></div>`;
+}
+
+function homeStates(m) {
+  const servers = (m.o.servers || []).filter((s) => s.lifecycle !== "RETIRED");
+  const running = servers.filter((s) => s.lifecycle !== "TERMINATING");
+  const check = running.filter(serverNeedsAttention).length;
+  const stopped = running.filter((s) => !serverNeedsAttention(s) && s.status === "DISABLED").length;
+  const ending = servers.length - running.length;
+  const agents = (m.inventory?.agents || []).filter((a) => a.status !== "revoked");
+  const kind = (a) => (a.managed_state === "quarantined" ? "quarantined" : a.managed_state === "pending" ? "pending" : reportState(a) === "fresh" ? "ok" : "silent");
+  const n = (key) => agents.filter((a) => kind(a) === key).length;
+  return html`<div class="stack">${stateBar("서버", [
+    { label: "운영", value: running.length - check - stopped, tone: "allow", href: "#/servers" },
+    { label: "점검 필요", value: check, tone: "alert", href: "#/servers?t=servers&attention=required" },
+    { label: "긴급 중지", value: stopped, tone: "outline", href: "#/servers" },
+    { label: "종료 중", value: ending, tone: "info", href: "#/servers?t=termination" }])}
+    ${m.inventory ? stateBar("엔드포인트", [
+      { label: "정상", value: n("ok"), tone: "allow", href: "#/endpoints?t=devices" },
+      { label: "보고 이상", value: n("silent"), tone: "alert", href: "#/endpoints?t=devices&silent=1" },
+      { label: "격리", value: n("quarantined"), tone: "block", href: "#/endpoints?t=devices&state=quarantined" },
+      { label: "활성화 대기", value: n("pending"), tone: "info", href: "#/endpoints?t=devices&state=pending" }]) : empty("", { failed: true })}</div>`;
+}
+
+function homeStatus(m) {
+  return html`${homeBar(m.r)}
+    <div class="dash-grid"><div class="c8">${panel("차단·경보 추이", chartBox("c-home-trend", "차단·경보 추이", "d200"))}</div>
+      <div class="c4">${panel("상태", homeStates(m))}</div></div>
+    <div class="dash-grid"><div class="c6">${panel("차단 사유 상위 5", chartBox("c-home-reasons", "차단 사유 상위 5", "d200"))}</div>
+      <div class="c6">${dashboardRecent(m)}</div></div>`;
+}
+
+function homeCharts(m) {
+  const { r } = m, cur = m.cur || {};
+  const go = (href) => { location.hash = href; };
+  const series = analysisSeries(cur);
+  const around = (b) => ({ since: new Date(b.at).toISOString(), until: new Date(b.at + bucketLength(cur)).toISOString() });
+  const reasons = (cur.policies || []).filter((p) => !p.other && p.key && Number(p.Block) > 0).sort((a, b) => b.Block - a.Block).slice(0, 5);
+  return {
+    "c-home-trend": () => charts.stacked(series.map((b) => b.label),
+      ["Block", "Alert"].map((d) => ({ name: charts.DECISION_LABEL[d], color: charts.color(d), data: series.map((b) => b[d] || 0) })),
+      { onClick: (p) => {
+        const b = series[p.dataIndex], decision = decisionOf(p.seriesName);
+        if (b) go(dashboardHref("activity", dashboardScope(r.since, r.until, "", { ...around(b), ...(decision ? { decision } : {}) })));
+      } }),
+    "c-home-reasons": () => charts.bars(reasons.map((p) => ({ name: policyLabel(p.key), value: Number(p.Block), color: charts.color("Block") })),
+      { labelWidth: 220, wrap: true, onClick: (p) => {
+        const row = reasons[p.dataIndex];
+        if (row) go(dashboardHref("activity", dashboardScope(r.since, r.until, "", { policy: row.key, decision: "Block" })));
+      } }),
+  };
+}
+
+async function performanceView() {
+  const [o, lat, net] = await Promise.all([gw("overview"), gw("latency").catch(() => null), gw("endpoint/network-quality").catch(() => null)]);
+  const serverName = Object.fromEntries((o.servers || []).map((server) => [server.id, server.display_name || server.id]));
+  return { html: html`${head("성능", { back: html`<a class="back" href="#/overview?t=status">← 홈</a>` })}${performancePanels(lat, net, serverName)}`,
+    after: () => startSystemMetrics() };
 }
 
 ROUTES.overview = async (arg, tab, query = new URLSearchParams()) => {
-  const [m, lat, net] = await Promise.all([dashboardModel(query), gw("latency").catch(() => null), gw("endpoint/network-quality").catch(() => null)]);
+  if (tab === "latency") return performanceView();
+  const m = await homeModel(query);
   policyLedger = m.ledger?.policies || policyLedger;
   organizationPolicies = m.ledger?.organization?.policies || organizationPolicies;
-  const serverName = Object.fromEntries((m.o.servers || []).map((server) => [server.id, server.display_name || server.id]));
-  feed.rows = mergeRows([], m.blocked.rows);
+  feed.rows = mergeRows([], m.blocked?.rows || []);
+  const inbox = await inboxRoute(inboxContext(), query, m.queue);
   return {
     html: page({
-      head: head("대시보드", { status: dashboardStatus(m) }),
-      kpis: html`<div id="dashboard-refresh-status" class="dashboard-refresh-status" role="status"></div>${dashboardBar(m)}`,
-      active: tab || "summary",
+      head: head("홈", { status: html`${dashboardStatus(m)}${inbox.status}` }),
+      active: tab === "status" ? "status" : "todo",
       tabs: [
-        { key: "summary", label: "개요", body: html`<div id="dashboard-summary">${dashboardSummary(m)}</div>` },
-        { key: "analysis", label: "분석", body: html`<div id="dashboard-analysis">${dashboardAnalysis(m)}</div>` },
-        { key: "latency", label: "성능", body: performancePanels(lat, net, serverName) },
+        { key: "todo", label: "처리할 일", n: inbox.total, hot: inbox.total > 0, body: inbox.html },
+        { key: "status", label: "현황", body: homeStatus(m) },
       ],
     }),
-    charts: dashboardCharts(m),
-    after: () => { startSystemMetrics(); startDashboardRefresh(); if (arg) showApproval(arg); },
+    charts: homeCharts(m),
+    after: () => {
+      startDashboardRefresh();
+      if (inbox.open) {
+        const next = new URLSearchParams(current.query);
+        next.delete("open");
+        current.query = next;
+        history.replaceState(history.state, "", routeHash(next));
+        ACTIONS["inbox-open"]({ dataset: { key: inbox.open } });
+      }
+      if (arg) showApproval(arg);
+    },
   };
 };
 
@@ -3275,7 +3224,7 @@ function alertGroups(alerts) {
     last: rows.reduce((v,a) => a.created_at > v ? a.created_at : v, rows[0].created_at) }));
 }
 const freshAlertGroups = (alerts) => alertGroups(alerts.filter((a) => !alertSeen(a))).length;
-const alertSeen = (a) => alertsSeen().some(([low, high]) => Number(a.id) >= low && Number(a.id) <= high);
+const alertSeen = (a) => Boolean(a.acked_at);
 const ALERT_HOURS = [["24", "24시간"], ["168", "7일"], ["720", "30일"], ["", "전체"]];
 const alertsTab = (alertData, q, recipients) => {
   if (!alertData) return empty("", { failed: true });
@@ -4042,6 +3991,7 @@ const ACTIONS = {
   async "alert-ack"(el) {
     const result = await gw("audit/alerts/ack", { method: "POST", body: { ids: el.dataset.ids.split(",").map(Number) } });
     toast(`경보 ${result.acknowledged}건을 확인했습니다.`);
+    refreshAlertBell();
     reload();
   },
   async "alert-recipients"(el) {
@@ -4067,7 +4017,7 @@ const ACTIONS = {
   async "alerts-ack-all"() {
     const ids = loadedAlerts.filter((a) => !a.acked_at).map((a) => Number(a.id)).slice(0, 500);
     if (ids.length) await gw("audit/alerts/ack", { method: "POST", body: { ids } });
-    markAlertsSeen(loadedAlerts);
+    refreshAlertBell();
     reload();
   },
   async approve(el) {
@@ -4948,29 +4898,10 @@ const FORMS = {
   },
 };
 
-const inboxContext = () => ({ html, raw, chip, kv, when, ago, short, empty, panel, head, kpiStrip, chartBox, json, entityRef, charts, openDrawer,
+const inboxContext = () => ({ html, raw, chip, kv, when, ago, short, empty, panel, head, filterChips, chartBox, json, entityRef, charts, openDrawer,
   get soloApproval() { return viewer?.solo_approval; },
-  api, gw, ACTION, DATA_CLASS, INTAKE_STATUS, MANAGED_STATE, ALERT_KIND, decisionChip, policyLabel, impactExplanation, alertTarget, alertDetail, alertReason,
-  alertGroups, alertsSeen, markAlertsSeen, approvalHistory, setApprovalLists, setLedger: (rows) => { policyLedger = rows; }, reload, refreshBadges });
-let inboxTimer = null;
-ROUTES.inbox = async (arg, tab, query) => {
-  const out = await inboxRoute(inboxContext(), query);
-  return { ...out, after: () => {
-    if (out.open) {
-      const next = new URLSearchParams(current.query);
-      next.delete("open");
-      current.query = next;
-      history.replaceState(history.state, "", routeHash(next));
-      ACTIONS["inbox-open"]({ dataset: { key: out.open } });
-    }
-    clearInterval(inboxTimer);
-    inboxTimer = setInterval(() => {
-      if (current.page !== "inbox") { clearInterval(inboxTimer); return; }
-      if (document.hidden || $("#drawer").classList.contains("open") || $("#dialog").open || document.activeElement?.closest?.("#view table")) return;
-      reload();
-    }, 15000);
-  } };
-};
+  api, gw, ACTION, DATA_CLASS, INTAKE_STATUS, MANAGED_STATE, decisionChip, policyLabel, impactExplanation,
+  approvalHistory, setApprovalLists, setLedger: (rows) => { policyLedger = rows; }, reload, refreshBadges });
 const endpointsRoute = ROUTES.endpoints;
 let endpointsTimer = null;
 ROUTES.endpoints = async (arg, tab, query) => {
@@ -5130,12 +5061,6 @@ document.addEventListener("change", (event) => {
     return;
   }
   if (event.target.closest("[data-policy-filter]")) { applyPolicyFilters(true); return; }
-  const dash = event.target.closest("[data-dash]");
-  if (dash) {
-    const value = dash.dataset.ko ? (parseKoStamp(dash.value)?.toISOString() || "") : dash.type === "datetime-local" ? (dash.value ? new Date(dash.value).toISOString() : "") : dash.value;
-    dashboardGo({ [dash.dataset.dash]: value });
-    return;
-  }
   const coverageFilter = event.target.closest("[data-coverage-filter]");
   if (coverageFilter) {
     ACTIONS["coverage-filter"]({ dataset: { key: coverageFilter.dataset.coverageFilter, value: coverageFilter.value } });
