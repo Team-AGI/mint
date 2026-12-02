@@ -2702,7 +2702,7 @@ async function intakeDetail(id, tab) {
   const approvalCount = out?.pending?.approvers.length ?? evidence.risk_assessment?.approvers?.length;
   const view = [
     { key: "summary", label: "요약", body: html`<div class="stack">${r.provisional?.open ? panel("임시 승인", html`<p>사전 승인 목록에 따라 신청자 본인에게 읽기 도구 ${r.provisional.tools.length}개를 먼저 열었습니다. ${when(r.provisional.valid_until)}에 닫힙니다. 정식 승인하면 사용 대상과 기한을 새로 정하고, 회수하면 바로 닫힙니다.</p>
-      ${kv([["먼저 열린 도구", r.provisional.tools.join(", ")], ...(r.provisional.deferred?.length ? [["정식 승인 뒤 열리는 도구", r.provisional.deferred.join(", ")]] : []), ["사전 승인", r.provisional.preapproved_by_name || "—"], ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? html`
+      ${kv([["먼저 열린 도구", r.provisional.tools.join(", ")], ...(r.provisional.deferred?.length ? [["정식 승인 뒤 열리는 도구", r.provisional.deferred.join(", ")]] : []), ["사전 승인", r.provisional.preapproved_by_name || "—"], ...(r.provisional.supplier_grade === "trusted" ? [["열린 근거", "사전 승인 목록 · 공급자 평판 높음 · 도구 설명 검사 통과"]] : []), ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? html`
       ${panel("신청 정보", intakeProposalView(out))}
       ${needLocal ? "" : panel("승인 범위", html`<form id="intake-approve" class="stack form" data-form="intake-approve">${intakeScopeFields(out)}</form>`)}
     ` : ""}${previewError ? html`<div class="note warn">${previewError}</div>` : ""}${evidence.managed_source_pending ? panel("PC 연결", evidence.managed_source_error ? html`<div class="note warn">PC에 연결하지 못했습니다: ${evidence.managed_source_error}</div>` : html`<p>승인한 MCP를 PC에서 확인해 등록하는 중입니다. 보통 1분 안에 끝납니다.</p>`) : ""}
@@ -2873,6 +2873,35 @@ function reputationScope(m, dep) {
   return html`<div class="note"><b>검사 범위:</b> <span class="mono">${scope.path}</span>${scope.fallback ? html`<span class="sub">신청 경로에 패키지 정의가 없어 상위 경로에서 검사했습니다. <span class="mono">${where || "/"}</span></span>` : ""}</div>`;
 }
 const OUT_OF_SCOPE = "신청 경로 밖 · 판정 제외";
+const SUPPLIER_GRADE = { trusted: ["allow", "높음"], review: ["alert", "보통"], unknown: ["outline", "판별 불가"], failed: ["block", "낮음"] };
+const SUPPLIER_REASON = { REGISTRY_DEPRECATED: "공식 목록에서 지원 중단 표시", REPOSITORY_ARCHIVED: "저장소 보관 처리됨", TLS_EXPIRED: "인증서 만료",
+  TLS_UNVERIFIED: "인증서 검증 실패", DOMAIN_NEW: "도메인 등록 30일 이내", REGISTRY_VERIFIED: "공식 목록 등재·게시자 확인", DOMAIN_AGED: "도메인 등록 1년 이상",
+  TLS_ORGANIZATION: "조직 확인 인증서", GITHUB_VERIFIED: "GitHub 게시자 확인", LOOKUP_FAILED: "조회 실패" };
+const SUPPLIER_PUBLISHER = { domain: "도메인 소유 확인", github: "GitHub 계정 확인" };
+function supplierRows(sig) {
+  const lookup = (x, ok, evidence) => !x || x.status === "NOT_APPLICABLE" ? null : x.status === "FAILED" ? [chip("outline", "판별 불가"), x.error || "—"] : [ok, evidence];
+  const reg = sig.registry, tls = sig.tls, dom = sig.domain, git = sig.github;
+  return [
+    ["공식 MCP 목록", lookup(reg, reg?.listed ? chip(reg.state === "active" ? "allow" : "block", reg.state === "active" ? "등재" : "지원 중단") : chip("outline", "미등재"),
+      reg?.listed ? [reg.name, SUPPLIER_PUBLISHER[reg.publisher]].filter(Boolean).join(" · ") : "—")],
+    ["TLS 인증서", lookup(tls, tls?.verified && !tls?.expired ? chip("allow", "확인") : chip("block", tls?.expired ? "만료" : "검증 실패"),
+      tls?.verified ? [`발급 ${tls.issuer || "—"}`, tls.organization ? `조직 ${tls.organization}` : "조직 확인 없음", `만료까지 ${tls.days_left}일`].join(" · ") : tls?.error || "—")],
+    ["도메인 등록", lookup(dom, dom?.age_days < 30 ? chip("block", "30일 이내") : chip("allow", "확인"), `${dom?.domain || ""} · ${dom?.registered || "—"} (${dom?.age_days}일 전)`)],
+    ["GitHub 게시자", lookup(git, git?.found ? (git.archived ? chip("block", "보관됨") : git.verified ? chip("allow", "조직 확인") : chip("outline", "미확인")) : chip("outline", "계정 없음"),
+      git?.found ? [git.owner, git.kind, git.created ? `생성 ${git.created}` : "", git.stars != null ? `별 ${git.stars}` : "", git.pushed ? `마지막 푸시 ${git.pushed}` : ""].filter(Boolean).join(" · ") : git?.owner || "—")],
+  ].filter(([, cell]) => cell);
+}
+function supplierView(sum) {
+  if (!sum) return empty("조사 전");
+  const rows = supplierRows(sum.signals || {});
+  return html`<div class="stack">
+    <p>${chip(...(SUPPLIER_GRADE[sum.grade] || ["outline", "판별 불가"]))}</p>
+    ${sum.reasons?.length ? html`<div class="pill-list">${sum.reasons.map((c) => chip("plain", SUPPLIER_REASON[c] || c))}</div>` : ""}
+    ${rows.length ? html`<table class="data"><thead><tr><th>항목</th><th>결과</th><th>근거</th></tr></thead>
+      <tbody>${rows.map(([name, [result, evidence]]) => html`<tr><td>${name}</td><td>${result}</td><td class="small">${evidence}</td></tr>`)}</tbody></table>` : ""}
+    <p class="small muted">조사 시각 ${sum.checked_at ? when(sum.checked_at) : "—"}</p>
+  </div>`;
+}
 function reputationView(evidence, status) {
   const m = evidence.malware, sum = evidence.reputation_summary;
   if (!m || !sum) return empty(checkWait(status));
@@ -2934,7 +2963,7 @@ function intakeTabsOf(id, report, registered, proposedRisk = null, proposal = nu
       {key: "scope", label: "범위", body: review ? scopeTable(review.registration.tools, review.registration.tool_reviews, review.registration.data_class)
         : offered ? scopeTable(offered.tools, offered.tool_reviews, offered.data_class) : empty("검토 전")},
       {key: "risk", label: "영향평가", body: riskView(report.risk, proposedRisk)},
-      {key: "provenance", label: "출처", body: html`<div class="stack">${intakeProvenanceView(hosted)}${panel("패키지 평판", chip("outline", "해당 없음"))}</div>`},
+      {key: "provenance", label: "출처", body: html`<div class="stack">${intakeProvenanceView(hosted)}${panel("공급자 평판", supplierView(evidence.supplier_reputation))}${panel("패키지 평판", chip("outline", "해당 없음"))}</div>`},
       {key: "records", label: "승인 기록", body: reviewRecords(report.events || [], r)},
       {key: "definitions", label: "승인 도구 계약", body: review ? html`<pre>${JSON.stringify(review.tools, null, 2)}</pre>`
         : catalog?.tools ? html`<pre>${JSON.stringify(catalog.tools.filter((t) => !requested.length || requested.includes(t.name)), null, 2)}</pre>` : empty("검토 전")},
@@ -2953,6 +2982,7 @@ function intakeTabsOf(id, report, registered, proposedRisk = null, proposal = nu
           ["높음", evidence.high ?? "—", "alert"], ["보통", evidence.medium ?? "—"]])}`)}
       ${panel("검사 단계", scanners.length ? html`<table class="data"><thead><tr><th>검사기</th><th>결과</th><th>오류</th></tr></thead>
         <tbody>${scanners.map(([name, s]) => html`<tr><td>${name}</td><td>${chip(s.status === "DONE" ? "allow" : "block", s.status === "DONE" ? "완료" : "실패")}</td><td>${s.error || "—"}</td></tr>`)}</tbody></table>` : empty(checkWait(r.status)))}
+      ${panel("공급자 평판", supplierView(evidence.supplier_reputation))}
       ${panel("패키지 평판", reputationView(evidence, r.status))}
       ${panel("검사 기준", gateView(report.gate))}
       ${panel("원본 보고서", report.artifacts.length ? html`<div class="row-actions">${report.artifacts.map((a) => html`
@@ -4562,9 +4592,10 @@ const ACTIONS = {
     try {
       const found = await gw("registry/discover", { method: "POST", body: { endpoint } });
       const reads = found.tools.filter((tool) => tool.suggested === "r" && !(tool.warnings || []).length);
+      const sup = found.supplier_reputation, supNote = sup ? html`<p class="small">공급자 평판 ${chip(...(SUPPLIER_GRADE[sup.grade] || ["outline", "판별 불가"]))} ${(sup.reasons || []).map((c) => SUPPLIER_REASON[c] || c).join(" · ")}${sup.grade === "trusted" ? "" : html`<span class="muted"> 평판이 높음이 아니면 사전 승인 서비스라도 임시 승인이 열리지 않고 일반 심사로 넘어갑니다.</span>`}</p>` : "";
       box.dataset.hash = found.catalog_hash;
       box.dataset.endpoint = endpoint;
-      box.querySelector("[data-preapproval-tools]").innerHTML = String(reads.length ? html`<table class="data"><thead><tr><th></th><th>도구</th><th>허용 주소 (쉼표 구분, 비우면 서비스 주소)</th></tr></thead><tbody>
+      box.querySelector("[data-preapproval-tools]").innerHTML = String(reads.length ? html`${supNote}<table class="data"><thead><tr><th></th><th>도구</th><th>허용 주소 (쉼표 구분, 비우면 서비스 주소)</th></tr></thead><tbody>
         ${reads.map((tool) => html`<tr><td><input type="checkbox" name="tool" value="${tool.name}" checked aria-label="${tool.name}" /></td>
           <td><code>${tool.name}</code><span class="sub">${short(tool.description || "", 90)}</span></td>
           <td><input name="destinations_${tool.name}" maxlength="300" aria-label="${tool.name} 허용 주소" /></td></tr>`)}</tbody></table>

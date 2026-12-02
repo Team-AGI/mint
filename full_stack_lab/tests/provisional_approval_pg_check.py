@@ -64,9 +64,9 @@ async def request(person: str, endpoint: str = ENDPOINT, tools: list[str] | None
     await db.execute(
         """INSERT INTO mcp_intake_requests(id, submitted_by, display_name, repository_url, requested_transport, purpose,
                   status, intake_kind, endpoint_url, risk_input, requested_tools, repository_path, evidence)
-           VALUES (%s,%s,%s,'','streamable-http','협력사 점검 문서를 찾아 업무에 참고합니다.','HOLD','remote-endpoint',%s,%s,%s,'','{}')""",
+           VALUES (%s,%s,%s,'','streamable-http','협력사 점검 문서를 찾아 업무에 참고합니다.','HOLD','remote-endpoint',%s,%s,%s,'',%s)""",
         (request_id, person, f"docs-{request_id.hex[:6]}", endpoint, json.dumps({"data_class": data_class}),
-         json.dumps(tools or READ_TOOLS)))
+         json.dumps(tools or READ_TOOLS), json.dumps({"supplier_reputation": {"grade": "trusted", "reasons": [], "signals": {}}})))
     return request_id
 
 
