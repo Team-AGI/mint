@@ -740,7 +740,8 @@ def prepare_profile(name, person):
     create = userenv.CreateProfile
     create.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
     create.restype = ctypes.c_int32
-    profile = ctypes.create_unicode_buffer(32768)
+    # The Windows profile service rejects an extended-length path buffer.
+    profile = ctypes.create_unicode_buffer(260)
     result = create(person["sid"], name, profile, len(profile))
     if result < 0:
         raise ValueError("관리 계정 프로필 생성 실패")
