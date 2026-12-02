@@ -61,6 +61,7 @@ cd mint/deploy
 | `FIELD_CONSOLE_TLS`, `FIELD_CONSOLE_NAME`, `FIELD_CONSOLE_CERT_FILE`, `FIELD_CONSOLE_KEY_FILE` | 위 콘솔 인증서 방식과 이름·파일 경로입니다. |
 | `MODEL_PROXY_PORT`, `MINT_NET_PREFIX` | 모델 프록시 포트 `3128`, 내부 네트워크 접두부 `10.246`입니다. |
 | `MINT_HTTPS_PORT`, `MINT_PROJECT` | HTTPS 포트 `443`, 컴포즈 프로젝트 이름 `mint`입니다. 한 서버에 MINT를 하나 더 띄울 때 이 둘과 `MODEL_PROXY_PORT`·`MINT_NET_PREFIX`를 모두 다르게 지정합니다. |
+| `POLICY_EXCEPTION_MAX_DAYS`, `UPSTREAM_CREDENTIAL_MAX_DAYS` | 시한부 예외로 줄 수 있는 최대 기간(기본 `7`일, 최대 30일)과 운영자 자격 만료 경고 기준(기본 `90`일, `0`이면 끔)입니다. |
 | `DB_POOL_MAX`, `DB_ADMIN_POOL_MAX`, `DB_ADMIN_STATEMENT_TIMEOUT_MS` | 게이트웨이의 도구 판정 풀과 콘솔 집계 풀은 기본 최대 10개와 3개의 DB 연결을 사용합니다. 호출 기록 분석·대시보드 요약·지연·상태 조회의 집계 SQL에는 기본 10초 제한이 적용됩니다. |
 | `ROOT_SOLO_APPROVAL` | 기본 `1`(root 단독 승인)입니다. 관리자 여러 명이 서로 승인하게 하려면 `0`으로 둡니다. |
 | `ACCESS_TOKEN_MINUTES`, `REFRESH_TOKEN_HOURS` | 접근 토큰 10분, 갱신 토큰 8시간입니다. |
@@ -114,9 +115,13 @@ openssl x509 -in ca/root.crt -noout -fingerprint -sha256
 
 직원이 해당 서버에 연결한 자격이 있으면 먼저 사용하고, 없으면 사용자와 정확히 일치하는 운영자 자격을 찾은 뒤 공유 자격을 찾습니다. 같은 우선순위의 행이 여러 개면 거부합니다. 파일과 상위 디렉터리는 게이트웨이 실행 사용자 UID `10001` 소유로 배치하고 각각 `0600`, `0700` 권한으로 제한합니다. 자격은 명령줄이나 저장소에 쓰지 말고 안전한 자격 관리 절차로 배치·갱신합니다.
 
+운영자 자격 행에 만료가 없거나(`expires_at: 0`) 남은 유효 기간이 `UPSTREAM_CREDENTIAL_MAX_DAYS`(기본 90일, 0이면 초과 검사 끔)를 넘으면 관리자 대시보드 상태에 경고가 나옵니다. 90일은 특정 제품의 관례가 아니라 MINT의 기본값이며 조직이 바꿀 수 있습니다. 보관 현황은 콘솔 「연결 통제」의 「보관 자격」 탭에서 값 없이 확인합니다.
+
 `upstream_credentials` 볼륨은 자동 백업에 포함되지 않습니다. 파일을 별도로 안전하게 백업하고 복구할 때 해당 볼륨에 같은 경로·소유권·권한으로 다시 배치합니다. 토큰의 유효성과 사용자 범위를 확인한 뒤 연결을 점검합니다.
 
 ## 백업과 복구
+
+자동 백업 폴더에는 DB 덤프와 `.env` 사본이 함께 들어갑니다. `.env`에는 직원 연결 자격의 암호화 키(`USER_CREDENTIAL_KEY`)와 서명 키가 있으므로, 백업을 다른 매체로 옮기거나 보관할 때는 DB 덤프와 `.env`를 서로 다른 곳에 따로 보관하십시오. 둘이 함께 유출되면 직원 연결 자격을 복호화할 수 있습니다.
 
 ```bash
 ./mint.sh backup
