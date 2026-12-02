@@ -1072,17 +1072,21 @@ def client_address(forwarded: str | None, peer: str | None) -> str | None:
 
 
 async def record_inactive_kit_request(address: str | None, path: str) -> None:
-    """A stopped kit's header helper sends a fixed placeholder that names no PC. The request still comes from the
-    PC's address: record the report loss for active PCs whose last report came from it and has gone stale."""
+    """A stopped kit's header helper sends a fixed placeholder that names no PC; only a PC whose kit is not running
+    sends it. The request still comes from the PC's address, so the report loss goes to the PC that last reported
+    from that address and stopped reporting most recently (within a day). Behind address translation every PC shares
+    one address; the most recent stoppage then tells a kit someone just stopped from a PC switched off yesterday."""
     if not address:
         return
     await db.execute(
         """INSERT INTO endpoint_managed_events(endpoint_id,owner_token,kind,detail)
-           SELECT d.endpoint_id,d.owner_token,'mcp-auth-denied',%s
-             FROM endpoint_agents d
-            WHERE d.detail->>'report_address'=%s AND d.status='active' AND d.managed_state='active'
-              AND (d.heartbeat_at IS NULL OR d.heartbeat_at < now()-make_interval(secs=>%s))
-              AND NOT EXISTS (SELECT 1 FROM endpoint_managed_events e WHERE e.endpoint_id=d.endpoint_id
+           SELECT d.endpoint_id,d.owner_token,'mcp-auth-denied',%s || jsonb_build_object('candidates', d.candidates)
+             FROM (SELECT a.endpoint_id, a.owner_token, count(*) OVER () AS candidates
+                     FROM endpoint_agents a
+                    WHERE a.detail->>'report_address'=%s AND a.status='active' AND a.managed_state='active'
+                      AND a.heartbeat_at < now()-make_interval(secs=>%s) AND a.heartbeat_at > now()-interval '1 day'
+                    ORDER BY a.heartbeat_at DESC LIMIT 1) d
+            WHERE NOT EXISTS (SELECT 1 FROM endpoint_managed_events e WHERE e.endpoint_id=d.endpoint_id
                               AND e.kind='mcp-auth-denied' AND e.detail->>'code'='report-expired'
                               AND e.observed_at > now()-interval '1 minute')""",
         (Jsonb({"reason": REPORT_EXPIRED, "path": path[:160], "code": "report-expired", "matched_by": "address"}),

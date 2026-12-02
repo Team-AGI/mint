@@ -223,6 +223,11 @@ async def inactive_kit_requests() -> None:
               found=len(await alerts("d5-stopped")))
     await call("100.69.121.101", "endpoint-not-active.pending")
     CHECKS.ok("a PC still reporting (pending, quarantined) records nothing", not await denied("d5-fresh"))
+    await db.execute("UPDATE endpoint_managed_events SET observed_at=now()-interval '2 minutes' WHERE endpoint_id='d5-stopped'")
+    before = len(await denied("d5-stopped"))
+    await call("100.69.121.100", "endpoint-not-active.quarantined")
+    CHECKS.ok("a running kit's suffixed placeholder is not a stopped kit, even from a stopped PC's address",
+              len(await denied("d5-stopped")) == before)
     await call("100.69.121.250")
     CHECKS.ok("an address no PC reported from records nothing",
               not await db.fetch_all("SELECT 1 FROM endpoint_managed_events WHERE detail->>'matched_by'='address' "
@@ -231,6 +236,19 @@ async def inactive_kit_requests() -> None:
     await ops_response.endpoint_alerts()
     CHECKS.ok("the alert clears when the PC reports again",
               all(a["resolved_at"] and a["resolved_reason"] == "report-resumed" for a in await alerts("d5-stopped")))
+
+    # Behind address translation every PC reports from one address: the kit stopped minutes ago is the sender,
+    # not the PC switched off hours ago, and a PC still reporting never is.
+    await at("d5-nat-off", "10.247.1.1", "5 hours")
+    await at("d5-nat-stopped", "10.247.1.1", "4 minutes")
+    await at("d5-nat-live", "10.247.1.1", "20 seconds")
+    await at("d5-nat-gone", "10.247.1.1", "3 days")
+    await call("10.247.1.1")
+    rows = await denied("d5-nat-stopped")
+    CHECKS.ok("shared address: only the most recently stopped PC gets the event, with the candidate count",
+              len(rows) == 1 and rows[0]["detail"].get("candidates") == 2
+              and not await denied("d5-nat-off") and not await denied("d5-nat-live") and not await denied("d5-nat-gone"),
+              rows=[r["detail"] for r in rows])
 
 
 async def main() -> int:

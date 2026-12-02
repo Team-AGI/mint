@@ -96,7 +96,8 @@ class RequireBearer:
                         await endpoint_plane.record_expired_token_report_loss(expired, scope.get("path", ""))
                     except Exception:  # noqa: BLE001, S110 - a failed note must never turn the 401 into a 500
                         pass
-                elif exc.status_code == 401 and authorization.startswith("Bearer endpoint-not-active"):
+                elif exc.status_code == 401 and authorization == "Bearer endpoint-not-active":
+                    # Only the bare placeholder means the kit is not running; a running kit adds `.pending`/`.quarantined`.
                     forwarded = dict(scope.get("headers") or []).get(b"x-forwarded-for", b"").decode("latin-1")
                     try:
                         await endpoint_plane.record_inactive_kit_request(
