@@ -166,6 +166,25 @@ export function intakeCards(requests, reassess = 0) {
     reassess: reassess + count(requests, (r) => r.endpoint_reapproval_required) };
 }
 
+const GRADE_TONE = { trusted: "allow", review: "alert", unknown: "outline", failed: "block" };
+const TONE_RANK = { allow: 0, outline: 1, alert: 2, block: 3 };
+const worstTone = (tones) => tones.reduce((a, b) => (TONE_RANK[b] > TONE_RANK[a] ? b : a), "allow");
+
+export function intakeLights(r) {
+  const ev = r.evidence || {};
+  const grades = [ev.supplier_reputation?.grade, ...(r.intake_kind === "repository" ? [ev.reputation_summary?.grade] : [])]
+    .map((g) => GRADE_TONE[g] || "outline");
+  const reputation = worstTone(grades);
+  let code = "na";
+  if (r.intake_kind === "repository") {
+    const scan = scanSummary(ev);
+    code = !Object.keys(ev.scanners || {}).length ? "outline" : scan.critical ? "block" : scan.high || scan.failed ? "alert" : "allow";
+  }
+  const tools = ev.intake_contract?.tools || ev.approval_proposal?.catalog?.tools;
+  const description = !Array.isArray(tools) ? "outline" : tools.some((t) => (t.warnings || []).length) ? "alert" : "allow";
+  return [["reputation", "평판", reputation], ["code", "취약점·코드", code], ["description", "도구 설명", description]];
+}
+
 export function intakeStages(requests) {
   const tally = (list) => count(requests, (r) => list.includes(r.status));
   return [["check", ["VALIDATION_QUEUED", "VALIDATING"]], ["review", ["HOLD", "VALIDATED", "REMOTE_REVIEWED", "FAILED"]],

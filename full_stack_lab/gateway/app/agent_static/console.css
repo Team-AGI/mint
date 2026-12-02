@@ -432,6 +432,16 @@ table.data.rows-32 tr.clickable:hover .chev{color:var(--brand)}
 .idle-state .empty{display:inline-flex;align-items:center;gap:10px;margin:0;padding:0}.idle-state .empty::before{width:32px;height:32px;margin:0;border-radius:8px;flex:none}.idle-state .empty::after{top:calc(50% - 9px);left:7px;width:18px;height:18px}
 .panel .idle-state{border:0;border-radius:0;background:transparent}
 .dist-strip{display:flex;align-items:center;gap:8px 32px;flex-wrap:wrap;padding:8px 16px;margin-bottom:16px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius)}
+.lights{display:inline-flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--ink-2)}
+.light{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.light b{font-weight:650;color:var(--ink)}
+.light i{width:9px;height:9px;border-radius:50%;background:var(--line-2);flex:none}
+.light.allow i{background:var(--s-allow,#2f9e6e)}.light.alert i{background:var(--s-alert,#d9a400);border-radius:2px;transform:rotate(45deg)}
+.light.block i{background:var(--s-block,#d64545);border-radius:2px}.light.outline i,.light.na i{background:transparent;border:1.5px solid var(--ink-3)}
+.ratio-bar{display:flex;gap:2px;width:56px;height:6px;border-radius:999px;overflow:hidden;background:var(--panel-2)}.ratio-bar i{display:block;min-width:0}.ratio-bar i.on{background:var(--s-allow,#2f9e6e)}.ratio-bar i.off{background:var(--line-2)}
+.ratio{display:inline-flex;flex-direction:column;gap:4px}.ratio b{font-variant-numeric:tabular-nums;font-weight:650}
+.summary-kv{margin:0 0 16px}.summary-kv .kv{grid-template-columns:120px minmax(0,1fr) 120px minmax(0,1fr);column-gap:28px}
+@media (max-width:900px){.summary-kv .kv{grid-template-columns:120px minmax(0,1fr)}}
+.now-action{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 16px;padding:10px 14px;border:1px solid var(--brand);border-radius:var(--radius);background:var(--panel)}.now-action .what{flex:1;min-width:200px;color:var(--ink)}
 .dist{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.dist-title{font-size:12.5px;color:var(--ink-3)}
 .kpis~.panel{margin-bottom:16px}
 .server-pair{align-items:start}
