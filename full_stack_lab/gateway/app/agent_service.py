@@ -1127,6 +1127,14 @@ async def list_deleted_accounts(user: dict = Depends(admin_caller)):
            FROM principals WHERE status = 'deleted'""" + field_filter + " ORDER BY status_changed_at DESC")}
 
 
+@app.get("/api/accounts/{user_id}/consents")
+async def account_consents(user_id: str, user: dict = Depends(admin_caller)):
+    row = await db.fetch_one("SELECT token FROM principals WHERE user_id=%s AND status <> 'deleted'", (user_id,))
+    if not row:
+        raise HTTPException(404, "관리대장에 없는 계정입니다.")
+    return {"consents": await consent.mine(row["token"])}
+
+
 @app.post("/api/accounts/{user_id}/restore")
 async def restore_account(user_id: str, user: dict = Depends(admin_caller)):
     """삭제된 계정을 다시 쓸 수 있게 한다. 삭제 기록은 고치지 않고 복구 사건을 원장에 더한다.
