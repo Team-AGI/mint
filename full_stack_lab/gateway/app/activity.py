@@ -61,7 +61,7 @@ def describe(row: dict) -> dict:
         "id": row.get("id"), "at": row.get("created_at"), "decision": decision,
         "decision_ko": DECISION_KO.get(decision, decision), "tone": TONE.get(decision, ""),
         "who": who, "principal": row.get("user_token"), "department": dept, "role": row.get("role"), "workstation": station,
-        "agent": client.get("agent"), "task_id": client.get("task_id"), "traceparent": client.get("traceparent"),
+        "agent": client.get("agent"), "source": "check" if client.get("agent") == CHECK_AGENT else "business", "task_id": client.get("task_id"), "traceparent": client.get("traceparent"),
         "harness": (client.get("harness") or {}).get("name"),
         "event_kind": client.get("event_kind") or "tools/call",
         "server": server, "server_name": _server_name(server), "tool": tool, "target": target,
@@ -94,10 +94,15 @@ def _server_name(server_id: str | None) -> str | None:
         return None
 
 
+CHECK_AGENT = "termination-probe"  # same value decommission.PROBE_AGENT sends
+
+
 def filter_predicates(user_token=None, decision=None, server=None, person=None,
                       event_kind=None, execution=None, endpoint=None, policy=None,
-                      since=None, until=None, query=None, principal=None, trace_id=None, before=0):
+                      since=None, until=None, query=None, principal=None, trace_id=None, before=0, source=None):
     clauses, params = [], []
+    if source in ("business", "check"):
+        clauses.append(f"COALESCE(d.client->>'agent', '') {'<>' if source == 'business' else '='} %s"); params.append(CHECK_AGENT)
     if user_token:
         clauses.append("d.user_token = %s"); params.append(user_token)
     if decision:
@@ -151,12 +156,15 @@ async def recent(after: int = 0, limit: int = 100, user_token: str | None = None
                  endpoint: str | None = None, policy: str | None = None,
                  since: datetime | None = None, until: datetime | None = None,
                  page: int = 1, query: str | None = None, principal: str | None = None,
-                 trace_id: str | None = None, before: int = 0, decision_id: int | None = None) -> dict:
+                 trace_id: str | None = None, before: int = 0, decision_id: int | None = None,
+                 source: str | None = None) -> dict:
     base_clauses, base_params = [], []
     if user_token:
         base_clauses.append("d.user_token = %s"); base_params.append(user_token)
+    if source == "business":
+        base_clauses.append("COALESCE(d.client->>'agent', '') <> %s"); base_params.append(CHECK_AGENT)
     clauses, params = filter_predicates(user_token, decision, server, person, event_kind, execution,
-                                        endpoint, policy, since, until, query, principal, trace_id, before)
+                                        endpoint, policy, since, until, query, principal, trace_id, before, source)
     if decision_id:  # one call by its number: a detail opened from a link, another tab or after a reload
         clauses.append("d.id = %s"); params.append(decision_id)
     filtered_where = " AND ".join(clauses) or "true"
@@ -202,9 +210,10 @@ async def analysis(user_token: str | None = None, decision: str | None = None,
                    endpoint: str | None = None, policy: str | None = None,
                    since: datetime | None = None, until: datetime | None = None,
                    query: str | None = None, principal: str | None = None,
-                   trace_id: str | None = None, before: int = 0, *, series_only: bool = False) -> dict:
+                   trace_id: str | None = None, before: int = 0, *, series_only: bool = False,
+                   source: str | None = None) -> dict:
     clauses, params = filter_predicates(user_token, decision, server, person, event_kind, execution,
-                                        endpoint, policy, since, until, query, principal, trace_id, before)
+                                        endpoint, policy, since, until, query, principal, trace_id, before, source)
     where = " AND ".join(clauses) or "true"
     joins = "FROM decisions d LEFT JOIN principals p ON p.token = d.user_token"
     args = tuple(params)

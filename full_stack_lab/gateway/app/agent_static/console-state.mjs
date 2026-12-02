@@ -193,6 +193,17 @@ export function statusView(item, now = Date.now()) {
     : `${ev.label}${ref}${age !== null ? ` · ${agoText(age)}` : ""}${stale ? " · 만료" : ""}`;
   return { state: item?.state || "unknown_not_enrolled", tone, level: stale ? Math.min(ev.level, 1) : ev.level, evLabel, stale };
 }
+export const CURRENT_WINDOW = 180;
+export const connectionPast = (item, now = Date.now()) => {
+  const age = ageSeconds(item?.evidence_at, now);
+  return age !== null && age > CURRENT_WINDOW;
+};
+export function splitConnections(items, isUnapproved, now = Date.now()) {
+  const open = (items || []).filter(isUnapproved);
+  return { current: open.filter((i) => !connectionPast(i, now)), past: open.filter((i) => connectionPast(i, now)) };
+}
+export const reliesTone = (item, isUnapproved, now = Date.now()) => (isUnapproved(item) && !connectionPast(item, now) ? "block" : "outline");
+export const feedStale = (listTotal, analysis) => !!analysis && analysis.total != null && analysis.total !== listTotal;
 export function dedupeItems(items) {
   const groups = new Map();
   for (const item of items || []) {
