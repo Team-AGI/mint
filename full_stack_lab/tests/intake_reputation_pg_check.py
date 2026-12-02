@@ -27,7 +27,12 @@ CLEAN_DEPS = {"/packages/": {"versions": [{"publishedAt": "2023-01-01T00:00:00Z"
               "/versions/": {"attestations": [{"verified": True, "sourceRepository": "https://github.com/o/r"}]}}
 
 
-def case_env(guarddog, osv_fail=False, mal=False, deps_fail=False, guarddog_crash=False):
+SUB_SBOM = {"bomFormat": "CycloneDX", "components": [
+    {"name": "tz", "version": "1", "type": "library", "purl": "pkg:pypi/tz@1", "properties": [{"name": "syft:location:0:path", "value": "/src/time/uv.lock"}]},
+    {"name": "elsewhere", "version": "2", "type": "library", "purl": "pkg:npm/elsewhere@2", "properties": [{"name": "syft:location:0:path", "value": "/package-lock.json"}]}]}
+
+
+def case_env(guarddog, osv_fail=False, mal=False, deps_fail=False, guarddog_crash=False, sbom=SBOM, mal_index=0):
     started = threading.Event()
     seen = {"concurrent": None}
 
@@ -37,12 +42,13 @@ def case_env(guarddog, osv_fail=False, mal=False, deps_fail=False, guarddog_cras
             started.set()
             if guarddog_crash:
                 raise OSError("guarddog missing")
+            seen["guarddog_target"] = command[3]
             return SimpleNamespace(stdout="log line\n" + json.dumps(guarddog), stderr="", returncode=0)
         if tool == "gitleaks":
             seen["concurrent"] = started.wait(5)
             Path(next(a for a in command if a.startswith("--report-path=")).split("=", 1)[1]).write_text("[]")
         elif tool == "syft":
-            Path(command[-1].split("=", 1)[1]).write_text(json.dumps(SBOM))
+            Path(command[-1].split("=", 1)[1]).write_text(json.dumps(sbom))
         elif tool == "trivy" and command[1] == "fs":
             Path(command[command.index("--output") + 1]).write_text(json.dumps({"SchemaVersion": 2, "Results": []}))
         elif tool == "semgrep":
@@ -55,7 +61,8 @@ def case_env(guarddog, osv_fail=False, mal=False, deps_fail=False, guarddog_cras
         if "querybatch" in url:
             if osv_fail:
                 raise OSError("osv down")
-            return {"results": [{"vulns": [{"id": "MAL-2026-1"}] if mal else []}]}
+            return {"results": [{"vulns": [{"id": "MAL-2026-1"}] if mal and i == mal_index else []} for i in range(len(body["queries"]))]}
+        seen.setdefault("deps_urls", []).append(url)
         if deps_fail:
             raise OSError("deps.dev down")
         for key, value in CLEAN_DEPS.items():
@@ -66,32 +73,34 @@ def case_env(guarddog, osv_fail=False, mal=False, deps_fail=False, guarddog_cras
     return fake_run, fake_fetch, seen
 
 
-def validate_once(request_id, **kwargs):
+def validate_once(request_id, path="", **kwargs):
     fake_run, fake_fetch, seen = case_env(**kwargs)
     with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory() as reports:
         def fake_clone(url, checkout, pinned=None):
             checkout.mkdir(parents=True)
             (checkout / "package.json").write_text(json.dumps({"name": "left-pad", "version": "1.3.0"}))
+            (checkout / "src" / "time").mkdir(parents=True)
+            (checkout / "src" / "time" / "pyproject.toml").write_text("[project]\nname = 'mcp-server-time'\nversion = '1.2.3'\n")
             return "a" * 40
         with patch.object(worker, "WORK_DIR", Path(work)), patch.object(worker, "REPORT_DIR", Path(reports)), \
                 patch.object(worker, "run", fake_run), patch.object(worker, "clone", fake_clone), \
                 patch.object(worker, "prepare_guarddog"), \
                 patch.object(worker, "dependency_locks", lambda checkout, request, commit, reports_dir, runner: (None, checkout)), \
-                patch.object(worker, "osv_malicious", lambda inv: rep.osv_malicious(inv, fake_fetch)), \
+                patch.object(worker, "osv_malicious", lambda inv, **kw: rep.osv_malicious(inv, fake_fetch, **kw)), \
                 patch.object(worker, "deps_dev", lambda spec: rep.deps_dev(spec, fake_fetch)), \
                 psycopg.connect(db.DATABASE_URL, row_factory=dict_row) as connection:
-            worker.validate(connection, {"id": request_id, "repository_url": "https://github.com/o/r", "repository_path": "",
+            worker.validate(connection, {"id": request_id, "repository_url": "https://github.com/o/r", "repository_path": path,
                                          "display_name": "x", "requested_transport": "stdio", "evidence": {}})
             connection.commit()
     return seen
 
 
-async def stored(**kwargs):
+async def stored(path="", **kwargs):
     request_id = uuid.uuid4()
     await db.execute(
         """INSERT INTO mcp_intake_requests(id, submitted_by, display_name, repository_url, requested_transport, purpose, status)
            VALUES (%s,'lab','x','https://github.com/o/r','stdio','p','VALIDATING')""", (request_id,))
-    seen = validate_once(request_id, **kwargs)
+    seen = validate_once(request_id, path, **kwargs)
     row = await db.fetch_one("SELECT status, risk_level, review_note, evidence FROM mcp_intake_requests WHERE id=%s", (request_id,))
     return row, seen
 
@@ -129,6 +138,20 @@ async def main() -> int:
     row, _ = await stored(guarddog=GUARDDOG_TEST_ONLY)
     CHECKS.ok("rule hit only in test files is reference only", row["evidence"]["reputation_summary"]["grade"] == "trusted"
               and row["evidence"]["malware"]["findings"][0]["test_only"] is True)
+    row, seen = await stored("src/time", guarddog={"results": {}}, sbom=SUB_SBOM, mal=True, mal_index=1)
+    ev = row["evidence"]
+    CHECKS.ok("subfolder request: GuardDog scans only the folder, deps.dev looks up its package",
+              seen["guarddog_target"].endswith("/src/time") and ev["malware"]["scope"]["path"] == "src/time"
+              and ev["reputation"]["package"] == "mcp-server-time" and ev["reputation"]["ecosystem"] == "pypi"
+              and not any("left-pad" in u for u in seen["deps_urls"]), target=seen["guarddog_target"], dep=ev["reputation"])
+    CHECKS.ok("malicious record outside the folder is recorded apart and does not hold the request or set the grade",
+              row["status"] == "VALIDATED" and ev["malware"]["osv"]["hits"] == []
+              and ev["malware"]["osv"]["other_hits"][0]["package"] == "elsewhere" and ev["reputation_summary"]["grade"] == "trusted"
+              and "다른 경로" in row["review_note"], status=row["status"], note=row["review_note"])
+    row, _ = await stored("src/time", guarddog={"results": {}}, sbom=SUB_SBOM, mal=True, mal_index=0)
+    CHECKS.ok("malicious record inside the folder still holds the request",
+              row["status"] == "HOLD" and row["evidence"]["reputation_summary"]["grade"] == "failed"
+              and row["evidence"]["malware"]["osv"]["hits"][0]["package"] == "tz", status=row["status"])
     return CHECKS.finish()
 
 

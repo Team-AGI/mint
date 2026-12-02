@@ -2724,7 +2724,25 @@ async function intakeDetail(id, tab) {
         : [["치명", evidence.critical ?? "—", "block"], ["높음", evidence.high ?? "—", "alert"]]),
       ["승인", approvalCount ?? "—"]]),
     tabs: view, active: view.some((t) => t.key === tab) ? tab : "summary" });
-  return { html: body, dock: out && !needLocal ? intakeDock(out, id, Boolean(r.provisional?.open)) : "" };
+  return { html: body, dock: out && !needLocal ? intakeDock(out, id, Boolean(r.provisional?.open)) : "", after: CHECKING.includes(r.status) ? () => watchIntakeDetail(id) : undefined };
+}
+function watchIntakeDetail(id) {
+  const seq = routeSeq;
+  intakeTimer = setInterval(async () => {
+    if (document.hidden || seq !== routeSeq || $("#drawer").classList.contains("open") || $("#dialog").open) return;
+    try {
+      const out = await intakeDetail(id, current.query.get("t") || "");
+      if (seq !== routeSeq) return;
+      const markup = String(out.html);
+      if (markup !== intakeRendered) {
+        const y = window.scrollY;
+        $("#view").innerHTML = markup + String(out.dock ?? "");
+        intakeRendered = markup;
+        window.scrollTo(0, y);
+      }
+      if (!out.after) stopIntake();
+    } catch { }
+  }, 4000);
 }
 
 const plainLine = (s) => String(s || "").replace(/<[^>]*>/g, " ").replace(/[*_`#|>]+/g, " ").replace(/\s+/g, " ").trim();
@@ -2825,7 +2843,7 @@ function gateView(gate) {
     ${gate.scanners.length ? html`<table class="data"><thead><tr><th>검사기</th><th>버전</th><th>결과</th><th>시각</th></tr></thead><tbody>
       ${gate.scanners.map((x) => html`<tr><td>${x.scanner}</td><td>${x.version || NONE}</td>
         <td>${x.status ? chip(...(SCAN_STATE[x.status] || ["", x.status])) : NONE}</td><td class="small">${x.scanned_at ? when(x.scanned_at) : "—"}</td></tr>`)}</tbody></table>` : ""}
-    ${db ? kv([["취약점 DB 갱신", db.updated_at ? html`${when(db.updated_at)}<span class="sub">${db.age_days}일 전 · 기준 ${db.max_days}일</span>` : NONE]]) : ""}
+    ${db ? kv([["취약점 DB 갱신", db.updated_at ? html`${when(db.updated_at)} · ${db.age_days < 1 ? "24시간 이내" : `${Math.floor(db.age_days)}일 전`} · 기준 ${db.max_days}일` : NONE]]) : ""}
     ${gate.critical?.count ? kv([["치명적 발견", html`${gate.critical.count}건 ${gate.critical.covered ? chip("restrict", "수용 중") : chip("block", "수용 필요")}`]]) : ""}
     ${gate.blockers.length ? html`<div class="pill-list">${gate.blockers.map((b) => chip("block", b.message))}</div>` : ""}</div>`;
 }
@@ -2835,28 +2853,44 @@ const REPUTATION_REASON = { MALICIOUS_PACKAGE_RECORD: "악성 패키지 기록�
   DEPRECATED_VERSION: "폐기 표시된 판본", LOW_SCORECARD: "공급망 점검 점수 낮음", NO_SOURCE_REPO: "출처 저장소 확인 안 됨", NO_RECORD: "공개 발행 이력 없음" };
 const REPUTATION_GAP = { GUARDDOG: "악성 코드 탐지 미완료", OSV: "악성 패키지 기록 조회 미완료", DEPS_DEV: "발행 이력 조회 미완료" };
 const reasonText = (code) => REPUTATION_REASON[code] || REPUTATION_GAP[Object.keys(REPUTATION_GAP).find((k) => code.startsWith(k + "_"))] || code;
-function reputationView(evidence) {
+const CHECK_WAIT = { VALIDATION_QUEUED: "검증 대기", VALIDATING: "검증 중" };
+const checkWait = (status, idle = "검사 대기") => (status === "VALIDATING" ? "검사 중" : idle);
+function reputationScope(m, dep) {
+  const scope = m.scope || dep.scope;
+  if (!scope?.path) return "";
+  const where = m.scope?.scanned_path ?? dep.scope?.manifest_path ?? "";
+  return html`<div class="note"><b>검사 범위:</b> <span class="mono">${scope.path}</span>${scope.fallback ? html`<span class="sub">신청 경로에 패키지 정의가 없어 상위 경로에서 검사했습니다. <span class="mono">${where || "/"}</span></span>` : ""}</div>`;
+}
+function reputationView(evidence, status) {
   const m = evidence.malware, sum = evidence.reputation_summary;
-  if (!m || !sum) return empty("검사 대기");
-  const found = m.findings || [], hits = m.osv?.hits || [], dep = evidence.reputation || {};
+  if (!m || !sum) return empty(checkWait(status));
+  const all = m.findings || [], found = all.filter((f) => !f.out_of_scope), other = all.filter((f) => f.out_of_scope);
+  const hits = m.osv?.hits || [], otherHits = m.osv?.other_hits || [], dep = evidence.reputation || {};
   const suspect = found.filter((f) => !f.test_only && !f.capability).length;
   const lookup = (state) => (state === "FAILED" ? chip("outline", "판별 불가") : state === "DONE" ? chip("allow", "완료") : chip("outline", "해당 없음"));
+  const noRecord = (dep.signals || []).includes("NO_RECORD");
+  const absent = noRecord ? "공개 이력 없음" : NONE;
+  const findingTable = (rows) => html`<table class="data"><thead><tr><th>규칙</th><th>위치</th><th>비고</th></tr></thead>
+      <tbody>${rows.map((f) => html`<tr><td>${f.rule}</td><td class="mono small">${(f.locations || []).join(", ") || "—"}</td><td>${f.test_only ? "시험 파일에서만" : f.capability ? "기능 표지" : "—"}</td></tr>`)}</tbody></table>`;
+  const hitTable = (rows) => html`<table class="data"><thead><tr><th>구성요소</th><th>판본</th><th>기록</th></tr></thead>
+      <tbody>${rows.map((h) => html`<tr><td>${h.package}</td><td>${h.version || "—"}</td><td class="mono small">${h.id}${h.unverified ? html`<span class="sub">상세 확인 실패 · 일치로 유지</span>` : ""}</td></tr>`)}</tbody></table>`;
   return html`<div class="stack">
     <p>${chip(...(REPUTATION_GRADE[sum.grade] || ["outline", "판별 불가"]))}</p>
     ${sum.reasons.length ? html`<div class="pill-list">${sum.reasons.map((c) => chip("plain", reasonText(c)))}</div>` : ""}
+    ${reputationScope(m, dep)}
     ${kv([
       ["악성 코드 탐지", html`${lookup(m.status)} ${m.status === "DONE" ? (suspect ? chip("alert", `의심 ${suspect}건`) : chip("allow", "발견 없음")) : ""}${m.error ? html`<span class="sub mono">${m.error}</span>` : ""}`],
-      ["악성 패키지 기록", html`${lookup(m.osv?.status)} ${hits.length ? chip("block", `일치 ${hits.length}건`) : ""}`],
-      ["첫 발행", dep.first_release ? `${dep.first_release} (${dep.age_days}일 전)` : NONE],
-      ["발행 증명", dep.provenance === undefined ? NONE : dep.provenance ? "확인됨" : "없음"],
-      ["출처 저장소", dep.repo ? html`<span class="mono">${dep.repo}</span>` : NONE],
-      ["공급망 점검 점수", dep.scorecard ?? NONE],
+      ["악성 패키지 기록", html`${lookup(m.osv?.status)} ${m.osv?.status === "DONE" ? (hits.length ? chip("block", `일치 ${hits.length}건`) : chip("allow", "일치 0건")) : ""}${otherHits.length ? chip("outline", `저장소의 다른 경로 ${otherHits.length}건`) : ""}`],
+      ["첫 발행", dep.first_release ? `${dep.first_release} (${dep.age_days}일 전)` : absent],
+      ["발행 증명", dep.provenance === undefined ? absent : dep.provenance ? "확인됨" : "없음"],
+      ["출처 저장소", dep.repo ? html`<span class="mono">${dep.repo}</span>` : absent],
+      ["공급망 점검 점수", dep.scorecard ?? absent],
       ["발행 이력 조회", html`${lookup(dep.status)}${dep.error ? html`<span class="sub mono">${dep.error}</span>` : ""}`],
     ])}
-    ${hits.length ? html`<table class="data"><thead><tr><th>구성요소</th><th>판본</th><th>기록</th></tr></thead>
-      <tbody>${hits.map((h) => html`<tr><td>${h.package}</td><td>${h.version || "—"}</td><td class="mono small">${h.id}${h.unverified ? html`<span class="sub">상세 확인 실패 · 일치로 유지</span>` : ""}</td></tr>`)}</tbody></table>` : ""}
-    ${found.length ? html`<table class="data"><thead><tr><th>규칙</th><th>위치</th><th>비고</th></tr></thead>
-      <tbody>${found.map((f) => html`<tr><td>${f.rule}</td><td class="mono small">${(f.locations || []).join(", ") || "—"}</td><td>${f.test_only ? "시험 파일에서만" : f.capability ? "기능 표지" : "—"}</td></tr>`)}</tbody></table>` : ""}
+    ${hits.length ? hitTable(hits) : ""}
+    ${found.length ? findingTable(found) : ""}
+    ${other.length || otherHits.length ? html`<h4>저장소의 다른 경로</h4><p class="small muted">신청 경로 밖에서 나온 항목이며 등급 판정에는 반영하지 않습니다.</p>
+      ${otherHits.length ? hitTable(otherHits) : ""}${other.length ? findingTable(other) : ""}` : ""}
   </div>`;
 }
 
@@ -2900,13 +2934,13 @@ function intakeTabsOf(id, report, registered, proposedRisk = null, proposal = nu
   const inventory = report.reports.find((scan) => scan.scanner === "Syft")?.summary || {};
   return [
     { key: "summary", label: "요약", body: html`<div class="stack">
-      ${panel("검증 결과", html`<p>${r.review_note || "검증 대기"}</p>
+      ${panel("검증 결과", html`<p>${r.review_note || CHECK_WAIT[r.status] || "검증 대기"}</p>
         <p class="mono small">${r.repository_url}<br />${r.commit_sha || "—"}</p>
         ${kpiStrip([["SBOM 구성요소", evidence.sbom_components ?? "—"], ["치명", evidence.critical ?? "—", "block"],
           ["높음", evidence.high ?? "—", "alert"], ["보통", evidence.medium ?? "—"]])}`)}
       ${panel("검사 단계", scanners.length ? html`<table class="data"><thead><tr><th>검사기</th><th>결과</th><th>오류</th></tr></thead>
-        <tbody>${scanners.map(([name, s]) => html`<tr><td>${name}</td><td>${chip(s.status === "DONE" ? "allow" : "block", s.status === "DONE" ? "완료" : "실패")}</td><td>${s.error || "—"}</td></tr>`)}</tbody></table>` : empty("검사 대기"))}
-      ${panel("패키지 평판", reputationView(evidence))}
+        <tbody>${scanners.map(([name, s]) => html`<tr><td>${name}</td><td>${chip(s.status === "DONE" ? "allow" : "block", s.status === "DONE" ? "완료" : "실패")}</td><td>${s.error || "—"}</td></tr>`)}</tbody></table>` : empty(checkWait(r.status)))}
+      ${panel("패키지 평판", reputationView(evidence, r.status))}
       ${panel("검사 기준", gateView(report.gate))}
       ${panel("원본 보고서", report.artifacts.length ? html`<div class="row-actions">${report.artifacts.map((a) => html`
         <button class="btn sm" data-act="intake-download" data-id="${id}" data-kind="${a.kind}" data-name="${a.filename}">${ARTIFACT_KIND[a.kind] || a.kind} JSON</button>`)}</div>` : empty("생성된 보고서 없음"))}
@@ -2917,9 +2951,9 @@ function intakeTabsOf(id, report, registered, proposedRisk = null, proposal = nu
       <tbody>${findings.map((f) => html`<tr><td>${f.scanner}<span class="sub">${f.severity}</span></td>
         <td><b>${f.id}</b><span class="sub">${f.title}</span></td><td>${f.target}<span class="sub">${f.package || ""}</span></td>
         <td>${f.installed_version || "—"} → ${f.fixed_version || "—"}</td></tr>`)}</tbody></table>`
-        : empty(scanners.some(([, s]) => s.status === "FAILED") || r.status === "FAILED" ? "검사 실패" : ["VALIDATED", "APPROVED", "REJECTED"].includes(r.status) ? "발견 없음" : "검사 대기")}` },
+        : empty(scanners.some(([, s]) => s.status === "FAILED") || r.status === "FAILED" ? "검사 실패" : ["VALIDATED", "APPROVED", "REJECTED"].includes(r.status) ? "발견 없음" : checkWait(r.status))}` },
     {key: "secrets", label: "비밀 정보 검사", n: secretFindings.length, body: html`
-      ${secretFindings.length ? html`<table class="data"><thead><tr><th>규칙·등급</th><th>파일</th><th>행</th></tr></thead><tbody>${secretFindings.map((f) => html`<tr><td>${f.id}<span class="sub">${f.severity}</span></td><td>${f.target}</td><td>${f.line || "—"}</td></tr>`)}</tbody></table>` : empty(evidence.scanners?.gitleaks?.status === "DONE" ? "발견 없음" : "검사 대기")}`},
+      ${secretFindings.length ? html`<table class="data"><thead><tr><th>규칙·등급</th><th>파일</th><th>행</th></tr></thead><tbody>${secretFindings.map((f) => html`<tr><td>${f.id}<span class="sub">${f.severity}</span></td><td>${f.target}</td><td>${f.line || "—"}</td></tr>`)}</tbody></table>` : empty(evidence.scanners?.gitleaks?.status === "DONE" ? "발견 없음" : checkWait(r.status))}`},
     { key: "sbom", label: "SBOM", n: inventory.components, body: html`
       ${inventory.truncated ? html`<p class="small muted">최대 200개</p>` : ""}
       ${(inventory.inventory || []).length ? html`<table class="data"><thead><tr><th>이름</th><th>버전</th><th>유형</th><th>식별자·라이선스</th></tr></thead>
