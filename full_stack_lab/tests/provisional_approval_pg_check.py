@@ -152,6 +152,20 @@ async def main() -> int:
             CHECKS.ok("켠 상태의 신청이 접수와 함께 열림", answer.get("provisional", {}).get("outcome") == "registered"
                       and answer["request"]["status"] == "APPROVED" and "먼저 열었습니다" in answer["message"], answer=answer["message"])
             first = await intake(answer["request"]["id"])
+            sid = first["registered_server_id"]
+            await core.set_tool_window_volume(sid, "list_documents", 1, 10, "admin-pre")
+            await core.set_tool_confirm(sid, "list_documents", True, "admin-pre")
+            await core.set_tool_blocked(sid, "open_document", True, "admin-pre")
+            again = await intake(first["id"])
+            await core.register_server(provisional._register_request(
+                again, again["evidence"]["remote_contract"]["registration"], "lab"), "admin-pre")
+            kept = registry.runtime()["servers"][sid]
+            CHECKS.ok("같은 서버를 다시 등록해도 관리자가 저장한 도구별 한도·확인·차단이 남음",
+                      kept["tool_reviews"]["list_documents"].get("window_document_limit") == 1
+                      and kept["tool_reviews"]["list_documents"].get("window_minutes") == 10
+                      and kept["tool_reviews"]["list_documents"].get("confirm") is True
+                      and kept.get("blocked_tools") == ["open_document"], got=kept["tool_reviews"]["list_documents"])
+            await core.set_tool_blocked(sid, "open_document", False, "admin-pre")
         server_id = first["registered_server_id"]
         server_spec = registry.runtime()["servers"][server_id]
         window = datetime.fromisoformat(server_spec["valid_until"]) - datetime.now(UTC)

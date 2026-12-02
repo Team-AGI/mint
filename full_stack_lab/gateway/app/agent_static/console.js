@@ -3391,7 +3391,7 @@ function policyState(p, enforcement) {
 
 function policyCounts(p, byRule) {
   const sum = Object.fromEntries([...DECISIONS, "total"].map((d) => [d, 0]));
-  for (const rule of p.runtime_rule_ids || []) for (const [key, n] of Object.entries(byRule.get(rule) || {})) sum[key] += n;
+  for (const rule of [...new Set([...(p.runtime_rule_ids || []), p.id])]) for (const [key, n] of Object.entries(byRule.get(rule) || {})) sum[key] += n;
   return sum;
 }
 function policyActivityByRule(activity) {
@@ -3477,7 +3477,7 @@ function tunableOverrides(item) {
   const { count, items } = item.overrides || { count: 0, items: [] };
   if (!count) return NONE;
   const unit = items.some((row) => row.tool) ? "도구" : "서버";
-  return html`<b>${count}개 ${unit}</b>${items.slice(0, 3).map((row) => html`<span class="sub"><a href="#/servers/${encodeURIComponent(row.server_id)}">${row.server_id}${row.tool ? ` · ${row.tool}` : ""}</a> ${row.value}</span>`)}${count > 3 ? html`<span class="sub muted">외 ${count - 3}</span>` : ""}`;
+  return html`<b>${count}개 ${unit}</b>${items.slice(0, 3).map((row) => html`<span class="sub"><a href="#/servers/${encodeURIComponent(row.server_id)}">${row.server_name || row.server_id}${row.tool ? ` · ${row.tool}` : ""}</a> ${row.value}</span>`)}${count > 3 ? html`<span class="sub muted">외 ${count - 3}</span>` : ""}`;
 }
 
 ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
@@ -4600,7 +4600,7 @@ const ACTIONS = {
     openDrawer(p.id, html`<b>${p.title}</b><div class="row-actions">${chip(POLICY_MODE_TONE[p.mode], POLICY_MODE[p.mode])}${state ? chip(state === "off" ? "outline" : state === "report" ? "alert" : "allow", POLICY_STATE[state]) : ""}</div>`, [
       { key: "status", label: "운영 현황", body: html`${kv([["기간", POLICY_RANGES[policyWindow.key][0]], ["판정", counts.total],
         ...DECISIONS.filter((d) => counts[d] > 0).map((d) => [DECISION[d][1], counts[d]])])}
-        ${rules.length ? html`<div class="row-actions">${rules.map((rule) => html`<a class="btn sm" href="${logs(rule)}">${rule.name} <span aria-hidden="true">↗</span></a>`)}</div>` : empty("연결된 운영 규칙 없음")}` },
+        ${rules.length || counts.total ? html`<div class="row-actions">${[...rules, ...(policyActivityByRule(policyWindow.activity).has(p.id) ? [{ policy_id: p.id, name: "정책 판정 기록" }] : [])].map((rule) => html`<a class="btn sm" href="${logs(rule)}">${rule.name} <span aria-hidden="true">↗</span></a>`)}</div>` : empty("연결된 운영 규칙 없음")}` },
       { key: "rules", label: "규칙과 기능", body: html`${rules.length ? html`<div class="row-actions">${rules.map((rule) => html`<button class="btn" type="button" data-act="policy" data-id="${rule.policy_id}">${rule.name}</button>`)}</div>` : empty("운영 대응 규칙 없음")}
         ${p.mode === "structural" ? html`<p class="note">게이트웨이가 중개하지 않음</p>` : ""}` },
       { key: "definition", label: "정책 정의", body: kv([["정책 번호", p.id], ["적용 단계", p.stage], ["정책 대상", POLICY_TARGET[p.name] || p.name], ["우선순위", p.priority],
