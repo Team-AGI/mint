@@ -217,7 +217,7 @@ const APPROVAL_STATUS = {
 const REVIEW_KIND = {
   "user-consent": "사용자 동의", "self-confirm": "본인 확인", "self-confirm-use": "본인 확인 사용", "self-confirm-mismatch": "본인 확인 불일치", "intake-approve": "운영자 승인", "intake-source-approve": "소스 승인", "contract-review": "계약 검토", "risk-accept": "위험 수용",
   "risk-lapse": "위험 수용 만료", "intake-reject": "거부", "intake-hold": "보류", "provenance-mismatch": "보류",
-  "server-register": "게이트웨이 등록", "tool-scope-review": "범위 심사", "tool-block": "도구 차단", "tool-unblock": "도구 차단 해제", "tool-confirm-on": "본인 확인 켜기", "tool-confirm-off": "본인 확인 끄기", "residency-review": "처리 위치 검토", "intake-cosign": "1차 승인", "risk-input": "영향평가 입력", "intake-preapproval": "사전 승인", "provisional-settings": "임시 승인 설정",
+  "server-register": "게이트웨이 등록", "tool-scope-review": "범위 심사", "tool-block": "도구 차단", "tool-unblock": "도구 차단 해제", "tool-confirm-on": "본인 확인 켜기", "tool-confirm-off": "본인 확인 끄기", "tool-window-volume": "시간창 한도 변경", "residency-review": "처리 위치 검토", "intake-cosign": "1차 승인", "risk-input": "영향평가 입력", "intake-preapproval": "사전 승인", "provisional-settings": "임시 승인 설정",
   "tool-sunset": "자동 비활성", "tool-sunset-extension": "이용 기간 연장", "tool-sunset-review": "도구 재심사",
   "tool-sunset-check": "이용 상태 확인", "policy-exception": "시한부 예외", "tool-approval-extension": "승인 기간 연장",
   "auto-suspend-count-failed": "자동 중지 집계 실패",
@@ -1705,7 +1705,7 @@ async function showServer(id) {
       ["마지막 확인", s.last_seen_at ? `${when(s.last_seen_at)} · ${ago(s.last_seen_at)}` : ""]]) },
     { key: "tools", label: "도구·범위", n: tools.length, body: html`<div class="stack"><table class="data"><thead><tr><th>도구</th><th>행위</th><th>상태</th><th>마지막 사용</th><th>기한</th><th>이용 상태</th></tr></thead><tbody>
       ${tools.map((t) => { const [lastUse, deadline, sunsetStatus] = toolSunsetRow(id, t.name); const blocked = (registration?.blocked_tools || []).includes(t.name);
-        return html`<tr><td><code>${t.name}</code>${registration?.intake_id && registration.tools?.[t.name] ? html`<div class="row-actions"><button class="btn sm ${blocked ? "" : "danger"}" type="button" data-act="tool-block" data-id="${s.id}" data-tool="${t.name}" data-blocked="${blocked ? "" : "1"}">${blocked ? "차단 해제" : "차단"}</button>${registration.tool_reviews?.[t.name] ? html`<button class="btn sm" type="button" data-act="tool-confirm" data-id="${s.id}" data-tool="${t.name}" data-confirm="${registration.tool_reviews[t.name].confirm ? "" : "1"}" title="호출마다 요청자 본인의 확인을 받습니다">${registration.tool_reviews[t.name].confirm ? "본인 확인 끄기" : "본인 확인 켜기"}</button>` : ""}</div>` : ""}${registration?.tool_reviews?.[t.name]?.confirm ? html`<span class="sub">호출마다 본인 확인</span>` : ""}</td><td>${chip({ r: "allow", w: "alert", x: "block" }[t.action] || "", ACTION[t.action] || t.action)}</td>
+        return html`<tr><td><code>${t.name}</code>${registration?.intake_id && registration.tools?.[t.name] ? html`<div class="row-actions"><button class="btn sm ${blocked ? "" : "danger"}" type="button" data-act="tool-block" data-id="${s.id}" data-tool="${t.name}" data-blocked="${blocked ? "" : "1"}">${blocked ? "차단 해제" : "차단"}</button>${registration.tool_reviews?.[t.name] ? html`<button class="btn sm" type="button" data-act="tool-confirm" data-id="${s.id}" data-tool="${t.name}" data-confirm="${registration.tool_reviews[t.name].confirm ? "" : "1"}" title="호출마다 요청자 본인의 확인을 받습니다">${registration.tool_reviews[t.name].confirm ? "본인 확인 끄기" : "본인 확인 켜기"}</button>` : ""}${registration.tool_reviews?.[t.name] && t.action === "r" ? html`<button class="btn sm" type="button" data-act="tool-window" data-id="${s.id}" data-tool="${t.name}" data-limit="${registration.tool_reviews[t.name].window_document_limit ?? ""}" data-minutes="${registration.tool_reviews[t.name].window_minutes ?? ""}" title="한 사람이 정해진 시간 안에 이 도구로 받을 수 있는 문서 수">시간창 한도</button>` : ""}</div>` : ""}${registration?.tool_reviews?.[t.name]?.confirm ? html`<span class="sub">호출마다 본인 확인</span>` : ""}${registration?.tool_reviews?.[t.name]?.window_document_limit || registration?.tool_reviews?.[t.name]?.window_minutes ? html`<span class="sub">시간창 한도 ${registration.tool_reviews[t.name].window_document_limit ?? "기본"}건 / ${registration.tool_reviews[t.name].window_minutes ?? "기본"}분</span>` : ""}</td><td>${chip({ r: "allow", w: "alert", x: "block" }[t.action] || "", ACTION[t.action] || t.action)}</td>
         <td>${blocked ? chip("block", "차단") : !t.enabled ? (registration?.tools?.[t.name] ? chip("block", "범위 미심사") : chip("outline", "미승인")) : t.contract_ok ? chip("allow", "일치") : chip("alert", "불일치")}</td>
         <td>${lastUse}</td><td>${deadline}</td><td>${blocked ? chip("block", "사용 불가") : sunsetStatus}</td></tr>`; })}</tbody></table>
       ${registration ? scopeTable(registration.tools, registration.tool_reviews, registration.data_class, registration.intake_id ? s.id : null, registration.address_tools || []) : ""}</div>` },
@@ -4415,6 +4415,16 @@ const ACTIONS = {
     const confirm = el.dataset.confirm === "1";
     await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/tools/${encodeURIComponent(el.dataset.tool)}/confirm`, { method: "POST", body: { confirm } });
     closeDrawer(); toast(confirm ? "이 도구는 호출마다 요청자 본인의 확인을 받습니다." : "이 도구의 본인 확인을 껐습니다."); reload();
+  },
+  async "tool-window"(el) {
+    const fd = await ask({ title: `시간창 한도 · ${el.dataset.tool}`, body: "한 사람이 정해진 시간 안에 이 도구로 받을 수 있는 문서 수입니다. 비워 두면 기본 값을 따릅니다.",
+      fields: html`${field.text("limit", "시간창 문서 수 한도", 'type="number" min="1" max="1000000" step="1"', el.dataset.limit)}
+        ${field.text("minutes", "시간창(분)", 'type="number" min="1" max="1440" step="1"', el.dataset.minutes)}`, confirm: "저장" });
+    if (!fd) return;
+    const num = (key) => (String(fd.get(key) || "").trim() === "" ? null : Number(fd.get(key)));
+    await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/tools/${encodeURIComponent(el.dataset.tool)}/window-volume`,
+      { method: "POST", body: { window_document_limit: num("limit"), window_minutes: num("minutes") } });
+    closeDrawer(); toast("시간창 한도를 저장했습니다."); reload();
   },
   async "server-resume"(el) {
     const fd = await ask({ title: `재개 · ${el.dataset.name}`, fields: field.text("note", "확인 내용", 'required minlength="4" maxlength="500"'), confirm: "재개" });

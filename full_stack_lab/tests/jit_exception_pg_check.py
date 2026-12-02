@@ -132,18 +132,17 @@ async def main() -> int:
             result, sent = await call("emp-b", "docs-int2", "search2")
             CHECKS.ok("unreadable exceptions: unrelated person still flows", result["decision"] == "Allow" and sent == 1)
 
-        try:
-            from app.main import PolicyExceptionRequest
-            from pydantic import ValidationError
+        from app.main import PolicyExceptionRequest, policy_exception_grant
+        from fastapi import HTTPException
+        for other in ("P-RATE-001", "POL-E-16"):
+            detail = None
             try:
-                PolicyExceptionRequest(policy_id="P-RATE-001", user_id="emp-a", server_id="s", tool="t",
-                                       terms={"window_document_limit": 1}, minutes=10, reason=REASON, approver_role="data_owner")
-                bad = False
-            except ValidationError:
-                bad = True
-            CHECKS.ok("6 other policy number is rejected by the API model (422)", bad)
-        except ImportError as exc:
-            CHECKS.ok("6 other policy number is rejected by the API model (422)", False, error=str(exc))
+                await policy_exception_grant(PolicyExceptionRequest(
+                    policy_id=other, user_id="emp-a", server_id="docs-int", tool="search", terms={"window_document_limit": 1},
+                    minutes=10, reason=REASON, approver_role="data_owner"), admin)
+            except HTTPException as exc:
+                detail = (exc.status_code, exc.detail)
+            CHECKS.ok(f"6 policy number {other} is refused in Korean (422)", detail == (422, "시한부 예외는 POL-E-17에만 줄 수 있습니다."), got=detail)
 
         CHECKS.ok("6 reason too short", await refused(grant(reason="급해서")) == "ValueError")
         CHECKS.ok("6 30 days is not offered by default", await refused(grant(minutes=43200)) == "ValueError")

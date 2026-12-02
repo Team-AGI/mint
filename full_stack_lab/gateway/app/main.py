@@ -843,7 +843,7 @@ async def policy_activity(hours: int = Query(24, ge=1, le=720), user: dict = Dep
 
 
 class PolicyExceptionRequest(StrictModel):
-    policy_id: Literal["POL-E-17"]
+    policy_id: str = Field(max_length=40)
     user_id: str = Field(min_length=1, max_length=200)
     server_id: str = Field(min_length=1, max_length=120)
     tool: str = Field(min_length=1, max_length=200)
@@ -859,6 +859,8 @@ class PolicyExceptionRevoke(StrictModel):
 
 @app.post("/api/policy/exceptions")
 async def policy_exception_grant(request: PolicyExceptionRequest, user: dict = Depends(admin_caller)) -> dict:
+    if request.policy_id != "POL-E-17":
+        raise HTTPException(422, "시한부 예외는 POL-E-17에만 줄 수 있습니다.")
     if set(request.terms) != {"window_document_limit"}:
         raise HTTPException(422, "예외로 바꿀 수 있는 값은 문서 수 한도뿐입니다.")
     try:
@@ -1166,6 +1168,23 @@ class ToolConfirm(StrictModel):
 async def registry_tool_confirm(server_id: str, tool: str, request: ToolConfirm, user: dict = Depends(admin_caller)) -> dict:
     try:
         return await core.set_tool_confirm(server_id, tool, request.confirm, user["principal"])
+    except LookupError as exc:
+        raise HTTPException(404, "도입 승인으로 Console에서 등록한 서버가 아닙니다.") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+class ToolWindowVolume(StrictModel):
+    window_document_limit: int | None = Field(default=None, strict=True)
+    window_minutes: int | None = Field(default=None, strict=True)
+
+
+@app.post("/api/registry/servers/{server_id}/tools/{tool}/window-volume")
+async def registry_tool_window_volume(server_id: str, tool: str, request: ToolWindowVolume,
+                                      user: dict = Depends(admin_caller)) -> dict:
+    try:
+        return await core.set_tool_window_volume(server_id, tool, request.window_document_limit,
+                                                 request.window_minutes, user["principal"])
     except LookupError as exc:
         raise HTTPException(404, "도입 승인으로 Console에서 등록한 서버가 아닙니다.") from exc
     except ValueError as exc:
