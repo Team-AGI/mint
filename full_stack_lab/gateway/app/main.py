@@ -730,12 +730,13 @@ async def activity_feed(after: int = 0, limit: int = 100, decision: str | None =
                         since: datetime | None = None, until: datetime | None = None,
                         page: int = 1, q: str | None = None, decision_id: int | None = None,
                         principal: str | None = Query(None, max_length=150), trace_id: str | None = Query(None, max_length=128),
-                        before: int = Query(0, ge=0),
+                        before: int = Query(0, ge=0), source: Literal["business", "check"] | None = None,
                         user: dict = Depends(caller)) -> dict:
     """Decisions as readable sentences. Admins see everyone; others see themselves."""
     own = None if "admin" in user["roles"] else user["principal"]
+    source = source if own is None else "business"  # employees never see termination checks as their own calls
     return await activity.recent(after, limit, own, decision, server, person, event_kind, execution,
-                                 endpoint, policy, since, until, page, q, principal, trace_id, before, decision_id)
+                                 endpoint, policy, since, until, page, q, principal, trace_id, before, decision_id, source)
 
 
 @app.get("/api/activity/analysis")
@@ -747,11 +748,14 @@ async def activity_analysis(decision: str | None = None, server: str | None = No
                             since: datetime | None = None, until: datetime | None = None,
                             q: str | None = None, user: dict = Depends(caller),
                             principal: str | None = Query(None, max_length=150), trace_id: str | None = Query(None, max_length=128),
-                            before: int = Query(0, ge=0), series_only: bool = False) -> dict:
+                            before: int = Query(0, ge=0), series_only: bool = False,
+                            source: Literal["business", "check"] | None = None) -> dict:
     """With series_only, return the filtered total, bucket size and time series."""
     own = None if "admin" in user["roles"] else user["principal"]
+    source = source if own is None else "business"
     return await activity.analysis(own, decision, server, person, event_kind, execution,
-                                   endpoint, policy, since, until, q, principal, trace_id, before, series_only=series_only)
+                                   endpoint, policy, since, until, q, principal, trace_id, before, series_only=series_only,
+                                   source=source)
 
 
 @app.get("/.well-known/oauth-protected-resource")

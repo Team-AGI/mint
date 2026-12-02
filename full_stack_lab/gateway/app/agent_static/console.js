@@ -2,7 +2,8 @@ import { lang, t, clockText, dateTimeText } from "./i18n.mjs";
 import { mergeRows, harnessLabel, DECISIONS, EVIDENCE,
   statusView, dedupeItems, connectorControl, pipelineOf, resourceValues, observationRows, listenerCoverage,
   msText, pctText, LATENCY_STAGE, timingRows, privacyText,
-  originLabel, denialClass, provenanceView, countView, pager, denialCount } from "./console-state.mjs";
+  originLabel, denialClass, provenanceView, countView, pager, denialCount,
+  splitConnections, reliesTone, connectionPast, feedStale as analysisStale } from "./console-state.mjs";
 import { scanSummary, intakeCards, intakeStages, riskMix, shadowGroups, shadowPcs, seriesRows, impactRows, serverCards, serverOrder, daysLeft, blockRate, terminationCards, stageCounts, gradeCounts, caseDone, caseDue, reportState, endpointCards, endpointRows, filterEndpoints, userCards, topBlocked, peopleStats, userRows } from "./screens.mjs";
 import * as charts from "./charts.mjs";
 import * as motion from "./motion.mjs";
@@ -843,7 +844,7 @@ function dashboardRange(query) {
   const length = until - since;
   return { key, since: new Date(since), until: new Date(until), length, previousSince: new Date(since - length), previousUntil: new Date(since) };
 }
-const dashboardScope = (since, until, server, extra = {}) => new URLSearchParams({ event_kind: "tools/call", since: since.toISOString(), until: until.toISOString(), ...(server ? { server } : {}), ...extra });
+const dashboardScope = (since, until, server, extra = {}) => new URLSearchParams({ event_kind: "tools/call", source: "business", since: since.toISOString(), until: until.toISOString(), ...(server ? { server } : {}), ...extra });
 const dashboardHref = (page, params) => `#/${page}?${params}`;
 const decisionOf = (name) => DECISIONS.find((d) => [charts.DECISION_LABEL[d], DECISION[d][1]].some((label) => name === label || name === t(label)));
 const bucketLength = (data) => (data?.bucket === "day" ? 86400000 : data?.bucket === "month" ? 2678400000 : 3600000);
@@ -1091,7 +1092,7 @@ ROUTES.overview = async (arg, tab, query = new URLSearchParams()) => {
   };
 };
 
-const FEED_FILTERS = ["decision", "server", "since", "until", "execution", "person", "endpoint", "policy", "event_kind", "principal", "trace_id", "before"];
+const FEED_FILTERS = ["decision", "server", "since", "until", "execution", "person", "endpoint", "policy", "event_kind", "principal", "trace_id", "before", "source"];
 let auditExportPage = null;
 async function exportCallEvidence(next = false) {
   if (!viewer.admin) return;
@@ -1157,6 +1158,8 @@ function renderFeedStatus() {
   status.textContent = `조회 ${feed.filteredTotal}건 · ${start}–${end}`;
   const total = $("#feed-total");
   if (total) total.textContent = feed.filteredTotal === feed.total ? "" : `전체 누적 ${feed.total}건`;
+  const stamp = $("#analysis-updated-time");
+  if (stamp && analysisStale(feed.filteredTotal, feed.analysis)) stamp.textContent = "갱신 중";
   $("#feed-live-state").textContent = feed.failing ? "갱신 실패" : feed.live ? "실시간" : "일시정지";
   $("#feed-live-time").textContent = feed.lastOk ? koClock(new Date(feed.lastOk)) : "연결 중";
   $("#feed-dot").className = `dot ${feed.failing ? "bad" : feed.live ? "on" : "paused"}`;
@@ -1241,6 +1244,12 @@ function renderFeed(newIds = []) {
   renderFeedStatus();
 }
 
+function refreshStaleAnalysis() {
+  if (feed.analysisBusy || !$("#analysis-total") || !analysisStale(feed.filteredTotal, feed.analysis)) return;
+  feed.analysisBusy = true;
+  Promise.resolve(ACTIONS["analysis-refresh"]()).catch(() => {}).finally(() => { feed.analysisBusy = false; renderFeedStatus(); });
+}
+
 function startLive() {
   stopLive();
   const gen = feed.gen;
@@ -1260,6 +1269,7 @@ function startLive() {
           feed.filteredTotal += fresh.length;
           if (!feed.query && !Object.values(feed.filters).some(Boolean)) feed.total += fresh.length;
           renderFeed(fresh.map((row) => row.id));
+          refreshStaleAnalysis();
         } else renderFeedStatus();
       } else {
         feed.pending = mergeRows(feed.pending, data.rows);
@@ -1323,7 +1333,7 @@ ROUTES.activity = async (arg, tab, query) => {
   const servers = viewer.admin ? feed.servers : [...new Set(feed.rows.map((r) => r.server))].sort();
   const option = (value, label, cur) => html`<option value="${value}" ${value === cur ? raw("selected") : ""}>${label}</option>`;
   const f = feed.filters;
-  const advancedOpen = ["event_kind", "execution", "person", "endpoint", "policy", "principal", "trace_id", "before"].some((key) => f[key] && !(key === "event_kind" && f[key] === "tools/call"));
+  const advancedOpen = ["event_kind", "execution", "person", "endpoint", "policy", "principal", "trace_id", "before", "source"].some((key) => f[key] && !(key === "event_kind" && f[key] === "tools/call"));
   const span = f.since ? Date.now() - Date.parse(f.since) : null;
   const preset = !f.since && !f.until ? "0" : f.until ? "custom" : ["24", "168", "720"].find((h) => Math.abs(span - Number(h) * 3600000) < 900000) || "custom";
   const presets = [["24", "24시간"], ["168", "7일"], ["720", "30일"], ["0", "전체"]];
@@ -1339,6 +1349,7 @@ ROUTES.activity = async (arg, tab, query) => {
               <label>종료<input data-filter="until" data-ko="1" type="text" inputmode="numeric" placeholder="현재" value="${koInput(f.until)}" aria-label="조회 종료 시각" /></label></div>
             <details class="feed-advanced" ${advancedOpen ? raw("open") : ""}><summary>상세 필터</summary><div class="advanced-filters">
               <label>호출 유형<select data-filter="event_kind" aria-label="호출 유형">${option("tools/call", "도구 호출", f.event_kind)}${option("mcp-connection", "MCP 연결", f.event_kind)}${option("", "전체", f.event_kind)}</select></label>
+              ${viewer.admin ? html`<label>호출 출처<select data-filter="source" aria-label="호출 출처">${option("", "모든 호출", f.source)}${option("business", "업무 호출만", f.source)}${option("check", "종료 점검만", f.source)}</select></label>` : ""}
               <label>실행 결과<select data-filter="execution" aria-label="실행 결과">${option("", "모든 실행 결과", f.execution)}${option("executed", "실행됨", f.execution)}${option("not-sent", "실행 안 됨", f.execution)}${option("unknown", "미확인", f.execution)}${option("withheld", "응답 보류", f.execution)}${option("connection-denied", "연결 거부", f.execution)}</select></label>
               ${viewer.admin ? html`<label>사용자<input data-filter="person" type="search" maxlength="150" placeholder="이름 또는 계정" value="${f.person}" aria-label="사용자" /></label><label>사용자 ID<input data-filter="principal" type="search" maxlength="150" value="${f.principal}" aria-label="사용자 ID" /></label>
               <label>엔드포인트<input data-filter="endpoint" type="search" maxlength="200" placeholder="엔드포인트 ID" value="${f.endpoint}" aria-label="엔드포인트" /></label>
@@ -1635,7 +1646,7 @@ async function showServer(id) {
   if (!s) return;
   const seq = routeSeq, detail = ++detailSeq;
   const [trend, intakes] = await Promise.all([
-    gw(`activity/analysis?${new URLSearchParams({ event_kind: "tools/call", server: id, since: new Date(Date.now() - 86400000).toISOString(), until: new Date().toISOString() })}`).catch(() => null),
+    gw(`activity/analysis?${new URLSearchParams({ event_kind: "tools/call", source: "business", server: id, since: new Date(Date.now() - 86400000).toISOString(), until: new Date().toISOString() })}`).catch(() => null),
     api("/api/mcp-requests").catch(() => ({ requests: [] }))]);
   if (seq !== routeSeq || detail !== detailSeq) return;
   const tools = registry.tools.filter((t) => t.server_id === id);
@@ -1828,7 +1839,7 @@ const DISCOVERY_TERMS = [["stdio-process", "표준 입출력"], ["local-process"
 const discoveredLabel = (text) => DISCOVERY_TERMS.reduce((out, [word, label]) => out.replace(word, label), String(text || ""));
 const itemRank = (i) => (unapprovedItem(i) ? 0 : UNVERIFIED_STATES.includes(i.state) && i.class !== "vendor_native_connector" ? 1 : 2);
 const enforcerChip = (i) => (i.class === "vendor_native_connector" && i.state === "observed_only" && ["default", "approved"].includes(i.approval?.state)
-  ? chip("outline", "벤더 경유") : controlChip(i.state));
+  ? chip("outline", "벤더 경유") : i.state === "bypass_possible" ? chip(reliesTone(i, unapprovedItem), stateLabel(i.state)) : controlChip(i.state));
 function verifiedText(i) {
   const v = statusView(i);
   return html`<span class="ev ${v.stale ? "stale" : ""}">${v.evLabel === EVIDENCE.none.label ? "미확인" : v.evLabel}</span>`;
@@ -1854,7 +1865,7 @@ async function serverControlTabs(query, snapshot = planes()) {
         ${rows.map((i) => html`<tr class="clickable" tabindex="0" data-act="integration" data-key="${i.key}">
           <td><b>${serviceName(i.name)}</b><span class="sub" title="${i.target || ""}">${[targetLabel(i), i.pcs > 1 ? `엔드포인트 ${i.pcs}대` : ""].filter(Boolean).join(" · ")}</span></td>
           <td class="small">${INTEGRATION_CLASS[i.class] || i.class}${i.harness ? html`<span class="sub">${harnessName(i.harness)}</span>` : ""}</td>
-          <td class="small">${unapprovedItem(i) ? chip("block", approvalLabel(i.approval?.state)) : approvalLabel(i.approval?.state)}${i.approval?.expires_at ? html`<span class="sub">${when(i.approval.expires_at)}까지</span>` : ""}</td>
+          <td class="small">${unapprovedItem(i) ? chip(connectionPast(i) ? "outline" : "block", approvalLabel(i.approval?.state)) : approvalLabel(i.approval?.state)}${unapprovedItem(i) && connectionPast(i) ? html`<span class="sub">이력 · 현재 보고 없음</span>` : ""}${i.approval?.expires_at ? html`<span class="sub">${when(i.approval.expires_at)}까지</span>` : ""}</td>
           <td>${enforcerChip(i)}</td>
           <td class="small">${verifiedText(i)}</td>
           <td class="num">${(i.bypass || []).length || NONE}</td>
@@ -1913,11 +1924,17 @@ ROUTES.connections = async (_, tab, query = new URLSearchParams()) => {
   const shadow = await shadowTab(query, inv);
   const count = (s) => integrationItems.filter((i) => i.state === s).length;
   const gaps = shadowPcs(inv.agents);
-  const unapproved = integrationItems.filter(unapprovedItem);
+  const { current: unapproved, past: unapprovedPast } = splitConnections(integrationItems, unapprovedItem);
+  const pastPanel = unapprovedPast.length ? panel("미승인 연결 이력", html`<table class="data"><tbody>${unapprovedPast.slice(0, 5).map((i) => html`<tr class="clickable" tabindex="0" data-act="integration" data-key="${i.key}">
+    <td><b>${serviceName(i.name)}</b><span class="sub" title="${i.target || ""}">${targetLabel(i)}</span></td><td class="small">${INTEGRATION_CLASS[i.class] || i.class}</td>
+    <td class="small">${[...(i.owners || [])].join(", ") || "—"}</td><td class="small">${approvalLabel(i.approval?.state)}</td>
+    <td class="small">마지막 보고 ${ago(i.evidence_at)}</td><td class="num"><button class="btn sm" type="button" data-act="integration" data-key="${i.key}">검토</button></td></tr>`)}</tbody></table>`,
+    { flush: true, sub: `${unapprovedPast.length}개` }) : "";
   return {
     html: page({
       head: head("연결 통제"),
-      kpis: html`${kpiStrip([["미승인 연결", unapproved.length, "block", "#/connections?t=items&approval=unapproved"],
+      kpis: html`${kpiStrip([["미승인 연결", unapproved.length, unapproved.length ? "block" : "", "#/connections?t=items&approval=unapproved"],
+        ...(unapprovedPast.length ? [["미승인 연결 이력", unapprovedPast.length, "", "#/connections?t=items&approval=unapproved"]] : []),
         ["미등록 MCP 발견 PC", gaps, gaps ? "block" : "", "#/connections?t=shadow"],
         ["게이트웨이 통제", count("gateway_enforced"), "allow", "#/connections?t=items&state=gateway_enforced"],
         ["엔드포인트 통제", count("endpoint_enforced"), "allow", "#/connections?t=items&state=endpoint_enforced"],
@@ -1928,7 +1945,8 @@ ROUTES.connections = async (_, tab, query = new URLSearchParams()) => {
           <td class="small">${[...(i.owners || [])].join(", ") || "—"}${i.pcs > 1 ? html`<span class="sub">엔드포인트 ${i.pcs}대</span>` : ""}</td>
           <td class="small">${approvalLabel(i.approval?.state)}</td><td class="small">${discoveredLabel(i.discovered_from)}${i.discovered_at ? html`<span class="sub">${when(i.discovered_at)}</span>` : ""}</td>
           <td class="num"><button class="btn sm" type="button" data-act="integration" data-key="${i.key}">검토</button></td></tr>`)}</tbody></table>`,
-          { flush: true, sub: `${unapproved.length}개`, end: unapproved.length > 5 ? html`<a class="btn sm" href="#/connections?t=items&approval=unapproved">전체 보기</a>` : "" }) : ""}`,
+          { flush: true, sub: `${unapproved.length}개`, end: unapproved.length > 5 ? html`<a class="btn sm" href="#/connections?t=items&approval=unapproved">전체 보기</a>` : "" }) : ""}
+        ${pastPanel}`,
       active: ["items", "shadow", "vendor"].includes(tab) ? tab : "items",
       tabs: [controls[0], shadow, controls[1]],
     }),
@@ -1962,7 +1980,7 @@ const managedEventDetail = (d) => (d && (d.reason || d.note || (d.actor ? `처�
 let peopleAccounts = [];
 let integrationItems = [];
 const chartRow = (...boxes) => html`<div class="grid c${boxes.length} chart-row">${boxes.map(([title, id, label]) => panel(title, chartBox(id, label, "sm")))}</div>`;
-const sinceDay = () => new URLSearchParams({ event_kind: "tools/call", since: new Date(Date.now() - 86400000).toISOString(), until: new Date().toISOString() });
+const sinceDay = () => new URLSearchParams({ event_kind: "tools/call", source: "business", since: new Date(Date.now() - 86400000).toISOString(), until: new Date().toISOString() });
 const PC_STAGE = { none: ["outline", "—"], signed: ["outline", "미연결"], installed: ["approval", "설치 보고"], active: ["allow", "연결됨"] };
 const USER_STATE = { active: ["allow", "사용"], disabled: ["block", "계정 중지"], locked: ["alert", "잠김"], deleted: ["outline", "삭제됨"] };
 const USER_FILTERS = [["", "전체"], ["active", "사용"], ["disabled", "계정 중지"], ["locked", "잠김"], ["deleted", "삭제됨"]];
