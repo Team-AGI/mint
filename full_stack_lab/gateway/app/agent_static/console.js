@@ -698,7 +698,7 @@ function componentHealth(health) {
 }
 
 const decisionReason = (r) => ({ "P-RATE-003": "중복 호출 차단", "P-CONSENT-001": "이용 동의 필요" }[r.policy_id]
-  || policyLedger.find((p) => p.policy_id === r.policy_id)?.name || "사유 미확인");
+  || policyLedger.find((p) => p.policy_id === r.policy_id)?.name || organizationPolicies.find((p) => p.id === r.policy_id)?.title || "사유 미확인");
 function decisionRow(r) {
   return html`<tr class="clickable" tabindex="0" data-act="decision" data-id="${r.id}">
     <td class="t">${when(r.at, { seconds: true })}</td>
@@ -1070,6 +1070,7 @@ async function refreshDashboard() {
     if (generation !== dashboardGeneration || seq !== routeSeq || !dashboardCanRefresh()) return;
     planesCache = { at: Date.now(), data: m.pl };
     policyLedger = m.ledger?.policies || policyLedger;
+    organizationPolicies = m.ledger?.organization?.policies || organizationPolicies;
     feed.rows = mergeRows([], m.blocked.rows);
     $("#dashboard-summary").innerHTML = String(dashboardSummary(m));
     const analysis = $("#dashboard-analysis");
@@ -1093,6 +1094,7 @@ async function refreshDashboard() {
 ROUTES.overview = async (arg, tab, query = new URLSearchParams()) => {
   const [m, lat, net] = await Promise.all([dashboardModel(query), gw("latency").catch(() => null), gw("endpoint/network-quality").catch(() => null)]);
   policyLedger = m.ledger?.policies || policyLedger;
+  organizationPolicies = m.ledger?.organization?.policies || organizationPolicies;
   const serverName = Object.fromEntries((m.o.servers || []).map((server) => [server.id, server.display_name || server.id]));
   feed.rows = mergeRows([], m.blocked.rows);
   return {
