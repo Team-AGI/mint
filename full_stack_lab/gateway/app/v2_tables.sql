@@ -546,3 +546,25 @@ CREATE TABLE IF NOT EXISTS call_replays (
   PRIMARY KEY (user_token, replay_key)
 );
 CREATE INDEX IF NOT EXISTS call_replays_expiry_idx ON call_replays(expires_at);
+
+-- Time-bound exceptions (D2). Only POL-E-17 may be excepted; the 30-day check is a safety net, the
+-- administrator-set maximum (POLICY_EXCEPTION_MAX_DAYS, default 7) is what the API enforces.
+CREATE TABLE IF NOT EXISTS policy_exceptions (
+  id uuid PRIMARY KEY,
+  policy_id text NOT NULL CHECK (policy_id IN ('POL-E-17')),
+  user_token text NOT NULL REFERENCES principals(token),
+  server_id text NOT NULL,
+  tool text NOT NULL,
+  terms jsonb NOT NULL,
+  reason text NOT NULL,
+  approved_by text NOT NULL,
+  approver_role text NOT NULL CHECK (approver_role IN ('data_owner', 'security_admin')),
+  solo_forced boolean NOT NULL DEFAULT false,
+  starts_at timestamptz NOT NULL DEFAULT now(),
+  ends_at timestamptz NOT NULL,
+  revoked_at timestamptz,
+  revoked_by text,
+  revoked_reason text,
+  CHECK (ends_at > starts_at AND ends_at <= starts_at + interval '30 days')
+);
+CREATE INDEX IF NOT EXISTS policy_exceptions_live ON policy_exceptions(user_token, server_id, tool, ends_at) WHERE revoked_at IS NULL;

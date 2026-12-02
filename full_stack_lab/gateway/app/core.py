@@ -32,6 +32,7 @@ from . import classify, connections, consent, db, dispatch, disposal, endpoint_p
 from .destination import DestinationBlocked, _endpoint_host, registration_endpoint, transport_secure
 from .outcomes import outcome_axes
 from . import audit_minimize, baseline, call_replay, file_scope, flow_fingerprint, high_impact, output_contract, requester_acl, residency, selective, self_confirm, tool_sunset, transfer_controls, volume
+from . import exceptions as policy_exceptions
 from .contract import (  # re-exported: older callers import these from core
     AUDIT_COLUMNS, CHAIN_VERSION, GENESIS, POLICY_RESULT, canonical_hash,
     audit_fingerprint as _audit_fingerprint, walk_chain,
@@ -2285,7 +2286,7 @@ async def _record_decision(event: dict) -> int:
         "would_policy_id": event.get("would_policy_id"),
         "policy_version": event.get("policy_version") or "unknown",
         "obligations": event.get("obligations") or [],
-        "exception_id": (event.get("exception") or {}).get("id"),
+        "exception_id": (event.get("exception") or event.get("policy_exception") or {}).get("id"),
         "conflicts": event.get("conflicts") or [],
         "environment": event.get("environment") or GATEWAY_ENVIRONMENT,
         "server_id": event.get("server_id"),
@@ -2664,7 +2665,14 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
 
         # POL-E-17: a window that is already full is not asked again; what the answer adds is judged below.
         window_limit, window_minutes = volume.terms(tool_review)
+        default_window_limit = window_limit
         if cls.action == "r":
+            try:
+                if window_exception := await policy_exceptions.live(user_token, server_id, tool):
+                    window_limit = window_exception["limit"]
+                    base_event["policy_exception"] = {"id": window_exception["id"]}
+            except Exception:
+                pass  # an unreadable exception table leaves the reviewed limit in force
             try:
                 window_used = await volume.used(user_token, server_id, tool, window_minutes)
             except Exception as exc:
@@ -2938,6 +2946,16 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                             window_now = await volume.used(user_token, server_id, tool, window_minutes) if counted else None
                         except Exception:
                             window_now = None
+                        if "policy_exception" in base_event:
+                            # Judged again on what is in force now: an exception revoked or ended while the call ran no longer counts.
+                            window_limit = default_window_limit
+                            base_event.pop("policy_exception")
+                            try:
+                                if window_exception := await policy_exceptions.live(user_token, server_id, tool):
+                                    window_limit = window_exception["limit"]
+                                    base_event["policy_exception"] = {"id": window_exception["id"]}
+                            except Exception:
+                                pass
                         if (not counted or window_now is None) and volume.fails_closed(cls.data_class):
                             raise VolumeRejected(volume.UNAVAILABLE, raw_result)
                         if counted and window_now is not None and window_now + delivered > window_limit:
