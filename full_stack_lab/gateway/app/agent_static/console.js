@@ -2861,6 +2861,7 @@ function reputationScope(m, dep) {
   const where = m.scope?.scanned_path ?? dep.scope?.manifest_path ?? "";
   return html`<div class="note"><b>검사 범위:</b> <span class="mono">${scope.path}</span>${scope.fallback ? html`<span class="sub">신청 경로에 패키지 정의가 없어 상위 경로에서 검사했습니다. <span class="mono">${where || "/"}</span></span>` : ""}</div>`;
 }
+const OUT_OF_SCOPE = "신청 경로 밖 · 판정 제외";
 function reputationView(evidence, status) {
   const m = evidence.malware, sum = evidence.reputation_summary;
   if (!m || !sum) return empty(checkWait(status));
@@ -2949,11 +2950,11 @@ function intakeTabsOf(id, report, registered, proposedRisk = null, proposal = nu
       ${report.reports.some((s) => s.summary?.truncated && s.scanner !== "Syft") ? html`<p class="small muted">검사기별 최대 200건</p>` : ""}
       ${findings.length ? html`<table class="data"><thead><tr><th>검사기·등급</th><th>발견</th><th>대상</th><th>설치 → 수정 버전</th></tr></thead>
       <tbody>${findings.map((f) => html`<tr><td>${f.scanner}<span class="sub">${f.severity}</span></td>
-        <td><b>${f.id}</b><span class="sub">${f.title}</span></td><td>${f.target}<span class="sub">${f.package || ""}</span></td>
+        <td><b>${f.id}</b><span class="sub">${f.title}</span></td><td>${f.target}<span class="sub">${f.package || ""}</span>${f.out_of_scope ? html`<span class="sub">${OUT_OF_SCOPE}</span>` : ""}</td>
         <td>${f.installed_version || "—"} → ${f.fixed_version || "—"}</td></tr>`)}</tbody></table>`
         : empty(scanners.some(([, s]) => s.status === "FAILED") || r.status === "FAILED" ? "검사 실패" : ["VALIDATED", "APPROVED", "REJECTED"].includes(r.status) ? "발견 없음" : checkWait(r.status))}` },
     {key: "secrets", label: "비밀 정보 검사", n: secretFindings.length, body: html`
-      ${secretFindings.length ? html`<table class="data"><thead><tr><th>규칙·등급</th><th>파일</th><th>행</th></tr></thead><tbody>${secretFindings.map((f) => html`<tr><td>${f.id}<span class="sub">${f.severity}</span></td><td>${f.target}</td><td>${f.line || "—"}</td></tr>`)}</tbody></table>` : empty(evidence.scanners?.gitleaks?.status === "DONE" ? "발견 없음" : checkWait(r.status))}`},
+      ${secretFindings.length ? html`<table class="data"><thead><tr><th>규칙·등급</th><th>파일</th><th>행</th></tr></thead><tbody>${secretFindings.map((f) => html`<tr><td>${f.id}<span class="sub">${f.severity}</span></td><td>${f.target}${f.out_of_scope ? html`<span class="sub">${OUT_OF_SCOPE}</span>` : ""}</td><td>${f.line || "—"}</td></tr>`)}</tbody></table>` : empty(evidence.scanners?.gitleaks?.status === "DONE" ? "발견 없음" : checkWait(r.status))}`},
     { key: "sbom", label: "SBOM", n: inventory.components, body: html`
       ${inventory.truncated ? html`<p class="small muted">최대 200개</p>` : ""}
       ${(inventory.inventory || []).length ? html`<table class="data"><thead><tr><th>이름</th><th>버전</th><th>유형</th><th>식별자·라이선스</th></tr></thead>

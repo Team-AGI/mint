@@ -27,10 +27,10 @@ from psycopg.types.json import Jsonb
 
 from exit_terms import conclude, investigate, readme
 from provenance import tree_digest
-from reputation import clean_subpath, deps_dev, in_subpath, osv_malicious, package_spec, scan_scope, summarize
+from reputation import clean_subpath, deps_dev, governs, in_subpath, osv_malicious, package_spec, scan_scope, summarize
 from supplier_metadata import collect as supplier_metadata
 from trivy_scan import database_time, trivy_counts
-from dependency_locks import generate as dependency_locks, verify_sbom
+from dependency_locks import generate as dependency_locks, projects, verify_sbom
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://mcp:demo-only-change-me@db:5432/mcp_governance")
 WORK_DIR = Path(os.getenv("INTAKE_WORK_DIR", "/work"))
@@ -125,9 +125,9 @@ def relative(path: str, root: Path) -> str:
     return path[len(prefix):] if path.startswith(prefix) else path
 
 
-def semgrep_counts(report: Path, root: Path) -> tuple[dict[str, int], list[dict]]:
+def semgrep_counts(report: Path, root: Path, in_scope=None) -> tuple[dict[str, int], list[dict], int]:
     if not report.exists():
-        return {level: 0 for level in SEVERITY_ORDER}, []
+        return {level: 0 for level in SEVERITY_ORDER}, [], 0
     document = json.loads(report.read_text(encoding="utf-8") or "{}")
     mapping = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW"}
     counts = {level: 0 for level in SEVERITY_ORDER}
@@ -135,17 +135,21 @@ def semgrep_counts(report: Path, root: Path) -> tuple[dict[str, int], list[dict]
     for item in document.get("results") or []:
         extra = item.get("extra") or {}
         severity = mapping.get(str(extra.get("severity", "INFO")).upper(), "LOW")
-        counts[severity] += 1
+        target = relative(item.get("path", ""), root)
+        scoped = in_scope is None or in_scope(target)
+        counts[severity] += scoped
         findings.append({
             "severity": severity,
             "id": item.get("check_id", "semgrep"),
             "title": (extra.get("message") or "")[:200],
-            "target": relative(item.get("path", ""), root),
+            "target": target,
+            **({} if scoped else {"out_of_scope": True}),
         })
-    return counts, findings[:200]
+    findings.sort(key=lambda f: bool(f.get("out_of_scope")))
+    return counts, findings[:200], sum(1 for f in findings if f.get("out_of_scope"))
 
 
-def gitleaks_counts(report: Path, root: Path) -> tuple[dict[str, int], list[dict]]:
+def gitleaks_counts(report: Path, root: Path, in_scope=None) -> tuple[dict[str, int], list[dict], int]:
     document = json.loads(report.read_text(encoding="utf-8"))
     if not isinstance(document, list) or any(not isinstance(item, dict) or not item.get("RuleID") for item in document):
         raise ValueError("Gitleaks 결과가 올바르지 않습니다.")
@@ -154,8 +158,13 @@ def gitleaks_counts(report: Path, root: Path) -> tuple[dict[str, int], list[dict
     findings = [{"severity": "HIGH", "id": str(item["RuleID"]), "title": str(item.get("Description") or "Secret 발견")[:200],
                  "target": relative(str(item.get("File") or ""), root), "line": item.get("StartLine")}
                 for item in document]
+    for finding in findings:
+        if in_scope is not None and not in_scope(finding["target"]):
+            finding["out_of_scope"] = True
+    findings.sort(key=lambda f: bool(f.get("out_of_scope")))
     report.write_text(json.dumps(findings, ensure_ascii=False), encoding="utf-8")
-    return {level: len(findings) if level == "HIGH" else 0 for level in SEVERITY_ORDER}, findings[:200]
+    outside = sum(1 for f in findings if f.get("out_of_scope"))
+    return {level: len(findings) - outside if level == "HIGH" else 0 for level in SEVERITY_ORDER}, findings[:200], outside
 
 
 def sbom_components(report: Path) -> int:
@@ -354,6 +363,25 @@ def malware_check(root: Path, subpath: str = "") -> dict:
     return evidence
 
 
+def request_folders(checkout: Path, repository_url: str, subpath: str) -> list[str] | None:
+    """Repository folders a request runs from: the requested folder and the monorepo packages it depends on (None = all)."""
+    sub = scan_scope(checkout, subpath, ())["path"]
+    if not sub:
+        return None
+    try:
+        found = {p.relative_to(checkout).as_posix() for p in projects(checkout, repository_url, sub)[0]} | {sub}
+    except (OSError, ValueError, KeyError, TypeError):
+        found = {sub}
+    return None if "." in found else sorted(found)
+
+
+def scope_test(folders: list[str] | None, prefix: str = ""):
+    """Finding filter for targets that are checkout paths under `prefix`. Other targets are the resolved install set and count."""
+    if folders is None:
+        return None
+    return lambda target: not target.startswith(prefix) or governs(target[len(prefix):], folders)
+
+
 def all_components(report: Path) -> list[dict]:
     """Every SBOM component, unlike the 200-item display inventory: OSV must see them all."""
     document = json.loads(report.read_text(encoding="utf-8"))
@@ -428,6 +456,10 @@ def validate(connection, request: dict) -> None:
     # Reputation lookups run beside the scanners so a slow GuardDog scan does not double the intake time.
     pool = ThreadPoolExecutor(max_workers=2)
     subpath = clean_subpath(request.get("repository_path"))
+    # Findings in sibling folders of a monorepo are kept in the reports but do not hold the request.
+    folders = request_folders(checkout, url, subpath)
+    source_prefix = "" if scan_root == checkout else "source/"
+    excluded = 0
     malware_job = pool.submit(malware_check, checkout, subpath)
     deps_job = pool.submit(deps_dev, package_spec(checkout, url, subpath))
     for name, (path, command) in scans.items():
@@ -451,9 +483,12 @@ def validate(connection, request: dict) -> None:
                     raise ValueError("Semgrep의 검사 결과가 불완전합니다.")
                 if name == "trivy" and not document.get("SchemaVersion"):
                     raise ValueError("Trivy 결과의 SchemaVersion이 없습니다.")
-                levels, findings = {"trivy": trivy_counts, "semgrep": semgrep_counts, "gitleaks": gitleaks_counts}[name](path, checkout)
-                summary = {"findings": findings, "total": sum(levels.values()),
-                           "truncated": sum(levels.values()) > len(findings)}
+                counter = {"trivy": trivy_counts, "semgrep": semgrep_counts, "gitleaks": gitleaks_counts}[name]
+                levels, findings, outside = counter(path, checkout,
+                                                    in_scope=scope_test(folders, source_prefix if name == "trivy" else ""))
+                excluded += outside
+                summary = {"findings": findings, "total": sum(levels.values()), "out_of_scope": outside,
+                           "truncated": sum(levels.values()) + outside > len(findings)}
             summary.update({"repository": owner_repo, "commit": commit})
             scanner, version = {"syft": ("Syft", "v1.51.1"), "trivy": ("Trivy", "0.74.0"),
                                 "semgrep": ("Semgrep", "1.172.0"), "gitleaks": ("Gitleaks", "8.30.1")}[name]
@@ -509,6 +544,8 @@ def validate(connection, request: dict) -> None:
         note += " · 패키지 평판 검토가 필요합니다."
     if osv.get("other_hits") and not failures:
         note += f" · 저장소의 다른 경로에서 악성 패키지 기록 {len(osv['other_hits'])}건이 있으나 신청 경로 밖이라 판정에서 제외했습니다."
+    if excluded and not failures:
+        note += f" · 신청 경로 밖에서 나온 검사 결과 {excluded}건은 판정에서 제외했습니다."
     if failures:
         note = "격리 검증 미완료 · " + " · ".join(failures)
     connection.execute(

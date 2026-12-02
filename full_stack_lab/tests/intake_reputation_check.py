@@ -231,5 +231,68 @@ class GuardDog(unittest.TestCase):
             self.assertEqual(worker.malware_check(Path(folder))["status"], "NOT_APPLICABLE")
 
 
+
+class ScannerScope(unittest.TestCase):
+    """Trivy, Semgrep and Gitleaks scan the whole checkout; findings in sibling monorepo folders must not hold the request."""
+
+    def test_sibling_folder_findings_are_kept_but_not_counted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for d in ("src/filesystem", "src/everything"):
+                (root / d).mkdir(parents=True)
+                (root / d / "package.json").write_text("{}", encoding="utf-8")
+            folders = worker.request_folders(root, "https://github.com/o/r", "src/filesystem/")
+            self.assertEqual(folders, ["src/filesystem"])
+            test = worker.scope_test(folders)
+            trivy = root / "trivy.json"
+            trivy.write_text(json.dumps({"SchemaVersion": 2, "Results": [
+                {"Target": "src/everything/package-lock.json", "Vulnerabilities": [{"VulnerabilityID": "CVE-1", "Severity": "CRITICAL"}]},
+                {"Target": "package-lock.json", "Vulnerabilities": [{"VulnerabilityID": "CVE-2", "Severity": "HIGH"}]},
+                {"Target": "src/filesystem/index.ts", "Secrets": [{"RuleID": "key", "Severity": "MEDIUM"}]}]}), encoding="utf-8")
+            counts, findings, outside = worker.trivy_counts(trivy, root, in_scope=test)
+            self.assertEqual((counts["CRITICAL"], counts["HIGH"], counts["MEDIUM"], outside), (0, 1, 1, 1))
+            self.assertEqual([f["id"] for f in findings if f.get("out_of_scope")], ["CVE-1"])
+            self.assertTrue(findings[-1].get("out_of_scope"))
+            semgrep = root / "semgrep.json"
+            semgrep.write_text(json.dumps({"results": [
+                {"check_id": "a", "path": f"{root}/src/everything/x.ts", "extra": {"severity": "ERROR"}},
+                {"check_id": "b", "path": f"{root}/src/filesystem/y.ts", "extra": {"severity": "WARNING"}}]}), encoding="utf-8")
+            counts, findings, outside = worker.semgrep_counts(semgrep, root, in_scope=test)
+            self.assertEqual((counts["HIGH"], counts["MEDIUM"], outside, findings[0]["id"]), (0, 1, 1, "b"))
+            gitleaks = root / "gitleaks.json"
+            gitleaks.write_text(json.dumps([{"RuleID": "aws", "File": f"{root}/src/everything/.env"},
+                                            {"RuleID": "gh", "File": f"{root}/.github/config"}]), encoding="utf-8")
+            counts, findings, outside = worker.gitleaks_counts(gitleaks, root, in_scope=test)
+            self.assertEqual((counts["HIGH"], outside), (0, 2))
+            stored = json.loads(gitleaks.read_text(encoding="utf-8"))
+            self.assertTrue(all(f["out_of_scope"] for f in stored))
+
+    def test_whole_repository_and_install_set_always_count(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "pkg").mkdir()
+            self.assertIsNone(worker.request_folders(root, "https://github.com/o/r", ""))
+            self.assertIsNone(worker.request_folders(root, "https://github.com/o/r", "missing/dir"))
+            self.assertIsNone(worker.scope_test(None))
+            test = worker.scope_test(["pkg"], "source/")
+            self.assertTrue(test("py311-linux/requests/METADATA"))
+            self.assertTrue(test("source/uv.lock"))
+            self.assertTrue(test("source/pkg/server.py"))
+            self.assertFalse(test("source/other/uv.lock"))
+            self.assertFalse(test("source/pkg2/a.py"))
+
+    def test_monorepo_packages_the_request_depends_on_count(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for d, needs in (("servers/app", '"mcp", "shared-lib>=1"'), ("libs/shared", ""), ("servers/other", '"mcp"')):
+                text = f'[project]\nname = "{d.rpartition("/")[2].replace("shared", "shared-lib")}"\ndependencies = [{needs}]\n'
+                (root / d).mkdir(parents=True)
+                (root / d / "pyproject.toml").write_text(text, encoding="utf-8")
+            folders = worker.request_folders(root, "https://github.com/o/r", "servers/app")
+            self.assertEqual(folders, ["libs/shared", "servers/app"])
+            test = worker.scope_test(folders)
+            self.assertTrue(test("libs/shared/x.py"))
+            self.assertFalse(test("servers/other/x.py"))
+
 if __name__ == "__main__":
     unittest.main()

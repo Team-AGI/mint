@@ -52,6 +52,13 @@ def in_subpath(path: str, subpath: str) -> bool:
     return not subpath or path == subpath or path.startswith(subpath + "/")
 
 
+def governs(path: str, folders: list[str]) -> bool:
+    """A repository file that can affect the requested folders: inside one, or directly in a folder above one
+    (a workspace lock file or manifest). Files in sibling folders cannot."""
+    parent = path.rpartition("/")[0]
+    return any(in_subpath(path, folder) or in_subpath(folder, parent) for folder in folders)
+
+
 def scan_scope(checkout: Path, subpath: str, manifests: tuple[str, ...]) -> dict:
     """Folder to check for a request: its subfolder, or the nearest parent that has a manifest when the subfolder has none."""
     sub = clean_subpath(subpath)
