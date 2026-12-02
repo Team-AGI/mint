@@ -83,9 +83,9 @@ def assess(raw: Any) -> dict[str, Any]:
     if missing or wrong:
         messages = []
         if missing:
-            messages.append("위험 등급 입력 누락: " + ", ".join(LABELS[key] for key in missing))
+            messages.append(f"위험 등급 입력 누락: {', '.join(LABELS[key] for key in missing)}")
         if wrong:
-            messages.append("위험 등급 입력 값 오류: " + ", ".join(LABELS.get(key, key) for key in wrong))
+            messages.append(f"위험 등급 입력 값 오류: {', '.join(LABELS.get(key, key) for key in wrong)}")
         return {"status": "hold", "tier": None, "score": None, "missing": missing, "invalid": wrong, "messages": messages}
     score = (sum(POINTS[key][stated[key]] for key in POINTS) + (EXTERNAL_POINTS if stated["external_transfer"] else 0)
              + _user_points(stated["users"]))
@@ -156,7 +156,8 @@ def package(stated: Any, intake: dict[str, Any]) -> list[dict[str, str]]:
     elif rule["approvers"] == 1:
         way = "관리자 1명"
     else:
-        way = f"관리자 {rule['approvers']}명" + (" 및 위험 수용 사유" if rule["reason"] == "required" else "")
+        accepted = " 및 위험 수용 사유" if rule["reason"] == "required" else ""
+        way = f"관리자 {rule['approvers']}명{accepted}"
     return [
         {"item": "처리 대상", "value": intake.get("display_name") or "—", "form": "처리 시스템"},
         {"item": "처리 목적", "value": intake.get("purpose") or "—", "form": "처리의 목적·성격"},

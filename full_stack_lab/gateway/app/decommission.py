@@ -729,8 +729,8 @@ def _judge_target(target: dict, evidence: list[dict], activity: dict, provider_c
     c4_gaps = []
     if not state_evidence:
         weak = sorted({EVIDENCE_KINDS[e["kind"]]["label"] for e in evidence if not EVIDENCE_KINDS[e["kind"]]["state"]})
-        c4_gaps.append("대상의 상태를 특정하는 증거가 없습니다."
-                       + (f" ({', '.join(weak)}은(는) 요청 처리만 증명)" if weak else ""))
+        weak_note = f" ({', '.join(weak)}은(는) 요청 처리만 증명)" if weak else ""
+        c4_gaps.append(f"대상의 상태를 특정하는 증거가 없습니다.{weak_note}")
     # C2
     c2_gaps = []
     if status not in {"REVOKED", "EXPIRED"}:

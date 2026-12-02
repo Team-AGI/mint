@@ -232,8 +232,7 @@ async def mask_payload(value: object, ignore: Ignore | None = None) -> tuple[obj
                 found.add(f["entity_type"])
     if found:
         # 유형만 남긴다(값은 남기지 않는다). 다음 보류의 원인을 원장 오류로 바로 알 수 있게.
-        raise InspectionUnavailable("결과의 키나 숫자 값에 개인정보 형태가 있어 JSON 구조를 바꾸지 않고는 가릴 수 없습니다: "
-                                    + ", ".join(sorted(set(found))))
+        raise InspectionUnavailable(f"결과의 키나 숫자 값에 개인정보 형태가 있어 JSON 구조를 바꾸지 않고는 가릴 수 없습니다: {', '.join(sorted(set(found)))}")
     # Low-entropy passwords can evade Gitleaks. Preserve assignment context for
     # Presidio's credential recognizer rather than inspect the value in isolation.
     # Only a match that crosses a synthetic "key=" prefix is a structured credential. One wholly inside a

@@ -922,7 +922,7 @@ async def issue_device(endpoint_id: str, hostname: str, platform: str, owner_tok
     """
     unknown = sorted(set(scopes) - set(DEVICE_SCOPES))
     if unknown:
-        raise ValueError("알 수 없는 장치 권한입니다: " + ", ".join(unknown))
+        raise ValueError(f"알 수 없는 장치 권한입니다: {', '.join(unknown)}")
     # An administrator may supply the key (workstation provisioning generates it
     # before the container exists); otherwise it is generated here.
     raw = enrollment_key or secrets.token_urlsafe(32)
@@ -962,7 +962,7 @@ async def authenticate_device(key: str | None, scope: str) -> dict:
         # 접두사로 후보를 좁히고 비교는 상수 시간으로 한다.
         if row["key_hash"] and hmac.compare_digest(row["key_hash"], digest):
             if scope and scope not in (row["scopes"] or []):
-                raise PermissionError("이 장치에는 " + scope + " 권한이 없습니다.")
+                raise PermissionError(f"이 장치에는 {scope} 권한이 없습니다.")
             return row
     raise PermissionError("엔드포인트 장치 자격이 유효하지 않습니다.")
 
@@ -1673,9 +1673,9 @@ async def set_scan_policy(actor: str, **fields: Any) -> dict:
             # 공인 대역 스캔은 이 저장소가 지원하지 않는다. 내부 자산 탐색과
             # 인터넷 스캔은 법적으로도 운영상으로도 다른 행위다.
             if not (network.is_private or network.is_loopback or network.is_link_local):
-                raise ValueError("내부 대역만 지정할 수 있습니다: " + str(entry))
+                raise ValueError(f"내부 대역만 지정할 수 있습니다: {entry}")
             if network.num_addresses > 4096:
-                raise ValueError("대역이 너무 넓습니다(최대 /20): " + str(entry))
+                raise ValueError(f"대역이 너무 넓습니다(최대 /20): {entry}")
     ports = fields.get("ports")
     if ports is not None and any(not (0 < int(p) < 65536) for p in ports):
         raise ValueError("포트는 1~65535 범위여야 합니다.")

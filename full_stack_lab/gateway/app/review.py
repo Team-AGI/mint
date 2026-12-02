@@ -170,7 +170,7 @@ async def intake_gate(row: dict, *, verified: bool = False, now: datetime | None
     gaps = provenance.missing(record, intake_kind="remote-endpoint" if remote else "repository",
                               source_url=(row.get("endpoint_url") if remote else row.get("repository_url")) or "")
     if gaps:
-        block("provenance-missing", "출처 정보 누락: " + ", ".join(gaps))
+        block("provenance-missing", f"출처 정보 누락: {', '.join(gaps)}")
     elif not remote and record.get("version") != row.get("commit_sha"):
         block("provenance-mismatch", "출처 커밋 불일치")
     check = provenance.verification(record)
@@ -267,10 +267,10 @@ def normalize_tool_reviews(tools: dict[str, str], reviews: dict | None, reviewer
     reviews = reviews or {}
     unreviewed = sorted(set(tools) - set(reviews))
     if unreviewed:
-        raise ValueError("범위를 심사하지 않은 도구가 있습니다: " + ", ".join(unreviewed))
+        raise ValueError(f"범위를 심사하지 않은 도구가 있습니다: {', '.join(unreviewed)}")
     extra = sorted(set(reviews) - set(tools))
     if extra:
-        raise ValueError("승인하지 않은 도구의 범위 심사입니다: " + ", ".join(extra))
+        raise ValueError(f"승인하지 않은 도구의 범위 심사입니다: {', '.join(extra)}")
     stamp = (now or datetime.now(UTC)).isoformat(timespec="seconds")
     normalized = {}
     for name, item in sorted(reviews.items()):
@@ -326,9 +326,9 @@ def check_inputs(name: str, schema: dict, inputs: list[str]) -> None:
     """POL-31: a reviewer narrows the argument set of the pinned contract; a required argument stays."""
     allowed, advertised = set(inputs), set((schema or {}).get("properties") or {})
     if allowed - advertised:
-        raise ValueError(f"{name}: 계약에 없는 입력 항목입니다: " + ", ".join(sorted(allowed - advertised)))
+        raise ValueError(f"{name}: 계약에 없는 입력 항목입니다: {', '.join(sorted(allowed - advertised))}")
     if missing := set((schema or {}).get("required") or []) - allowed:
-        raise ValueError(f"{name}: 필수 입력 항목은 뺄 수 없습니다: " + ", ".join(sorted(missing)))
+        raise ValueError(f"{name}: 필수 입력 항목은 뺄 수 없습니다: {', '.join(sorted(missing))}")
 
 
 _PINNED_TAIL = r")(:443)?([/?#]|$)"
