@@ -31,7 +31,7 @@ RUN set -eu; \
     trivy --version >/dev/null; \
     gitleaks version >/dev/null; \
     uv --version >/dev/null; \
-    /opt/guarddog/bin/guarddog --help >/dev/null; 
+    /opt/guarddog/bin/guarddog --help >/dev/null; \
     python -c "import psycopg, packaging.requirements"; \
     echo "scanner toolchain OK"
 
