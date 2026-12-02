@@ -1943,7 +1943,7 @@ function credentialsTab(data) {
     ${panel("운영자 자격", op.length ? html`<table class="data"><thead><tr><th>서비스</th><th>대상 범위</th><th>공유</th><th>보관 형태</th><th>만료</th><th>상태</th><th>마지막 사용</th></tr></thead><tbody>
       ${op.map((r) => html`<tr><td>${server(r)}</td><td>${r.shared ? "전 직원" : `지정 ${r.people}명`}</td><td>${r.shared ? chip("alert", "여러 직원이 사용") : chip("outline", "지정한 직원만")}</td>
         <td>${CREDENTIAL_STORAGE[r.storage] || r.storage}</td><td class="small">${credentialExpiry(r)}</td><td>${stateChip(r)}</td><td class="small">${r.last_used_at ? when(r.last_used_at, { year: true }) : "사용 기록 없음"}</td></tr>`)}</tbody></table>
-      <p class="small muted">기준 일수는 배포 설정(기본 ${data.max_days}일)이며 특정 제품의 관례가 아닙니다.</p>` : empty("등록된 운영자 자격 없음"), { flush: true, sub: `${op.length}건` })}
+      <p class="small muted">기준 일수는 배포 설정 UPSTREAM_CREDENTIAL_MAX_DAYS(기본 ${data.max_days}일)입니다. 기준을 넘는 자격은 서비스에서 만료가 있는 자격으로 다시 발급해 교체하십시오.</p>` : empty("등록된 운영자 자격 없음"), { flush: true, sub: `${op.length}건` })}
     ${panel("직원 연결 자격", em.length ? html`<table class="data"><thead><tr><th>서비스</th><th>직원</th><th>계정</th><th>공유</th><th>보관 형태</th><th>만료</th><th>상태</th><th>마지막 사용</th></tr></thead><tbody>
       ${em.map((r) => html`<tr><td>${server(r)}</td><td>${r.owner || "—"}</td><td>${r.account}</td><td>${chip("outline", "본인만")}</td>
         <td>${CREDENTIAL_STORAGE[r.storage] || r.storage}</td><td class="small">${credentialExpiry(r)}</td><td>${stateChip(r)}</td><td class="small">${r.last_used_at ? when(r.last_used_at, { year: true }) : "사용 기록 없음"}</td></tr>`)}</tbody></table>` : empty("연결된 직원 자격 없음"), { flush: true, sub: `${em.length}건` })}
@@ -3337,6 +3337,8 @@ const POLICY_EXCEPTION = { yes: "예외 가능", no: "예외 불가" };
 const POLICY_APPROVER = { none: "예외 심사 대상 아님", security_admin: "보안 관리자", data_owner: "자료 소유 부서" };
 const POLICY_FILTER_TEXT = { stage: ["단계", "모든 단계"], mode: ["집행 방식", "모든 집행 방식"], state: ["현재 상태", "모든 상태"],
   behavior: ["행위 범주", "모든 행위 범주"], action: ["도구 행위", "모든 도구 행위"], exception: ["예외", "예외 전체"] };
+const POLICY_TARGET = { "Tool / Resource": "도구·자원", "MCP Server": "MCP 서버", "MCP Host 및 MCP Client": "MCP 호스트·클라이언트", Agent: "에이전트" };
+const policyGroupCount = (shown, total, manual, extra, filtering) => `정책 ${shown}${filtering && shown !== total ? ` / ${total}` : ""}${manual ? ` · 수동 ${manual}` : ""}${extra ? ` · 조정 가능한 값 ${extra}` : ""}`;
 const policyApplies = (p) => (p.applies_to || []).map((a) => POLICY_ACTIONS[a]).join(" · ") || "해당 없음";
 const policyStage = (p) => POLICY_STAGES[POLICY_STAGE_ORDER[p.id.split("-")[1]]] || p.stage;
 const policyRulesOf = (p) => (p.runtime_rule_ids || []).map((id) => policyLedger.find((rule) => rule.policy_id === id)).filter(Boolean);
@@ -3390,7 +3392,12 @@ function applyPolicyFilters(expand = false) {
     row.hidden = !match || row.closest("tbody")?.dataset.collapsed === "true";
     if (match) shown.set(row.dataset.group, (shown.get(row.dataset.group) || 0) + 1);
   }
-  for (const body of document.querySelectorAll("#organization-policy-list tbody[data-group]")) body.hidden = !shown.has(body.dataset.group);
+  const filtering = Boolean(f.stage || f.mode || f.state || f.has || f.text || f.behavior || f.action || f.exception);
+  for (const body of document.querySelectorAll("#organization-policy-list tbody[data-group]")) {
+    body.hidden = !shown.has(body.dataset.group);
+    const count = body.querySelector("[data-count]");
+    if (count) count.textContent = policyGroupCount(shown.get(body.dataset.group) || 0, Number(count.dataset.total), Number(count.dataset.manual), Number(count.dataset.extra), filtering);
+  }
   const none = $("[data-list-empty=\"organization-policy-list\"]");
   if (none) none.hidden = shown.size > 0;
 }
@@ -3487,7 +3494,7 @@ ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
     const quiet = !filtering && !items.some((row) => row.p.mode === "manual" || row.state === "off" || row.counts.total > 0);
     return html`<tbody data-group="${group}" data-collapsed="${String(quiet)}" ${items.some((row) => policyMatches(rowData(row), f)) ? "" : raw("hidden")}>
       <tr class="group-row"><th colspan="7" scope="colgroup"><button class="group-toggle" type="button" data-act="policy-group" aria-expanded="${String(!quiet)}"><span class="group-name">${byBehavior ? html`<b>${behaviorName[group]}</b>` : html`<b>${items[0].p.stage}</b> ${items[0].p.group_title}`}</span>
-        <span class="muted">정책 ${items.length}${manual ? ` · 수동 ${manual}` : ""}${byBehavior ? ` · 조정 가능한 값 ${new Set(items.flatMap((row) => row.p.tunables || [])).size}` : ""}</span></button></th></tr>
+        <span class="muted" data-count data-total="${items.length}" data-manual="${manual}" data-extra="${byBehavior ? new Set(items.flatMap((row) => row.p.tunables || [])).size : 0}">${policyGroupCount(items.filter((row) => policyMatches(rowData(row), f)).length, items.length, manual, byBehavior ? new Set(items.flatMap((row) => row.p.tunables || [])).size : 0, filtering)}</span></button></th></tr>
       ${items.map((row) => { const d = rowData(row), p = row.p, rules = policyRulesOf(p);
         return html`<tr class="clickable" tabindex="0" data-act="organization-policy" data-id="${p.id}" data-policy data-group="${group}" data-stage="${d.stage}" data-mode="${d.mode}" data-state="${d.state}" data-total="${d.total}" data-text="${d.text}" data-behavior="${d.behavior}" data-applies="${d.applies}" data-exception="${d.exception}" ${policyMatches(d, f) && !quiet ? "" : raw("hidden")}>
           <td class="mono">${p.id}</td><td>${p.title}</td><td>${p.priority}</td><td>${chip(POLICY_MODE_TONE[p.mode], POLICY_MODE[p.mode])}</td>
@@ -4561,13 +4568,13 @@ const ACTIONS = {
         ${rules.length ? html`<div class="row-actions">${rules.map((rule) => html`<a class="btn sm" href="${logs(rule)}">${rule.name} <span aria-hidden="true">↗</span></a>`)}</div>` : empty("연결된 운영 규칙 없음")}` },
       { key: "rules", label: "규칙과 기능", body: html`${rules.length ? html`<div class="row-actions">${rules.map((rule) => html`<button class="btn" type="button" data-act="policy" data-id="${rule.policy_id}">${rule.name}</button>`)}</div>` : empty("운영 대응 규칙 없음")}
         ${p.mode === "structural" ? html`<p class="note">게이트웨이가 중개하지 않음</p>` : ""}` },
-      { key: "definition", label: "정책 정의", body: kv([["정책 번호", p.id], ["적용 단계", p.stage], ["정책 대상", p.name], ["우선순위", p.priority],
+      { key: "definition", label: "정책 정의", body: kv([["정책 번호", p.id], ["적용 단계", p.stage], ["정책 대상", POLICY_TARGET[p.name] || p.name], ["우선순위", p.priority],
         ...(p.behavior ? [["행위 범주", (policyEvidence.organization?.behaviors || []).find((b) => b.id === p.behavior)?.name], ["적용 도구 행위", policyApplies(p)],
           ["예외 심사", POLICY_APPROVER[p.exception]], ["시한부 예외", p.exception === "none" ? "해당 없음" : p.jit ? "지원" : "지원 안 함"]] : []),
         ["정책 내용", p.content], ["적용 조건", p.condition], ["통과 요건", p.pass_condition], ["차단 요건", p.block_condition],
         ["필요 증빙", p.required_evidence], ...(p.limitation ? [["한계", p.limitation]] : [])]) },
       ...((p.tunables || []).length ? [{ key: "tunables", label: "조정 가능한 값", body: kv((p.tunables || []).map((key) => (policyEvidence.tunables || []).find((item) => item.key === key)).filter(Boolean)
-        .map((item) => [item.name, html`<b>${item.current ?? NONE}</b><span class="sub">바꾸는 곳 ${item.where}</span><span class="sub">적용 시점 ${item.when}</span>${item.overrides?.count ? html`<span class="sub">도구별로 덮어쓴 값 ${item.overrides.count}개</span>` : ""}`])) }] : []),
+        .map((item) => [item.name, html`<dl class="tunable"><dt>현재 값</dt><dd><b>${item.current ?? NONE}</b></dd><dt>도구별로 덮어쓴 값</dt><dd>${tunableOverrides(item)}</dd><dt>바꾸는 곳</dt><dd>${item.where}</dd><dt>적용 시점</dt><dd>${item.when}</dd></dl>`])) }] : []),
       ...(p.mode === "manual" ? [{ key: "manual", label: "수동 점검", body: kv([["점검 항목", p.pass_condition || p.content], ["필요 증빙", p.required_evidence]]) }] : []),
     ]);
   },
