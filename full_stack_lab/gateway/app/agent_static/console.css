@@ -417,6 +417,10 @@ table.data.rows-32 tr.clickable:hover .chev{color:var(--brand)}
 .feed-panels .pager{padding:2px 12px}.feed-toolbar .feed-count{display:flex;gap:10px}
 .calls .col-tool{min-width:240px}.calls .col-policy{min-width:220px}.calls .col-next{min-width:260px}
 .calls .next-text{display:block;margin-bottom:4px}
+/* Each call row in a log carries a light wash of its result colour, with a bar at the start, so the result reads at a glance. */
+table.data:not(.recent-blocks) tr.tone-allow td{background:color-mix(in srgb,var(--allow-bg) 70%,transparent)}table.data:not(.recent-blocks) tr.tone-alert td{background:color-mix(in srgb,var(--alert-bg) 70%,transparent)}table.data:not(.recent-blocks) tr.tone-restrict td{background:color-mix(in srgb,var(--restrict-bg) 70%,transparent)}table.data:not(.recent-blocks) tr.tone-approval td{background:color-mix(in srgb,var(--approval-bg) 70%,transparent)}table.data:not(.recent-blocks) tr.tone-block td{background:color-mix(in srgb,var(--block-bg) 70%,transparent)}
+table.data:not(.recent-blocks) tr.tone-allow td:first-child{box-shadow:inset 3px 0 0 var(--allow)}table.data:not(.recent-blocks) tr.tone-alert td:first-child{box-shadow:inset 3px 0 0 var(--alert)}table.data:not(.recent-blocks) tr.tone-restrict td:first-child{box-shadow:inset 3px 0 0 var(--restrict)}table.data:not(.recent-blocks) tr.tone-approval td:first-child{box-shadow:inset 3px 0 0 var(--approval)}table.data:not(.recent-blocks) tr.tone-block td:first-child{box-shadow:inset 3px 0 0 var(--block)}
+table.data tr.clickable[class*="tone-"]:hover td,table.data tr.clickable[class*="tone-"]:focus td{background:var(--row-hover)}
 .kpi .foot .btn{margin-left:auto;flex:none}
 /* MCP 수명주기·사람·정책 화면 보강 */
 .inline-setting{display:inline-flex;align-items:center;gap:8px;color:var(--ink-2);font-size:14px;white-space:nowrap}

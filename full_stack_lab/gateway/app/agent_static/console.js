@@ -726,7 +726,7 @@ function componentHealth(health) {
 const decisionReason = (r) => ({ "P-RATE-003": "중복 호출 차단", "P-CONSENT-001": "이용 동의 필요" }[r.policy_id]
   || ledgerName(r.policy_id) || orgPolicyTitle(r.policy_id) || "사유 미확인");
 function decisionRow(r) {
-  return html`<tr class="clickable" tabindex="0" data-act="decision" data-id="${r.id}">
+  return html`<tr class="clickable tone-${(DECISION[r.decision] || ["none"])[0]}" tabindex="0" data-act="decision" data-id="${r.id}">
     <td class="t">${when(r.at, { seconds: true })}</td>
     <td>${decisionChip(r.decision)}${r.invalid ? chip("outline", "무효 처리") : ""}</td>
     <td class="who-cell"><b>${r.who}</b></td>
@@ -955,7 +955,7 @@ function mixBar(totals, href) {
 function dashboardRecent(m) {
   const rows = [...(m.blocked?.rows || [])].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 5);
   return panel("최근 차단", rows.length ? html`<table class="data compact recent-blocks"><thead><tr><th>시각</th><th>사용자</th><th>MCP · 도구</th><th>사유</th></tr></thead><tbody>
-    ${rows.map((r) => html`<tr class="clickable" tabindex="0" data-act="decision" data-id="${r.id}"><td class="nowrap">${when(r.at, { seconds: true })}</td><td class="cut">${r.who}</td>
+    ${rows.map((r) => html`<tr class="clickable tone-${(DECISION[r.decision] || ["none"])[0]}" tabindex="0" data-act="decision" data-id="${r.id}"><td class="nowrap">${when(r.at, { seconds: true })}</td><td class="cut">${r.who}</td>
       <td class="cut"><b>${r.server_name || r.server}</b><span class="sub mono">${breakName(r.tool)}</span></td><td class="cut">${decisionReason(r)}</td></tr>`)}</tbody></table>`
     : empty("차단된 호출 없음", { failed: !m.blocked }), { flush: true,
     end: html`<a class="btn sm" href="${dashboardHref("activity", dashboardScope(m.r.since, m.r.until, m.server, { decision: "Block" }))}">호출 기록 <span aria-hidden="true">↗</span></a>` });
@@ -1275,7 +1275,7 @@ const nextCell = (r) => {
 const callRow = (r) => {
   const run = executionView(r);
   if (viewer.admin) {
-    return html`<tr class="clickable" tabindex="0" data-act="decision" data-id="${r.id}">
+    return html`<tr class="clickable tone-${(DECISION[r.decision] || ["none"])[0]}" tabindex="0" data-act="decision" data-id="${r.id}">
     <td class="nowrap">${when(r.at, { seconds: true })}</td>
     <td class="cut"><b>${r.who}</b>${r.workstation ? html`<span class="sub mono">${r.workstation}</span>` : ""}</td>
     <td><b>${r.server_name || r.server}</b><span class="sub mono">${breakName(r.tool)}</span></td>
@@ -1283,7 +1283,7 @@ const callRow = (r) => {
       ${["Block", "Alert", "Approval"].includes(r.decision) && r.policy_id ? html`<span class="sub">${decisionReason(r)}</span>` : ""}</td>
     <td class="chev" aria-hidden="true">›</td></tr>`;
   }
-  return html`<tr class="clickable" tabindex="0" data-act="decision" data-id="${r.id}">
+  return html`<tr class="clickable tone-${(DECISION[r.decision] || ["none"])[0]}" tabindex="0" data-act="decision" data-id="${r.id}">
     <td class="nowrap">${when(r.at, { seconds: true })}</td><td>${decisionChip(r.decision)}${r.invalid ? chip("outline", "무효 처리") : ""}</td>
     <td><b>${r.server_name || r.server}</b><span class="sub mono">${breakName(r.tool)}</span></td><td>${nextCell(r)}</td>
     <td class="nowrap">${chip(run.tone, run.unknown ? html`<span aria-hidden="true">!</span> ${run.label}` : run.label)}</td><td class="chev" aria-hidden="true">›</td></tr>`;
@@ -1699,7 +1699,7 @@ async function showServer(id) {
           <td>${Object.entries(g.tools || {}).map(([tool, action]) => html`<span class="sub"><code>${tool}</code>${ACTION[action] ? ` / ${ACTION[action]}` : ""}</span>`)}</td><td class="nowrap">${when(g.valid_until)}</td></tr>`)}</tbody></table>` : ""}</div>` },
     { key: "records", label: "기록", body: html`<div class="stack">
       ${panel("최근 호출", calls?.rows?.length ? html`<table class="data compact"><thead><tr><th>시각</th><th>사용자</th><th>도구</th><th>결과</th></tr></thead><tbody>
-        ${calls.rows.map((r) => html`<tr class="clickable" tabindex="0" data-act="decision" data-id="${r.id}"><td class="nowrap">${when(r.at, { seconds: true })}</td><td class="cut">${r.who}</td>
+        ${calls.rows.map((r) => html`<tr class="clickable tone-${(DECISION[r.decision] || ["none"])[0]}" tabindex="0" data-act="decision" data-id="${r.id}"><td class="nowrap">${when(r.at, { seconds: true })}</td><td class="cut">${r.who}</td>
           <td><code>${breakName(r.tool)}</code></td><td>${chip(...(DECISION[r.decision] || ["", r.decision]))}${r.decision === "Allow" ? "" : html`<span class="sub">${decisionReason(r)}</span>`}</td></tr>`)}</tbody></table>` : empty("호출 기록 없음", { failed: !calls }),
         { flush: true, end: html`<a class="btn sm" href="#/activity?${new URLSearchParams({ event_kind: "tools/call", source: "business", server: id })}">호출 전체 보기</a>` })}
       ${panel("변경 이력", changes.length ? html`<table class="data compact"><thead><tr><th>시각</th><th>구분</th><th>처리자</th><th>결과</th></tr></thead><tbody>
@@ -2126,7 +2126,7 @@ async function showPerson(id) {
       ${pcs.map((p) => html`<tr class="clickable" tabindex="0" data-act="endpoint-device" data-id="${p.endpoint_id}"><td>${p.hostname || "—"} <span class="muted small">${osName(p.platform)}</span></td>
         <td>${endpointState(p)}</td><td class="small nowrap">${reportCell(p)}</td><td class="num muted" aria-hidden="true">›</td></tr>`)}</tbody></table>` : empty("등록된 엔드포인트 없음") },
     { key: "calls", label: "최근 호출", n: recent ? calls.length : undefined, body: !recent ? empty("", { failed: true }) : html`${calls.length ? html`<table class="data"><thead><tr><th>시각</th><th>서버 · 도구</th><th>결과</th></tr></thead><tbody>
-      ${calls.map((r) => html`<tr class="clickable" tabindex="0" data-act="decision" data-id="${r.id}"><td class="nowrap">${when(r.at, { seconds: true })}</td>
+      ${calls.map((r) => html`<tr class="clickable tone-${(DECISION[r.decision] || ["none"])[0]}" tabindex="0" data-act="decision" data-id="${r.id}"><td class="nowrap">${when(r.at, { seconds: true })}</td>
         <td><b>${r.server_name || r.server}</b><span class="sub mono">${breakName(r.tool)}</span></td><td>${decisionChip(r.decision)}</td></tr>`)}</tbody></table>` : empty("호출 없음")}
       <div class="row-actions"><a class="btn sm" href="#/activity?${new URLSearchParams({ person: a.display_name })}">호출 전체 보기</a></div>` },
     { key: "limits", label: "이용 제한", n: limits.filter((x) => !x.resumed_at).length || undefined, body: limits.length ? html`<table class="data"><thead><tr><th>서버</th><th>사유</th><th>중지</th><th>상태</th><th></th></tr></thead><tbody>
