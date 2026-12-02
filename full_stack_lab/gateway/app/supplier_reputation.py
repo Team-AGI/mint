@@ -165,6 +165,6 @@ def investigate_sync(endpoint: str = "", repository_url: str = "") -> dict:
 
 async def investigate(endpoint: str = "", repository_url: str = "") -> dict:
     try:
-        return await asyncio.wait_for(asyncio.to_thread(investigate_sync, endpoint, repository_url), timeout=4 * TIMEOUT)
+        return await asyncio.wait_for(asyncio.to_thread(investigate_sync, endpoint, repository_url), timeout=8)
     except Exception:  # noqa: BLE001
         return {"grade": "unknown", "reasons": ["LOOKUP_FAILED"], "signals": {}, "checked_at": datetime.now(UTC).isoformat(timespec="seconds")}
