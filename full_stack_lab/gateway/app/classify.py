@@ -312,7 +312,8 @@ def host_category(raw_host: str) -> str:
 
 
 # An argument named like an address is where a console-registered server will reach.
-ADDRESS_ARG = re.compile(r"(?:^|_)(?:url|uri|href|link|endpoint)s?$", re.I)
+# snake_case, kebab-case and camelCase names: url, target_url, callback-uri, imageUrl, webhookURL (not `curl`).
+ADDRESS_ARG = re.compile(r"(?:(?:^|[_-])(?i:url|uri|href|link|endpoint)|(?<=[a-z0-9])(?:Url|URL|Uri|URI|Href|Link|Endpoint))(?i:s)?$")
 
 
 def address_arguments(args: dict, depth: int = 0) -> list[str]:

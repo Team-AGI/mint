@@ -59,10 +59,19 @@ def server_id(row: dict) -> str:
     return f"{slug}-{str(row['id']).replace('-', '')[:8]}"
 
 
+EXEC_WORD = re.compile(r"^(?:command|cmd$|script|shell|exec|javascript)")
+
+
+def arg_words(name: str) -> list[str]:
+    """Words of an argument name split at _, -, spaces and camelCase: `shellCommand` -> shell, command."""
+    return [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+", str(name))]
+
+
 def action(tool: dict) -> str:
     hints = {k.replace("_", "").lower(): v for k, v in (tool.get("annotations") or {}).items()}
-    arguments = " ".join((tool.get("input_schema") or {}).get("properties") or {})
-    if hints.get("destructivehint") is True or re.search(r"command|script|shell|exec", arguments, re.I):
+    names = (tool.get("input_schema") or {}).get("properties") or {}
+    # Whole words only: `description` or `transcript` is not a script argument.
+    if hints.get("destructivehint") is True or any(EXEC_WORD.match(w) for n in names for w in arg_words(n)):
         return "x"
     if tool.get("suggested") in {"r", "w", "x"}:
         return tool["suggested"]
