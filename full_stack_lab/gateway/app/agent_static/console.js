@@ -855,15 +855,15 @@ async function dashboardModel(query, options = {}) {
   const r = dashboardRange(query), server = query.get("server") || "";
   const range = (since, until) => dashboardScope(since, until, server);
   const soft = (promise) => promise.catch(() => null);
-  const [o, pl, inventory, cur, prev, blocked, health, alerts, previousAlerts, ledger, delivery, queue] = await Promise.all([
+  const [o, pl, inventory, cur, prev, blocked, health, alerts, previousAlerts, ledger, delivery, queue, credentials] = await Promise.all([
     gw("overview", options), planes(), gw("endpoint/inventory", options),
     soft(gw(`activity/analysis?${range(r.since, r.until)}`, options)),
     soft(gw(`activity/analysis?${range(r.previousSince, r.previousUntil)}&series_only=true`, options)),
     gw(`activity?${dashboardScope(r.since, r.until, server, { decision: "Block", limit: 10 })}`, options),
     soft(gw("health", options)), soft(gw(`audit/alerts?${new URLSearchParams({ limit: 6, since: r.since.toISOString(), until: r.until.toISOString() })}`, options)),
     soft(gw(`audit/alerts?${new URLSearchParams({ limit: 1, since: r.previousSince.toISOString(), until: r.previousUntil.toISOString() })}`, options)),
-    soft(gw("policy/ledger", options)), soft(gw("audit/siem", options)), soft(loadInbox(inboxContext()))]);
-  return { r, server, o, pl, inventory, cur, prev, blocked, health, alerts, previousAlerts, ledger, delivery, queue };
+    soft(gw("policy/ledger", options)), soft(gw("audit/siem", options)), soft(loadInbox(inboxContext())), soft(gw("ops/credentials", options))]);
+  return { r, server, o, pl, inventory, cur, prev, blocked, health, alerts, previousAlerts, ledger, delivery, queue, credentials };
 }
 
 function dashboardTotals(data) {
@@ -1026,7 +1026,7 @@ function credentialChips(c) {
 function dashboardStatus(m) {
   const health = componentHealth(m.health);
   const deployment = m.ledger?.deployment;
-  return html`${m.o.enforcement === "enforce" ? "" : modeChip(m.o.enforcement)}${String(health).includes("확인 필요") ? health : ""}${deliveryChip(m.alerts?.delivery)}${credentialChips(m.health?.credentials)}${deployment?.rules_match === true && deployment?.data_match === true ? "" : engineChip(deployment)}`;
+  return html`${m.o.enforcement === "enforce" ? "" : modeChip(m.o.enforcement)}${String(health).includes("확인 필요") ? health : ""}${deliveryChip(m.alerts?.delivery)}${credentialChips(m.credentials)}${deployment?.rules_match === true && deployment?.data_match === true ? "" : engineChip(deployment)}`;
 }
 
 function dashboardBar(m) {
@@ -2826,7 +2826,7 @@ function reputationView(evidence) {
       ["발행 이력 조회", html`${lookup(dep.status)}${dep.error ? html`<span class="sub mono">${dep.error}</span>` : ""}`],
     ])}
     ${hits.length ? html`<table class="data"><thead><tr><th>구성요소</th><th>판본</th><th>기록</th></tr></thead>
-      <tbody>${hits.map((h) => html`<tr><td>${h.package}</td><td>${h.version || "—"}</td><td class="mono small">${h.id}</td></tr>`)}</tbody></table>` : ""}
+      <tbody>${hits.map((h) => html`<tr><td>${h.package}</td><td>${h.version || "—"}</td><td class="mono small">${h.id}${h.unverified ? html`<span class="sub">상세 확인 실패 · 일치로 유지</span>` : ""}</td></tr>`)}</tbody></table>` : ""}
     ${found.length ? html`<table class="data"><thead><tr><th>규칙</th><th>위치</th><th>비고</th></tr></thead>
       <tbody>${found.map((f) => html`<tr><td>${f.rule}</td><td class="mono small">${(f.locations || []).join(", ") || "—"}</td><td>${f.test_only ? "시험 파일에서만" : f.capability ? "기능 표지" : "—"}</td></tr>`)}</tbody></table>` : ""}
   </div>`;

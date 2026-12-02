@@ -483,8 +483,7 @@ async def _compute_health() -> dict:
             # Upstream state is reported, not required: one server in DRIFT must not
             # make the control point "unhealthy" - that is the Gateway doing its job.
             "mcp_servers": {"ready": sum(1 for v in servers.values() if v == "READY"),
-                            "total": len(servers), "status": servers},
-            **({"credentials": found} if (found := credential_inventory.warnings()) else {})}
+                            "total": len(servers), "status": servers}}
 
 
 @app.get("/api/state")

@@ -26,6 +26,7 @@ export const EN = {
   "환경 변수 {}에 비밀 값으로 보이는 내용이 있습니다.": "Environment variables {1} contain values that look like secrets.",
   "승인하면 신청 기록과 직원 PC의 실행 명세에 평문으로 남습니다. 서비스가 허용하면 값을 넣지 않고 서비스 자체 인증을 쓰십시오.": "If approved, they stay in plaintext in the request record and in the run specification on the employee PC. If the service allows it, leave the value out and use the service's own sign-in.",
   "시한부 예외": "Time-bound exception",
+  "상세 확인 실패 · 일치로 유지": "Detail lookup failed · kept as a match",
   "예외": "Exceptions",
   "서버 · 도구": "Server · Tool",
   "문서 수 한도": "Document limit",

@@ -1210,8 +1210,7 @@ async def ready():
     return {"status": "ready" if gateway_ok and consistent else "not_ready", "gateway": gateway_ok,
             "build": {"console": build_info(), "gateway": gateway.get("build"), "consistent": consistent},
             "policy": gateway.get("policy"),
-            "identity": "synthetic-oauth2", "llm_gateway": llm,
-            **({"credentials": gateway["credentials"]} if gateway.get("credentials") else {})}
+            "identity": "synthetic-oauth2", "llm_gateway": llm}
 
 
 async def gateway_proxy(path: str, authorization: str | None, method: str = "GET",
