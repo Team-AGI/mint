@@ -156,7 +156,7 @@ table.call-table{min-width:900px}table.call-table td:nth-child(2){min-width:140p
 table.call-table td:nth-child(4){min-width:200px;max-width:360px}table.call-table td:last-child{min-width:150px}
 .outcome-axes{display:grid;gap:6px;min-width:290px}.outcome-axes .row-actions{flex-wrap:nowrap;justify-content:space-between}.outcome-axes .row-actions>span:first-child{white-space:nowrap;color:var(--ink-2)}
 .num{text-align:right;font-variant-numeric:tabular-nums}.muted{color:var(--ink-3)}.small{font-size:12.5px}.nowrap{white-space:nowrap;font-variant-numeric:tabular-nums}
-table.data .address,table.data .hash{word-break:normal;overflow-wrap:anywhere}
+table.data .address,table.data .hash,table.data code{word-break:normal;overflow-wrap:anywhere}
 table.data .chip{word-break:keep-all;overflow-wrap:normal}
 details.panel>summary{padding:16px 20px;cursor:pointer;font-weight:600}
 #catalog-results{overflow-x:auto;overscroll-behavior-x:contain}

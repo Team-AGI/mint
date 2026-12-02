@@ -2473,7 +2473,7 @@ export const EN = {
   "만료 {}": "Expires {1}",
   "읽기 도구 {}개 · 사후 검토 필요": "{1} read tool(s) · Post-approval review needed",
   "임시 승인 · 사후 검토": "Provisional approval · Post-approval review",
-  "사전 승인한 원격 MCP를 신청자 본인에게 먼저 열고 관리자가 나중에 검토합니다. 사전 승인한 읽기 도구만, 정한 기간 동안 열립니다.": "A remote MCP you pre-approved is opened first for the applicant alone, and an administrator reviews it afterwards. Only the pre-approved read tools open, for the period you set.",
+  "사전 승인한 원격 MCP 중 공급자 평판이 높고 도구 설명 검사를 통과한 것을 신청자 본인에게 먼저 열고 관리자가 나중에 검토합니다. 사전 승인한 읽기 도구만, 정한 기간 동안 열립니다.": "A pre-approved remote MCP whose supplier reputation is high and whose tool descriptions pass the check is opened first for the applicant and reviewed by an administrator later. Only the pre-approved read tools open, for the set period.",
   "끔": "Off",
   "켬": "On",
   "읽기 도구": "Read tools",

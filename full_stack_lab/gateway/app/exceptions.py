@@ -107,9 +107,10 @@ async def revoke(admin: dict, exception_id: str, reason: str) -> bool:
 
 async def listing(state: str) -> list[dict]:
     live_now = "revoked_at IS NULL AND ends_at > now()"
-    return await db.fetch_all(
+    rows = await db.fetch_all(
         f"""SELECT e.id, e.policy_id, p.user_id, p.display_name, a.display_name AS approver_name, e.server_id, e.tool, e.terms, e.reason, e.approved_by,
                    e.approver_role, e.solo_forced, e.starts_at, e.ends_at, e.revoked_at, e.revoked_by, e.revoked_reason,
                    (SELECT count(*) FROM decisions d WHERE d.exception_id = e.id::text) AS calls
               FROM policy_exceptions e JOIN principals p ON p.token = e.user_token LEFT JOIN principals a ON a.token = e.approved_by
              WHERE {'' if state == 'active' else 'NOT '}({live_now}) ORDER BY e.starts_at DESC LIMIT 200""")
+    return [{**row, "server_name": (registry.server(row["server_id"]) or {}).get("display_name") or row["server_id"]} for row in rows]

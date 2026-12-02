@@ -1349,7 +1349,7 @@ ROUTES.activity = async (arg, tab, query) => {
   const [toolData, ledger, siem, alertData, incidentData, retention, recipients] = viewer.admin ? await Promise.all([gw("endpoint/tool-events?limit=100").catch(() => null),
     gw("policy/ledger").catch(() => null), gw("audit/siem").catch(() => null), gw(`audit/alerts?${alertQuery}`).catch(() => null),
     gw("audit/incidents").catch(() => null), gw("audit/retention").catch(() => null), gw("ops/alert-recipients").catch(() => null)]) : [null, null, null, null, null, null, null];
-  if (ledger) policyLedger = ledger.policies || [];
+  if (ledger) { policyLedger = ledger.policies || []; organizationPolicies = ledger.organization?.policies || organizationPolicies; }
   loadedAlerts = alertData?.alerts || [];
   const servers = viewer.admin ? feed.servers : [...new Set(feed.rows.map((r) => r.server))].sort();
   const option = (value, label, cur) => html`<option value="${value}" ${value === cur ? raw("selected") : ""}>${label}</option>`;
@@ -1637,11 +1637,11 @@ ROUTES.servers = async (id, tab, query) => {
                 <select data-registry-export aria-label="도입 승인 등록부 내보내기"><option value="">내보내기</option><option value="csv">CSV</option><option value="json">JSON</option></select></div>` }) },
         { key: "tools", label: "도구·권한", n: reg.tools.length, body: html`<div class="stack">
           ${panel("도구", html`<table class="data"><thead><tr><th>서버</th><th>도구</th><th>행위</th><th>상태</th></tr></thead><tbody>
-            ${tools.map((t) => html`<tr><td class="mono">${t.server_id}</td><td><code>${t.name}</code></td>
+            ${tools.map((t) => html`<tr><td>${reg.servers.find((s) => s.id === t.server_id)?.display_name || t.server_id}<span class="sub mono">${t.server_id}</span></td><td><code>${t.name}</code></td>
               <td>${chip({ r: "allow", w: "alert", x: "block" }[t.action] || "", ACTION[t.action] || t.action)}</td>
               <td>${!t.enabled ? chip("outline", "미승인") : t.contract_ok ? chip("allow", "계약 일치") : chip("alert", "계약 불일치")}</td></tr>`)}
             </tbody></table>${tools.length ? "" : empty("등록된 도구 없음")}`, { flush: true, sub: `${tools.length}개`,
-            tools: html`<select data-act-change="tool-filter" aria-label="서버">${option("", "모든 서버")}${reg.servers.map((s) => option(s.id, s.id))}</select>` })}
+            tools: html`<select data-act-change="tool-filter" aria-label="서버">${option("", "모든 서버")}${reg.servers.map((s) => option(s.id, s.display_name || s.id))}</select>` })}
           ${panel("접근 권한", matrix.capabilities.length + matrix.runtime_envelopes.length ? html`<table class="data"><thead><tr><th>권한</th><th>출처</th><th>사용자</th><th>서버</th><th>허용 행위</th><th>허용 자원</th><th>허용 도구</th><th>만료</th></tr></thead><tbody>
           ${matrix.capabilities.map((g) => html`<tr><td><code>${g.id}</code></td><td>개별 접근 권한</td><td>${audienceText(g.principals)}</td><td>${(g.servers || []).join(", ") || "—"}</td>
             <td>${Object.keys(g.server_actions || {}).length ? (g.servers || []).map((server) => html`<span class="sub">${server}: ${actions(g.server_actions[server] || g.actions) || "—"}</span>`) : actions(g.actions) || "—"}</td>
@@ -2481,7 +2481,7 @@ const preapprovalOption = (value, label, cur) => html`<option value="${value}" $
 function preapprovalTab(settings, list) {
   const rows = list?.preapprovals || [];
   const body = !settings || !list ? empty("", { failed: true }) : html`<div class="stack">
-    ${panel("임시 승인", html`<p class="small muted">사전 승인한 원격 MCP를 신청자 본인에게 먼저 열고 관리자가 나중에 검토합니다. 사전 승인한 읽기 도구만, 정한 기간 동안 열립니다.</p>
+    ${panel("임시 승인", html`<p class="small muted">사전 승인한 원격 MCP 중 공급자 평판이 높고 도구 설명 검사를 통과한 것을 신청자 본인에게 먼저 열고 관리자가 나중에 검토합니다. 사전 승인한 읽기 도구만, 정한 기간 동안 열립니다.</p>
       <label class="inline-setting">사용<select data-act-change="provisional-toggle" aria-label="임시 승인 사용">${preapprovalOption("off", "끔", settings.enabled ? "on" : "off")}${preapprovalOption("on", "켬", settings.enabled ? "on" : "off")}</select></label>`)}
     ${panel("사전 승인 추가", html`<div class="stack form" data-preapproval>
       <label>MCP 주소<input name="endpoint" type="url" maxlength="500" placeholder="https://…/mcp" /></label>
@@ -3246,7 +3246,7 @@ function showTarget(id) {
 }
 
 let policyLedger = [];
-const policyLabel = (id) => policyLedger.find((row) => row.policy_id === id)?.name || id || "—";
+const policyLabel = (id) => policyLedger.find((row) => row.policy_id === id)?.name || organizationPolicies.find((p) => p.id === id)?.title || id || "—";
 let loadedAlerts = [];
 function alertGroups(alerts) {
   const groups = new Map();
@@ -3389,7 +3389,7 @@ function exceptionLeft(row) {
 }
 function exceptionRows(rows, active) {
   return rows.map((row) => html`<tr><td><b>${row.display_name || row.user_id}</b></td>
-    <td>${row.server_id}<span class="sub mono">${row.tool}</span></td>
+    <td>${row.server_name || row.server_id}<span class="sub mono">${row.tool}</span></td>
     <td class="num">${row.base_limit.toLocaleString()} → ${row.terms.window_document_limit.toLocaleString()}</td>
     <td>${active ? exceptionLeft(row) : row.revoked_at ? html`회수됨<span class="sub">${when(row.revoked_at)}</span>` : html`기간 종료<span class="sub">${when(row.ends_at)}</span>`}</td>
     <td>${row.approver_name || row.approved_by}<span class="sub">${EXCEPTION_ROLE[row.approver_role] || row.approver_role}${row.solo_forced ? " · root 강제 집행" : ""}</span></td>

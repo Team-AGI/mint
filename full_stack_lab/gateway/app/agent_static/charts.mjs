@@ -97,11 +97,12 @@ export function redrawAll() {
 
 export function stacked(categories, series, { horizontal = false, onClick, grouped = false, unit = "" } = {}) {
   const cat = axis({ type: "category", data: categories,
-    axisLabel: { color: css("--ink-2"), fontSize: 12.5, ...(horizontal ? { width: 160, overflow: "truncate" } : {}) } });
+    axisLabel: { color: css("--ink-2"), fontSize: 12.5, ...(horizontal ? { width: 160, overflow: "truncate", interval: 0 } : {}) } });
   const val = axis({ type: "value", minInterval: 1 });
   const valueFormatter = unit ? (v) => (v == null ? "—" : `${Math.round(v * 10) / 10} ${unit}`) : undefined;
   return {
     tooltip: { ...base().tooltip, trigger: "axis", axisPointer: { type: "shadow" }, ...(valueFormatter ? { valueFormatter } : {}) },
+    grid: { ...base().grid, left: 12, right: 32 },
     xAxis: horizontal ? val : cat,
     yAxis: horizontal ? { ...cat, inverse: true } : val,
     series: series.map((s) => ({
@@ -134,10 +135,10 @@ export function bars(items, { unit = "건", tone = "--s-brand", onClick, labelWi
   return {
     legend: { show: false },
     tooltip: { ...base().tooltip, trigger: "axis", axisPointer: { type: "shadow" } },
-    grid: { ...base().grid, top: 8, right: 40 },
+    grid: { ...base().grid, top: 8, left: 12, right: 44 },
     xAxis: axis({ type: "value", minInterval: 1 }),
     yAxis: axis({ type: "category", data: items.map((i) => i.name), inverse: true,
-      axisLabel: { color: css("--ink-2"), fontSize: 12.5, width: labelWidth, overflow: wrap ? "break" : "truncate" } }),
+      axisLabel: { color: css("--ink-2"), fontSize: 12.5, width: labelWidth, overflow: wrap ? "break" : "truncate", interval: 0 } }),
     series: [{ type: "bar", barMaxWidth: 20, data: items.map((i) => ({ value: i.value, itemStyle: { color: i.color || css(tone), borderRadius: [0, 3, 3, 0] } })),
       label: { show: true, position: "right", color: css("--ink-2"), formatter: `{c}${unit}` } }],
     onClick,
