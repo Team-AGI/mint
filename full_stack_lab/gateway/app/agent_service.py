@@ -30,7 +30,7 @@ from pydantic import Field, field_validator
 from psycopg.types.json import Jsonb
 
 from . import artifact_provenance, connections, consent, db, idp, oidc, provenance, registry, review, upstream, user_credentials
-from . import intake_proposal, local_jobs, residency, risk_tier, sbom_impact, self_confirm, supplier_assurance
+from . import intake_proposal, local_jobs, residency, risk_tier, sbom_impact, self_confirm, supplier_assurance, supplier_reputation
 from .release import build_info
 from .system_metrics import SystemMetrics
 from .agent_contract import (ACCOUNT_STATUS_REASON, CONSOLE_SCOPE, StrictModel, ResidencyFields, ToolReview, authenticate,
@@ -1307,7 +1307,7 @@ def provisional_state(row: dict) -> dict | None:
     live = (row.get("status") == "APPROVED" and datetime.fromisoformat(until) > datetime.now(UTC)
             and (row.get("registered_status") or "") not in {"DISABLED"})
     return {"open": live, "valid_until": until, "tools": marker.get("tools") or [], "deferred": marker.get("deferred") or [],
-            "executed_by": marker.get("executed_by"), "registered": bool(row.get("registered_server_id"))}
+            "supplier_grade": marker.get("supplier_grade"), "executed_by": marker.get("executed_by"), "registered": bool(row.get("registered_server_id"))}
 
 
 async def with_risk(rows: list[dict], counted: bool = False) -> list[dict]:
@@ -1544,6 +1544,8 @@ async def create_mcp_request(request: McpIntake, authorization: str | None = Hea
             "server_name": found.get("server_name"), "version": found.get("version"), "catalog_hash": found.get("catalog_hash"),
             "collected_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "tools": [t for t in found["tools"] if t["name"] in set(request.requested_tools)]}}
+    if endpoint or repository_url:
+        collected["supplier_reputation"] = await supplier_reputation.investigate(endpoint=endpoint or "", repository_url=repository_url)
     # Submitting is the applicant's own consent to use this service for this purpose; it is recorded as
     # such, apart from the operator approval that may follow.
     async with db.transaction() as connection:
@@ -1583,6 +1585,10 @@ async def create_mcp_request(request: McpIntake, authorization: str | None = Hea
                                + (f" · {until}까지" if until else "") + "."
                                + (f" 정식 승인 뒤 열리는 도구는 {len(later)}개입니다." if later else "")
                                + " 관리자가 사후 검토합니다."}
+        later = {"supplier-unknown": "공급자 평판을 확인하지 못해 관리자 승인을 기다립니다.",
+                 "supplier-reputation": "공급자 평판이 ‘높음’이 아니어서 관리자 승인을 기다립니다."}.get(opened.get("reason"))
+        if later:
+            return {"request": row, "provisional": opened, "message": f"신청했습니다. {later}"}
     return {"request": row, "message": "신청했습니다."}
 
 

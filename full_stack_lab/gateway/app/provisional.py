@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from psycopg.types.json import Jsonb
 
-from . import alert_store, db, intake_proposal, provenance, registry, review, risk_tier
+from . import alert_store, db, intake_proposal, provenance, registry, review, risk_tier, supplier_reputation
 from .agent_contract import ToolReview
 from .contract import canonical_hash
 
@@ -34,6 +34,8 @@ REASONS = {
     "tool-warnings": "도구 설명 검사에서 확인할 문구가 있습니다.",
     "data-class": "데이터 등급이 공개 또는 내부가 아닙니다.",
     "risk-tier": "위험 등급이 보통을 넘습니다.",
+    "supplier-unknown": "공급자 평판을 확인하지 못해 관리자 승인을 기다립니다.",
+    "supplier-reputation": "공급자 평판이 ‘높음’이 아니어서 관리자 승인을 기다립니다.",
     "same-person": "신청자가 사전 승인 목록을 만든 관리자와 같습니다.",
 }
 
@@ -52,6 +54,8 @@ def eligibility(facts: dict) -> str | None:
         ("contract-changed", get("hash_matches")),
         ("tools-outside", get("tools_preapproved")),
         ("tool-warnings", facts.get("warnings", 0) == 0),
+        ("supplier-unknown", get("supplier_known")),
+        ("supplier-reputation", get("supplier_trusted")),
         ("data-class", facts.get("data_class", "public") in DATA_CLASSES),
         ("risk-tier", facts.get("tier", "low") in TIERS),
         ("same-person", not facts.get("same_person", False)),
@@ -206,6 +210,8 @@ async def activate(intake_id: uuid.UUID, caller: str) -> dict:
     plan = _plan(row, pre, found, row["department"], opened)
     facts.update(warnings=sum(len(t.get("warnings") or []) for t in plan["tools"]), data_class=plan["risk_input"]["data_class"],
                  tier=plan["assessed"].get("tier"), same_person=await review.same_person(row["submitted_by"], pre["created_by"]))
+    supplier = (row["evidence"] or {}).get("supplier_reputation") or await supplier_reputation.investigate(endpoint=row["endpoint_url"])
+    facts.update(supplier_known=supplier["grade"] != "unknown", supplier_trusted=supplier["grade"] == "trusted")
     if reason := eligibility(facts):
         return {"outcome": "skipped", "reason": reason}
     now = datetime.now(UTC)
@@ -221,7 +227,8 @@ async def activate(intake_id: uuid.UUID, caller: str) -> dict:
                    "approvers": [pre["created_by"]], "written_reason": False, "solo_mode": False, "solo_operator": False}
     marker = {"preapproval_id": pre["id"], "preapproved_by": pre["created_by"], "preapproved_at": pre["created_at"].isoformat(),
               "executed_by": ACTOR, "executed_at": now.isoformat(), "valid_until": valid_until, "valid_days": pre["valid_days"],
-              "tools": plan["names"], "deferred": sorted(names - set(opened)), "catalog_hash": found["catalog_hash"]}
+              "tools": plan["names"], "deferred": sorted(names - set(opened)), "catalog_hash": found["catalog_hash"],
+              "supplier_grade": supplier["grade"]}
     source = {"kind": "provider-hosted", "source_url": row["endpoint_url"], "version": found["version"], "version_immutable": False,
               "license": {"spdx": None, "applicable": False},
               "artifact": {"applicable": False, "reason": provenance.NOT_APPLICABLE, "endpoint": row["endpoint_url"]},

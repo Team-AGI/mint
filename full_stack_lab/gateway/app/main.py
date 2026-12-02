@@ -42,7 +42,7 @@ from .agent_contract import CONSOLE_SCOPE, ResidencyFields, ToolReview, authenti
 from .release import build_info, policy_info
 from . import exceptions as policy_exceptions
 from . import organization_policy
-from . import activity, alert_delivery, audit, incidents, provisional, registry, residency, retention, review, risk_tier, siem, supplier_assurance, tool_sunset, vuln_scan
+from . import activity, alert_delivery, audit, incidents, provisional, registry, residency, retention, review, risk_tier, siem, supplier_assurance, supplier_reputation, tool_sunset, vuln_scan
 
 AGENT_SERVICE_URL = os.getenv("AGENT_SERVICE_URL", "http://agent-service:8000")
 # "오늘" is the operator's day. The DB session runs in UTC, so date_trunc('day', now())
@@ -1095,8 +1095,11 @@ class RegistryRegister(ResidencyFields):
 async def registry_discover(request: RegistryDiscover, user: dict = Depends(admin_caller)) -> dict:
     """등록 전 검토용: 엔드포인트가 지금 광고하는 도구와 그 계약 해시. 아무것도 기록하지 않는다."""
     try:
-        return await core.discover_for_registration(request.endpoint, request.local and request.local.model_dump(),
-                                                    request.intake_id)
+        found = await core.discover_for_registration(request.endpoint, request.local and request.local.model_dump(),
+                                                     request.intake_id)
+        if not request.local and request.endpoint.startswith("https://"):
+            found["supplier_reputation"] = await supplier_reputation.investigate(endpoint=request.endpoint)
+        return found
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
