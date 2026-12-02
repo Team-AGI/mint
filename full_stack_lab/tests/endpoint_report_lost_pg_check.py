@@ -3,10 +3,15 @@ from __future__ import annotations
 
 import json
 import secrets
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
-from app import alert_delivery, audit, db, endpoint_plane, idp, ops_response
+import jwt
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from app import agent_contract, alert_delivery, audit, db, endpoint_plane, idp, main as gateway_main, ops_response
 from psycopg.types.json import Jsonb
-from termination_lab_support import Checks, add_principal, apply_schema, run
+from termination_lab_support import Checks, add_principal, apply_schema, run, signing_keys
 
 CHECKS = Checks("endpoint report lost alert")
 OWNER = "d5-owner"
@@ -114,10 +119,69 @@ async def scenarios() -> None:
     print(json.dumps({"alerts": len(mine)}), flush=True)
 
 
+async def expired_token_requests() -> None:
+    def token(device: str, key=None, age_seconds: int = 400) -> str:
+        now = datetime.now(UTC)
+        claims = {"sub": OWNER, "iss": agent_contract.ISSUER, "aud": agent_contract.AUDIENCE, "client_id": device,
+                  "iat": now - timedelta(seconds=age_seconds + 300), "nbf": now - timedelta(seconds=age_seconds + 300),
+                  "exp": now - timedelta(seconds=age_seconds), "jti": str(uuid4()), "scope": "mcp", "device_id": device,
+                  "device_epoch": "e1"}
+        return jwt.encode(claims, key or agent_contract.private_key(), algorithm=agent_contract.ALGORITHM)
+
+    async def call(bearer: str) -> int:
+        sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+
+        async def inner(scope, receive, send):
+            raise AssertionError("inner app must not run")
+        await gateway_main.RequireBearer(inner)({"type": "http", "path": "/mcp/lab/", "headers": [(b"authorization", f"Bearer {bearer}".encode())]}, receive, send)
+        return sent[0]["status"]
+
+    async def denied(device: str) -> list[dict]:
+        return await db.fetch_all(
+            "SELECT * FROM endpoint_managed_events WHERE endpoint_id=%s AND kind='mcp-auth-denied' ORDER BY id", (device,))
+
+    await device("d5-x", "10 minutes")
+    good = token("d5-x")
+    status = await call(good)
+    rows = await denied("d5-x")
+    CHECKS.ok("expired token, stale report: still 401, one event with the code",
+              status == 401 and len(rows) == 1 and rows[0]["detail"].get("code") == "report-expired", status=status, rows=len(rows))
+    await call(token("d5-x"))
+    CHECKS.ok("same device within a minute folds into one event", len(await denied("d5-x")) == 1)
+    await db.execute("UPDATE endpoint_managed_events SET observed_at=now()-interval '2 minutes' WHERE endpoint_id='d5-x'")
+    await call(token("d5-x"))
+    CHECKS.ok("a minute later a second event is written", len(await denied("d5-x")) == 2)
+    await ops_response.endpoint_alerts()
+    CHECKS.ok("two expired-token refusals raise one alert", len(await alerts("d5-x")) == 1, found=len(await alerts("d5-x")))
+
+    await device("d5-y", "10 minutes")
+    forged = token("d5-y", key=Ed25519PrivateKey.generate())
+    status = await call(forged)
+    CHECKS.ok("expired token with a wrong signature: 401, nothing recorded", status == 401 and not await denied("d5-y"))
+
+    await device("d5-z", "30 seconds")
+    status = await call(token("d5-z"))
+    CHECKS.ok("expired token but report still fresh: 401, nothing recorded", status == 401 and not await denied("d5-z"))
+    await device("d5-w", "10 minutes")
+    await db.execute("UPDATE endpoint_agents SET managed_state='quarantined' WHERE endpoint_id='d5-w'")
+    await call(token("d5-w"))
+    CHECKS.ok("quarantined device is another reason: nothing recorded", not await denied("d5-w"))
+    await call(token("d5-nosuch"))
+    CHECKS.ok("unknown device: nothing recorded", not await denied("d5-nosuch"))
+
+
 async def main() -> int:
+    signing_keys()
     await apply_schema()
     await add_principal(OWNER)
     await CHECKS.case("scenarios", scenarios())
+    await CHECKS.case("expired tokens", expired_token_requests())
     return CHECKS.finish()
 
 

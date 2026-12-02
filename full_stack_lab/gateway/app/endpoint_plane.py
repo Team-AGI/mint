@@ -1044,6 +1044,23 @@ async def managed_event(endpoint_id: str | None, owner: str, kind: str, detail: 
         (endpoint_id, owner, kind, Jsonb(detail)))
 
 
+async def record_expired_token_report_loss(claims: dict, path: str) -> None:
+    """An expired device token cannot reach managed_failure(); record the stopped kit here, at most once a minute per device."""
+    if not claims.get("device_id"):
+        return
+    await db.execute(
+        """INSERT INTO endpoint_managed_events(endpoint_id,owner_token,kind,detail)
+           SELECT d.endpoint_id,d.owner_token,'mcp-auth-denied',%s
+             FROM endpoint_agents d JOIN principals p ON p.token=d.owner_token
+            WHERE d.endpoint_id=%s AND p.user_id=%s AND d.status='active' AND d.managed_state='active'
+              AND (d.heartbeat_at IS NULL OR d.heartbeat_at < now()-make_interval(secs=>%s))
+              AND NOT EXISTS (SELECT 1 FROM endpoint_managed_events e WHERE e.endpoint_id=d.endpoint_id
+                              AND e.kind='mcp-auth-denied' AND e.detail->>'code'='report-expired'
+                              AND e.observed_at > now()-interval '1 minute')""",
+        (Jsonb({"reason": REPORT_EXPIRED, "path": path[:160], "code": "report-expired"}),
+         claims["device_id"], claims["sub"], HEARTBEAT_SECONDS))
+
+
 async def enrollment_token(owner: str) -> dict:
     raw = secrets.token_urlsafe(32)
     expires = datetime.now(UTC) + timedelta(minutes=30)

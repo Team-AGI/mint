@@ -38,7 +38,7 @@ from .core import (
     verify_audit_chain,
 )
 from .mcp_facade import build_mcp, transport_security
-from .agent_contract import CONSOLE_SCOPE, ResidencyFields, ToolReview, authenticate, authenticated_user
+from .agent_contract import CONSOLE_SCOPE, ResidencyFields, ToolReview, authenticate, authenticated_user, expired_claims
 from .release import build_info, policy_info
 from . import exceptions as policy_exceptions
 from . import organization_policy
@@ -91,6 +91,11 @@ class RequireBearer:
                            SELECT %s,p.token,'mcp-auth-denied',%s FROM principals p WHERE p.user_id=%s""",
                         (claims.get("device_id"), Jsonb({"reason": detail, "path": scope.get("path", "")[:160],
                                **({"code": "report-expired"} if exc.detail == endpoint_plane.REPORT_EXPIRED else {})}), claims["sub"]))
+                elif exc.status_code == 401 and (expired := expired_claims(authorization or None)):
+                    try:
+                        await endpoint_plane.record_expired_token_report_loss(expired, scope.get("path", ""))
+                    except Exception:  # noqa: BLE001, S110 - a failed note must never turn the 401 into a 500
+                        pass
                 challenge = f'Bearer resource_metadata="{RESOURCE_METADATA_URL}"'
                 if authorization:
                     challenge += ', error="invalid_token"'

@@ -140,6 +140,21 @@ def authenticate(authorization: str | None) -> tuple[dict, dict]:
         raise HTTPException(401, "인증이 만료되었거나 유효하지 않습니다.") from exc
 
 
+def expired_claims(authorization: str | None) -> dict | None:
+    """Claims of a correctly signed, issued-for-us token that has only expired; None for anything else.
+    Signature, issuer, audience and required claims are verified exactly as in authenticate(); only exp is skipped."""
+    if not authorization or not authorization.startswith("Bearer "):
+        return None
+    try:
+        claims = jwt.decode(authorization[7:], public_key(), algorithms=[ALGORITHM], audience=AUDIENCE, issuer=ISSUER,
+                            options={"verify_exp": False, "require": ["sub", "iss", "aud", "exp", "iat", "nbf", "jti"]})
+    except jwt.PyJWTError:
+        return None
+    if not isinstance(claims["sub"], str) or not claims["sub"] or claims["exp"] > datetime.now(UTC).timestamp():
+        return None
+    return claims
+
+
 ACCOUNT_STATUS_REASON = {
     "disabled": "사용 중지된 계정입니다.",
     "locked": "잠긴 계정입니다. 관리자에게 문의하세요.",
