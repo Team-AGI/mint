@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,6 +27,7 @@ from psycopg.types.json import Jsonb
 
 from exit_terms import conclude, investigate, readme
 from provenance import tree_digest
+from reputation import deps_dev, osv_malicious, package_spec, summarize
 from supplier_metadata import collect as supplier_metadata
 from trivy_scan import database_time, trivy_counts
 from dependency_locks import generate as dependency_locks, verify_sbom
@@ -257,6 +260,93 @@ def declared_license(checkout: Path) -> dict | None:
     return None
 
 
+GUARDDOG = "/opt/guarddog/bin/guarddog"
+GUARDDOG_VERSION = "3.2.0"
+GUARDDOG_TIMEOUT = 120
+GUARDDOG_CACHE = Path(os.getenv("GUARDDOG_TOP_PACKAGES_CACHE_LOCATION", "/home/worker/.cache/guarddog"))
+# Rules that fire only in test or fixture files are shown for reference and not counted as suspicion.
+TEST_PATH = re.compile(r"(^|/)(__tests__|tests?|spec|fixtures?)/|\.(test|spec)\.[cm]?[jt]sx?(:|$)"
+                       r"|(^|/)test_[^/]*\.py(:|$)|_test\.py(:|$)")
+
+
+def malware_ecosystems(root: Path) -> list[str]:
+    found = []
+    if (root / "package.json").is_file():
+        found.append("npm")
+    if any((root / name).is_file() for name in ("pyproject.toml", "setup.py", "setup.cfg")):
+        found.append("pypi")
+    return found
+
+
+def malware_findings(document: dict, root: Path) -> list[dict]:
+    """Keep rule names and file locations only (no code snippets). Metadata rules are strings and have no location."""
+    results = document.get("results") if isinstance(document, dict) else None
+    if not isinstance(results, dict):
+        raise TypeError("GuardDog output has no results")
+    findings = []
+    for rule, hit in sorted(results.items()):
+        if not hit:
+            continue
+        places = [relative(str(item.get("location", "")), root)[:200] for item in hit
+                  if isinstance(item, dict) and item.get("location")] if isinstance(hit, list) else []
+        # capability-* marks what a package can do (spawn, network); normal MCP servers have it. Kept, not counted.
+        findings.append({"rule": str(rule)[:80], "locations": places[:5],
+                         "test_only": bool(places) and all(TEST_PATH.search(p) for p in places),
+                         "capability": str(rule).startswith("capability-")})
+    return findings[:200]
+
+
+def prepare_guarddog() -> None:
+    """GuardDog cannot write its top-packages list into its install folder as a non-root user; seed a writable cache."""
+    bundled = next(Path(GUARDDOG).parents[1].glob("lib/python3*/site-packages/guarddog/analyzer/metadata/resources"), None)
+    if bundled is None:
+        return
+    GUARDDOG_CACHE.mkdir(parents=True, exist_ok=True)
+    for item in bundled.glob("*.json"):
+        if not (GUARDDOG_CACHE / item.name).exists():
+            shutil.copyfile(item, GUARDDOG_CACHE / item.name)
+
+
+def malware_check(root: Path) -> dict:
+    """GuardDog malware detection. Any failure is recorded as FAILED and never fails the intake or blocks approval."""
+    ecosystems = malware_ecosystems(root)
+    evidence = {"status": "NOT_APPLICABLE", "scanner": "GuardDog", "version": GUARDDOG_VERSION,
+                "ecosystems": ecosystems, "findings": []}
+    errors = []
+    for ecosystem in ecosystems:
+        evidence["status"] = "DONE"
+        try:
+            prepare_guarddog()
+            done = run([GUARDDOG, ecosystem, "scan", str(root), "--output-format", "json"],
+                       timeout=GUARDDOG_TIMEOUT,
+                       extra_env={"GUARDDOG_TOP_PACKAGES_CACHE_LOCATION": str(GUARDDOG_CACHE),
+                                  "GIT_PYTHON_REFRESH": "quiet"})
+            out = done.stdout or ""
+            if "{" not in out:
+                tail = (done.stderr or out).strip().splitlines()
+                raise ValueError(f"exit {done.returncode}: " + (tail[-1] if tail else "no output"))
+            # GuardDog may print log lines before the JSON.
+            evidence["findings"] += malware_findings(json.loads(out[out.index("{"):]), root)
+        except Exception as exc:  # noqa: BLE001  undetermined, not a block
+            errors.append(f"{ecosystem}: {type(exc).__name__}: {str(exc)[:200]}")
+    if errors:
+        evidence.update({"status": "FAILED", "error": " | ".join(errors)[:400]})
+    return evidence
+
+
+def all_components(report: Path) -> list[dict]:
+    """Every SBOM component, unlike the 200-item display inventory: OSV must see them all."""
+    document = json.loads(report.read_text(encoding="utf-8"))
+    return [{k: c.get(k) for k in ("name", "version", "type", "purl")} for c in document.get("components") or []]
+
+
+def job_result(job) -> dict:
+    try:
+        return job.result()
+    except Exception as exc:  # noqa: BLE001  an unexpected failure is undetermined, not an intake failure
+        return {"status": "FAILED", "error": f"{type(exc).__name__}: {str(exc)[:200]}", "findings": [], "signals": []}
+
+
 def validate(connection, request: dict) -> None:
     request_id = str(request["id"])
     url = request["repository_url"]
@@ -311,6 +401,11 @@ def validate(connection, request: dict) -> None:
     counts = {level: 0 for level in SEVERITY_ORDER}
     components = 0
     database = None
+    inventory: list[dict] = []
+    # Reputation lookups run beside the scanners so a slow GuardDog scan does not double the intake time.
+    pool = ThreadPoolExecutor(max_workers=2)
+    malware_job = pool.submit(malware_check, checkout)
+    deps_job = pool.submit(deps_dev, package_spec(checkout, url))
     for name, (path, command) in scans.items():
         # An old output must not make a retried failed scanner look successful.
         path.unlink(missing_ok=True)
@@ -325,6 +420,7 @@ def validate(connection, request: dict) -> None:
                 if endpoint_source:
                     verify_sbom(path, endpoint_source, REPORT_DIR)
                 components = summary["components"]
+                inventory = all_components(path)
             else:
                 document = json.loads(path.read_text(encoding="utf-8"))
                 if name == "semgrep" and (not isinstance(document.get("results"), list) or document.get("errors")):
@@ -356,10 +452,22 @@ def validate(connection, request: dict) -> None:
             """UPDATE mcp_intake_requests SET evidence=%s, updated_at=now()
                WHERE id=%s AND status='VALIDATING'""", (Jsonb(evidence), request["id"]))
         connection.commit()
+    # None of these checks is in `failures`: a tool or lookup failure leaves the result undetermined and the intake goes on.
+    osv = osv_malicious(inventory)
+    evidence["malware"] = {**job_result(malware_job), "osv": osv}
+    evidence["reputation"] = job_result(deps_job)
+    evidence["reputation_summary"] = summarize(evidence["malware"], osv, evidence["reputation"])
+    pool.shutdown()
+    connection.execute(
+        """UPDATE mcp_intake_requests SET evidence=%s, updated_at=now()
+           WHERE id=%s AND status='VALIDATING'""", (Jsonb(evidence), request["id"]))
+    connection.commit()
+    known_malicious = evidence["reputation_summary"]["grade"] == "failed"
     critical, high, medium = counts["CRITICAL"], counts["HIGH"], counts["MEDIUM"]
-    risk = "UNASSESSED" if failures else "CRITICAL" if critical else "HIGH" if high else "MEDIUM" if medium else "LOW"
-    # A critical finding holds the request: an operator rejects it or accepts the risk for a limited time.
-    status = "FAILED" if failures else "HOLD" if critical else "VALIDATED"
+    risk = ("UNASSESSED" if failures else "CRITICAL" if critical or known_malicious else "HIGH" if high
+            else "MEDIUM" if medium else "LOW")
+    # A critical finding or a known malicious package holds the request: an operator rejects it or accepts the risk.
+    status = "FAILED" if failures else "HOLD" if critical or known_malicious else "VALIDATED"
     connection.execute(
         "UPDATE mcp_intake_requests SET provenance=%s WHERE id=%s AND status='VALIDATING'",
         (Jsonb({"kind": "source", "source_url": url, "version": commit, "version_immutable": True,
@@ -371,6 +479,10 @@ def validate(connection, request: dict) -> None:
             f"Critical {critical} / High {high} / Medium {medium} · commit {commit[:12]}")
     if critical and not failures:
         note += " · 치명적 발견이 있어 보류했습니다. 위험 수용 또는 거부가 필요합니다."
+    if known_malicious and not failures:
+        note += " · 악성 패키지로 등록된 구성요소가 있어 보류했습니다."
+    elif evidence["reputation_summary"]["grade"] == "review" and not failures:
+        note += " · 패키지 평판 검토가 필요합니다."
     if failures:
         note = "격리 검증 미완료 · " + " · ".join(failures)
     connection.execute(

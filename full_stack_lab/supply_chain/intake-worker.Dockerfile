@@ -20,7 +20,10 @@ RUN apt-get update \
 
 RUN pip install --no-cache-dir "psycopg[binary]==3.3.5" "semgrep==1.172.0" "uv==0.9.5"
 
-# 빌드 시점에 네 도구가 전부 실행되는지 확인한다. 의존성 하나가 다른 도구를 죽이면
+# GuardDog (malicious code detection) gets its own virtual environment so its dependencies cannot clash with Semgrep.
+RUN python -m venv /opt/guarddog && /opt/guarddog/bin/pip install --no-cache-dir "guarddog==3.2.0"
+
+# 빌드 시점에 다섯 도구가 전부 실행되는지 확인한다. 의존성 하나가 다른 도구를 죽이면
 # 이미지 빌드가 실패해야지, 도입 검증이 통째로 실패하는 것으로 드러나면 안 된다.
 RUN set -eu; \
     semgrep --version >/dev/null; \
@@ -28,6 +31,7 @@ RUN set -eu; \
     trivy --version >/dev/null; \
     gitleaks version >/dev/null; \
     uv --version >/dev/null; \
+    /opt/guarddog/bin/guarddog --help >/dev/null; \
     python -c "import psycopg, packaging.requirements"; \
     echo "scanner toolchain OK"
 
@@ -41,6 +45,7 @@ COPY --chown=worker:worker trivy_scan.py /app/trivy_scan.py
 COPY --chown=worker:worker exit_terms.py /app/exit_terms.py
 COPY --chown=worker:worker provenance.py /app/provenance.py
 COPY --chown=worker:worker supplier_metadata.py /app/supplier_metadata.py
+COPY --chown=worker:worker reputation.py /app/reputation.py
 COPY gitleaks.toml /rules/gitleaks.toml
 USER worker
 WORKDIR /app
