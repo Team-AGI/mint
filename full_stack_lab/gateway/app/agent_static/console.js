@@ -354,6 +354,7 @@ function openDrawer(title, body, tabs = null) {
   if (!$("#drawer").classList.contains("open")) drawerReturn = document.activeElement;
   $("#drawer-title").textContent = title;
   $("#drawer-body").innerHTML = String(tabs ? html`${body}${tabBar(tabs, tabs.some((t) => t.key === current.query?.get("dt")) ? current.query.get("dt") : tabs[0].key, "d")}${tabs.map((t) => tabPanel(t.key, tabs.some((t) => t.key === current.query?.get("dt")) ? current.query.get("dt") : tabs[0].key, t.body, "d"))}` : body);
+  applyWidths($("#drawer-body"));
   setDrawer(true);
   $("#drawer-body").scrollTop = 0;
 }
@@ -406,7 +407,7 @@ function ask({ title, body = "", fields = "", confirm = "확인", danger = false
 }
 
 function tabBar(tabs, active, scope = "p") {
-  return html`<div class="tabs" role="tablist">${tabs.map((t) => html`<button class="tab" role="tab" type="button"
+  return html`<div class="tabs" role="tablist">${tabs.map((t) => html`<button class="tab${t.divider ? " divider" : ""}" role="tab" type="button"
     id="${scope}-tab-${t.key}" aria-controls="${scope}-panel-${t.key}" aria-selected="${String(t.key === active)}"
     tabindex="${t.key === active ? 0 : -1}" data-act="tab" data-tab="${t.key}">${t.label}${t.n !== undefined && t.n !== null
       ? html`<span class="n ${t.hot ? "hot" : ""}">${t.n}</span>` : ""}</button>`)}</div>`;
@@ -433,6 +434,17 @@ const panel = (title, body, { sub = "", status = "", tools = "", flush = false, 
   ${tools ? html`<div class="tools">${tools}</div>` : ""}
   <div class="body ${flush ? "flush" : ""}">${body}</div></section>`;
 const chartBox = (id, label, size = "") => html`<div class="chart ${size}" id="${id}" role="img" aria-label="${label}"></div>`;
+const filterChips = (items, active = "") => html`<nav class="filter-chips">${items.filter(Boolean).map(([key, label, count, href]) => html`<a class="fchip${key === active ? " on" : ""}" href="${href}"${key === active ? raw(' aria-current="true"') : ""}><span>${label}</span>${count == null ? "" : html`<b>${count}</b>`}</a>`)}</nav>`;
+const stateBar = (label, parts) => {
+  const shown = parts.filter((p) => p.value > 0);
+  const total = parts.reduce((sum, p) => sum + (p.value || 0), 0);
+  return html`<div class="state-bar"><div class="state-bar-head"><span>${label}</span><b>${total}</b></div>
+    <div class="state-bar-track" role="img" aria-label="${label}">${shown.length ? shown.map((p) => html`<a class="seg-part ${p.tone || ""}" data-w="${p.value}" href="${p.href || "#"}" aria-label="${p.label} ${p.value}"></a>`) : html`<span class="seg-part none" data-w="1"></span>`}</div>
+    <div class="state-bar-legend">${parts.map((p) => html`<a href="${p.href || "#"}"><i class="${p.tone || ""}"></i>${p.label}<b>${p.value || 0}</b></a>`)}</div></div>`;
+};
+const applyWidths = (root) => { for (const el of root.querySelectorAll("[data-w]")) el.style.flexGrow = el.dataset.w; };
+const detailHead = ({ title, status = "", primary = "", more = "" }) => html`<div class="detail-head"><div class="detail-title"><h3>${title}</h3>${status}</div>${primary || more ? html`<div class="detail-actions">${primary}${more ? rowMenu(more, "더보기") : ""}</div>` : ""}</div>`;
+const tabGroups = (groups) => groups.flatMap((g, i) => g.map((t, j) => (i > 0 && j === 0 ? { ...t, divider: true } : t)));
 
 const PAGES = [
   { id: "overview", label: "대시보드", group: "운영" },
@@ -577,6 +589,7 @@ async function route() {
     const out = await ROUTES[id](at.arg, at.query.get("t") || "", at.query);
     if (seq !== routeSeq) return;
     view.innerHTML = String(out.html ?? out) + String(out.dock ?? "");
+    applyWidths(view);
     if (id === "intake") intakeRendered = String(out.html);
     charts.register(out.charts);
     charts.mountVisible(view);
