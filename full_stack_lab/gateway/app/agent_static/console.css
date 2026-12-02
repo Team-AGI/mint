@@ -512,3 +512,4 @@ dialog[open]::backdrop{animation:fade-in var(--t2) ease-out}
 .settings-nav a:hover{background:var(--panel-2);color:var(--ink)}
 .settings-nav a[aria-current="page"]{background:var(--brand-soft);color:var(--brand-2);font-weight:700}
 @media(max-width:900px){.settings-layout{grid-template-columns:minmax(0,1fr)}.settings-nav{flex-direction:row;flex-wrap:wrap;position:static}}
+.kv + .code-title,.basis-list + .code-title,.empty + .code-title{margin-top:28px}

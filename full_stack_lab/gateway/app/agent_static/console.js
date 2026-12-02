@@ -485,7 +485,7 @@ function renderNav(active) {
     if (!groups.has(p.group)) groups.set(p.group, []);
     groups.get(p.group).push({ ...p, count: badges[p.badge] });
   }
-  $("#nav").innerHTML = String(html`${[...groups].map(([group, pages]) => html`<div class="group" data-i18n-ctx="group">${group}</div>${pages.map((p) => html`
+  $("#nav").innerHTML = String(html`${[...groups].map(([group, pages]) => html`${pages.length === 1 && pages[0].label === group ? "" : html`<div class="group" data-i18n-ctx="group">${group}</div>`}${pages.map((p) => html`
     <a href="#/${p.id}" data-i18n-ctx="nav" title="${p.label}" aria-label="${p.label}" ${active === p.id ? raw('aria-current="page"') : ""}>${icon(p.id)}<span>${p.label}</span>
       ${p.count ? html`<span class="count">${p.count}</span>` : ""}</a>`)}`)}`);
   const identity = $("#app-identity");
