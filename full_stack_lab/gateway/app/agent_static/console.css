@@ -418,10 +418,6 @@ table.data.rows-32 tr.clickable:hover .chev{color:var(--brand)}
 .filters-compact .feed-custom{display:flex;gap:12px}.filters-compact .feed-custom[hidden]{display:none}
 .filters-compact .feed-advanced{padding-top:6px;border-top:0}
 .feed-panels .pager{padding:2px 12px}.feed-toolbar .feed-count{display:flex;gap:10px}
-.feed-charts{margin:0 0 12px;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel)}
-.feed-charts>summary{display:flex;align-items:center;gap:16px;flex-wrap:wrap;min-height:40px;padding:6px 16px;color:var(--ink-2);font-weight:650;cursor:pointer}
-.feed-charts>summary .mix{flex:1 1 320px}.feed-charts>summary .mix-bar{margin:2px 0}
-.feed-charts[open]>.chart-pair{margin:0;padding:0 12px 12px}
 .calls .col-tool{min-width:240px}.calls .col-policy{min-width:220px}.calls .col-next{min-width:260px}
 .calls .next-text{display:block;margin-bottom:4px}
 .kpi .foot .btn{margin-left:auto;flex:none}

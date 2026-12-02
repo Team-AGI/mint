@@ -604,7 +604,7 @@ async function route() {
     if (at.query.get("d") && /^\d+$/.test(at.query.get("d"))) await showDecision(at.query.get("d"));
     else if (["config", "listener", "os-event"].includes(at.query.get("record_kind")) && /^\d+$/.test(at.query.get("record_id") || ""))
       await ACTIONS["endpoint-record"]({ dataset: { kind: at.query.get("record_kind"), id: at.query.get("record_id") } });
-    else if (["approval", "relationship", "intake-report", "audit-event", "alert-detail", "incident-evidence", "integration", "policy", "organization-policy", "connector", "target", "endpoint-device"].includes(at.query.get("detail_kind")) && at.query.get("detail_id"))
+    else if (["approval", "relationship", "intake-report", "audit-event", "alert-detail", "incident-evidence", "integration", "policy", "organization-policy", "connector", "target", "endpoint-device", "person"].includes(at.query.get("detail_kind")) && at.query.get("detail_id"))
       await ACTIONS[at.query.get("detail_kind")]({ dataset: { id: at.query.get("detail_id"), key: at.query.get("detail_id") } });
   } catch (error) {
     if (seq === routeSeq) view.innerHTML = String(empty("", { failed: true }));
@@ -664,7 +664,7 @@ const alertTarget = (a) => {
   const target = [...new Set([a.hostname || e.hostname, person].filter(Boolean))].join(" · ") || "—";
   if ((e.policy_id || "").startsWith("MCP-SHADOW-") || a.kind === "unapproved-endpoint-mcp") return [target, shadowLink(e.endpoint_id, e.record_kind, e.record_id)];
   if (a.kind === "endpoint-quarantined" || a.kind === "endpoint-report-lost") return [target, `#/endpoints?t=devices&endpoint=${encodeURIComponent(e.endpoint_id || "")}`];
-  if (a.kind === "incident-deadline") return [`${e.jurisdiction || ""} ${e.stage || ""}`.trim() || "—", "#/activity?t=incidents"];
+  if (a.kind === "incident-deadline") return [`${e.jurisdiction || ""} ${e.stage || ""}`.trim() || "—", "#/activity?t=audit"];
   if (a.kind === "provisional-approval" && e.intake_id) return [e.label || e.server_id, `#/intake/${encodeURIComponent(e.intake_id)}`];
   if (e.server_id) return [a.server_name || e.server_id, `#/servers/${encodeURIComponent(e.server_id)}`];
   return ["—", ""];
@@ -1231,19 +1231,7 @@ function analysisSeries(data) {
 
 function feedCharts() {
   const data = feed.analysis || { series: [], hours: [], responses: [], harnesses: [], servers: [], people: [] };
-  const series = analysisSeries(data);
   return {
-    "c-minutes": () => charts.decisionColumns(series.map((b) => b.label), series),
-    "c-calls-trend": () => charts.decisionColumns(series.map((b) => b.label), series, { onClick: (event) => {
-      const bucket = series[event.dataIndex];
-      if (!bucket) return;
-      const step = data.bucket === "day" ? 86400000 : data.bucket === "hour" ? 3600000 : 2678400000;
-      const decision = DECISIONS.find((d) => charts.DECISION_LABEL[d] === event.seriesName) || "";
-      applyFeedFilters({ since: new Date(bucket.at).toISOString(), until: new Date(bucket.at + step).toISOString(), decision });
-    } }),
-    "c-decision-mix": () => ({ ...charts.donut(DECISIONS.map((d) => ({ name: charts.DECISION_LABEL[d], color: charts.color(d),
-      value: (data.series || []).filter((row) => row.decision === d).reduce((sum, row) => sum + (Number(row.n) || 0), 0) }))),
-      onClick: (event) => applyFeedFilters({ decision: DECISIONS.find((d) => charts.DECISION_LABEL[d] === event.name) || "" }) }),
     "c-by-server": () => charts.decisionColumns(data.servers.map((x) => x.key), data.servers, { horizontal: true, grouped: true }),
     ...(viewer.admin ? { "c-by-person": () => charts.decisionColumns(data.people.map((x) => x.key), data.people, { horizontal: true, grouped: true }) } : {}),
     "c-by-response": () => charts.donut(Object.entries(RESPONSE).map(([k, [tone, label]]) => ({ name: label,
@@ -1315,7 +1303,6 @@ function startLive() {
   }, 5000);
 }
 
-const policyCell = (r) => (r.policy_id ? html`${policyLabel(r.policy_id)}<span class="sub mono">${r.policy_id}</span>` : "—");
 const nextCell = (r) => {
   const next = nextStep(r, decisionReason(r));
   if (next.kind === "none") return html`<span class="muted">—</span>`;
@@ -1324,14 +1311,23 @@ const nextCell = (r) => {
 };
 const callRow = (r) => {
   const run = executionView(r);
+  if (viewer.admin) {
+    return html`<tr class="clickable" tabindex="0" data-act="decision" data-id="${r.id}">
+    <td class="nowrap">${when(r.at, { seconds: true })}</td>
+    <td class="cut"><b>${r.who}</b>${r.workstation ? html`<span class="sub mono">${r.workstation}</span>` : ""}</td>
+    <td><b>${r.server_name || r.server}</b><span class="sub mono">${r.tool}</span></td>
+    <td>${decisionChip(r.decision)}${r.invalid ? chip("outline", "무효 처리") : ""}${run.unknown ? html`${chip(run.tone, html`<span aria-hidden="true">!</span> ${run.label}`)}<a class="sub" href="#/inbox?f=execution">실행 확인</a>` : ""}
+      ${["Block", "Alert", "Approval"].includes(r.decision) && r.policy_id ? html`<span class="sub">${decisionReason(r)}</span>` : ""}</td>
+    <td class="chev" aria-hidden="true">›</td></tr>`;
+  }
   return html`<tr class="clickable" tabindex="0" data-act="decision" data-id="${r.id}">
     <td class="nowrap">${when(r.at, { seconds: true })}</td><td>${decisionChip(r.decision)}${r.invalid ? chip("outline", "무효 처리") : ""}</td>
-    ${viewer.admin ? html`<td class="cut">${r.who}</td>` : ""}<td><b>${r.server_name || r.server}</b><span class="sub mono">${r.tool}</span></td>
-    ${viewer.admin ? html`<td title="${r.policy_id || ""}">${policyCell(r)}</td>` : html`<td>${nextCell(r)}</td>`}
-    <td class="nowrap">${chip(run.tone, run.unknown ? html`<span aria-hidden="true">!</span> ${run.label}` : run.label)}${run.unknown && viewer.admin ? html`<a class="sub" href="#/inbox?f=execution">실행 확인</a>` : ""}</td><td class="chev" aria-hidden="true">›</td></tr>`;
+    <td><b>${r.server_name || r.server}</b><span class="sub mono">${r.tool}</span></td><td>${nextCell(r)}</td>
+    <td class="nowrap">${chip(run.tone, run.unknown ? html`<span aria-hidden="true">!</span> ${run.label}` : run.label)}</td><td class="chev" aria-hidden="true">›</td></tr>`;
 };
-const callTable = (rows, id = "") => html`<table class="data rows-32 calls"><thead><tr><th>시각</th><th>판정</th>${viewer.admin ? html`<th>사용자</th>` : ""}<th class="col-tool">MCP · 도구</th>
-  <th class="${viewer.admin ? "col-policy" : "col-next"}">${viewer.admin ? "적용 정책" : "사유 · 다음 조치"}</th><th>실행</th><th></th></tr></thead><tbody ${id ? raw(`id="${id}"`) : ""}>${rows.map(callRow)}</tbody></table>`;
+const callTable = (rows, id = "") => html`<table class="data rows-32 calls"><thead>${viewer.admin
+  ? html`<tr><th>시각</th><th>사용자 · 엔드포인트</th><th class="col-tool">MCP · 도구</th><th>결과</th><th></th></tr>`
+  : html`<tr><th>시각</th><th>판정</th><th class="col-tool">MCP · 도구</th><th class="col-next">사유 · 다음 조치</th><th>실행</th><th></th></tr>`}</thead><tbody ${id ? raw(`id="${id}"`) : ""}>${rows.map(callRow)}</tbody></table>`;
 
 ROUTES.activity = async (arg, tab, query) => {
   for (const key of FEED_FILTERS) feed.filters[key] = query.get(key) || "";
@@ -1371,7 +1367,9 @@ ROUTES.activity = async (arg, tab, query) => {
   const span = f.since ? Date.now() - Date.parse(f.since) : null;
   const preset = !f.since && !f.until ? "0" : f.until ? "custom" : ["24", "168", "720"].find((h) => Math.abs(span - Number(h) * 3600000) < 900000) || "custom";
   const presets = [["24", "24시간"], ["168", "7일"], ["720", "30일"], ["0", "전체"]];
-  const filters = html`<div class="filters filters-compact">
+  const endpointRoute = viewer.admin && (query.get("route") === "endpoint" || tab === "tools");
+  const routeSelect = viewer.admin ? html`<label>경로<select data-act-change="feed-route" aria-label="경로">${option("gateway", "게이트웨이", endpointRoute ? "endpoint" : "gateway")}${option("endpoint", "엔드포인트 관찰", endpointRoute ? "endpoint" : "gateway")}</select></label>` : "";
+  const filtersFor = (lead) => html`<div class="filters filters-compact">${lead}
             <div class="seg" role="group" aria-label="기간">${presets.map(([h, label]) => html`<button class="seg-btn" type="button" data-act="feed-window" data-hours="${h}" aria-pressed="${String(preset === h)}">${label}</button>`)}<button class="seg-btn" type="button" data-act="feed-custom" aria-pressed="${String(preset === "custom")}">직접</button></div>
             <span class="muted period">${koPeriod(f.since, f.until)}</span>
             <label class="grow">검색<input data-feed-search type="search" maxlength="120" value="${feed.query}" placeholder="${viewer.admin ? "사용자, 엔드포인트, 도구, 정책" : "서버, 도구, 사유"}" aria-label="호출 검색" /></label>
@@ -1392,37 +1390,36 @@ ROUTES.activity = async (arg, tab, query) => {
               ${f.before ? html`<label>기록 번호 상한<input data-filter="before" type="number" min="0" step="1" value="${f.before}" aria-label="기록 번호 상한" /></label>` : ""}
             </div></details>
           </div>`;
+  const filters = filtersFor(routeSelect);
   return {
     html: page({
       head: head(viewer.admin ? "호출·감사" : "내 호출", { status: viewer.admin ? html`<a href="#/activity?t=audit">${siemChip(siem)}</a>${deliveryChip(alertData?.delivery)}` : "" }),
-      active: tab || "live",
+      active: tab === "incidents" ? "audit" : tab === "tools" ? "live" : tab || "live",
       tabs: [
-        { key: "live", label: viewer.admin ? "게이트웨이 호출" : "호출 기록", body: html`<section class="panel feed-panels">${filters}</section><div class="feed-toolbar">
+        { key: "live", label: viewer.admin ? "호출" : "호출 기록", body: endpointRoute
+          ? html`<section class="panel feed-panels"><div class="filters filters-compact">${routeSelect}</div></section>${endpointCallsPanel(toolData)}`
+          : html`<section class="panel feed-panels">${filters}</section><div class="feed-toolbar">
           <span class="live"><span class="dot" id="feed-dot"></span><span id="feed-live-state"></span><span aria-hidden="true">|</span><span id="feed-live-time"></span>
             <button class="feed-live-toggle" type="button" data-act="live" aria-pressed="${String(!feed.live)}" aria-label="${feed.live ? "일시정지" : "실시간 재개"}" title="${feed.live ? "일시정지" : "실시간 재개"}">${icon(feed.live ? "pause" : "play")}</button></span>
           <span class="feed-count"><span id="feed-status"></span> <span class="muted" id="feed-total"></span></span>
-        </div><details class="feed-charts"><summary><span>호출 추이·판정 분포</span>${mixBar(dashboardTotals(analysis), null)}</summary><div class="chart-pair">${panel("호출 추이", chartBox("c-calls-trend", "필터 결과의 호출 추이", "xxs"))}
-          ${panel("판정 분포", chartBox("c-decision-mix", "필터 결과의 판정 분포", "xxs"))}</div></details>
+        </div>
         <section class="panel feed-panels"><div class="body flush"><div class="pager" data-feed-pager></div>${callTable([], "feed")}<div id="feed-empty" hidden></div><div class="pager" id="feed-pager" data-feed-pager></div></div></section>` },
-        { key: "stats", label: "분석", body: html`<section class="panel feed-panels">${filters}</section><div class="feed-toolbar analysis-toolbar">
+        ...(viewer.admin ? [{ key: "alerts", label: "경보", n: alertData ? freshAlertGroups(alertData.alerts) : undefined, hot: alertData ? freshAlertGroups(alertData.alerts) > 0 : false, body: alertsTab(alertData, query, recipients) }] : []),
+        { key: "stats", label: "분석", body: html`<section class="panel feed-panels">${filtersFor("")}</section><div class="feed-toolbar analysis-toolbar">
           <span class="analysis-total" id="analysis-total">전체 ${analysis.total ?? 0}건</span>
           <span class="analysis-updated">갱신 시각 <span id="analysis-updated-time">${koClock()}</span></span>
           <button class="analysis-refresh" type="button" data-act="analysis-refresh" aria-label="분석 새로고침" title="분석 새로고침">${icon("refresh")}</button>
         </div><div class="stack">
-          ${panel("호출 추이", chartBox("c-minutes", "전체 호출 추이", "sm"), { sub: `${analysis.total}건` })}
           ${viewer.admin ? panel("정책별 차단 및 경보", chartBox("c-policy-outcomes", "정책별 차단 및 경보 건수", "lg")) : ""}
           ${panel("서버별 호출 판정", chartBox("c-by-server", "전체 호출의 서버별 판정"))}
           ${viewer.admin ? html`${panel("엔드포인트별 호출", html`<div id="analysis-endpoints">${analysisEndpoints(analysis)}</div>`, { flush: true })}
             ${panel("사용자별 호출 판정", chartBox("c-by-person", "전체 호출의 사용자별 판정", "lg"))}` : ""}
           ${panel("응답 처리", chartBox("c-by-response", "전체 호출의 응답 처리 비율", "sm"))}</div>` },
-        ...(viewer.admin ? [endpointCallsTab(toolData),
-          { key: "alerts", label: "경보", n: alertData ? freshAlertGroups(alertData.alerts) : undefined, hot: alertData ? freshAlertGroups(alertData.alerts) > 0 : false, body: alertsTab(alertData, query, recipients) },
-          { key: "incidents", label: "사고 보고", body: incidentsPanel(incidentData) },
-          { key: "audit", label: "감사 증빙", body: auditTab(retention) }] : []),
+        ...(viewer.admin ? [{ key: "audit", label: "감사 증빙", body: auditTab(retention, incidentData) }] : []),
       ],
     }),
     charts: feedCharts(),
-    after: () => { const highlighted = feed.highlight; feed.highlight = []; renderFeed(highlighted); startLive(); },
+    after: () => { if (endpointRoute) { stopLive(); return; } const highlighted = feed.highlight; feed.highlight = []; renderFeed(highlighted); startLive(); },
   };
 };
 
@@ -1464,12 +1461,14 @@ function decisionAction(r) {
     && ["employee", "partner"].includes(r.role);
   const serverHref = viewer.admin && r.server_name ? `#/servers/${encodeURIComponent(r.server)}` : "";
   const grantable = viewer.admin && !r.invalid && r.decision === "Block" && r.policy_id === "POL-E-17" && r.user_id && r.server && r.tool;
+  const personHref = viewer.admin && r.user_id && r.principal !== viewer.principal ? `#/people?${new URLSearchParams({ t: "accounts", detail_kind: "person", detail_id: r.user_id })}` : "";
   return kv([["사유", r.reason || policyLabel(r.policy_id) || "—"],
     ["실행", r.outcome_axes?.execution || (r.executed ? "실행됨" : r.attempted ? "실행 미확인" : "실행 안 함")],
-    ["조치", href || stop || serverHref || grantable ? html`<div class="row-actions">
+    ["조치", href || stop || serverHref || grantable || personHref ? html`<div class="row-actions">
       ${grantable ? html`<button class="btn sm" data-act="exception-grant" data-user="${r.user_id}" data-who="${r.who}" data-server="${r.server}" data-tool="${r.tool}">시한부 예외</button>` : ""}
       ${href ? html`<a class="btn sm" href="${href}">${ownConsent ? "도구 이용 동의" : "미등록 MCP 보기"}</a>` : ""}
       ${stop ? html`<button class="btn sm danger" data-act="account-stop" data-principal="${r.principal}" data-decision="${r.id}">계정 중지</button>` : ""}
+      ${personHref ? html`<a class="btn sm" href="${personHref}">사용자 상세</a>` : ""}
       ${serverHref ? html`<a class="btn sm" href="${serverHref}">MCP 서버 보기</a>` : ""}
     </div>` : ""]]);
 }
@@ -1490,14 +1489,6 @@ async function showDecision(id) {
   openDrawer(`호출 #${r.id}`, html`${decisionAction(r)}${outcomeChips(r.outcome_axes)}<div class="drawer-summary"><span class="tool">${r.server_name || r.server} · ${r.tool}</span>
     ${decisionChip(r.decision)}${r.invalid ? chip("outline", "무효 처리") : ""}<span class="muted small">${koStamp(r.at, { seconds: true, full: true })}</span>${viewer.admin ? html`<button class="btn" data-act="audit-event" data-id="${r.id}">감사 증빙</button>` : ""}</div>`, [
     { key: "flow", label: "요약", body: pipeline(r, device) },
-    { key: "call", label: "요청 정보", body: kv([
-      ["사용자", r.who], ["부서", r.department],
-      ["역할", ROLE[r.role] || r.role],
-      // Names first, internal identifiers beneath (QA-DEMO-004).
-      ["엔드포인트", device?.hostname ? html`${device.hostname}<span class="sub mono">${r.workstation}</span>` : r.workstation],
-      ["하네스", r.harness ? harnessLabel(r.harness) : r.agent],
-      ["이벤트", r.event_kind === "mcp-connection" ? "연결 거부" : ""],
-      ["MCP 서버", r.server_name && r.server_name !== r.server ? html`${r.server_name}<span class="sub mono">${r.server}</span>` : r.server], ["도구", html`<code>${r.tool}</code>`], ["대상", r.target ? html`<code>${r.target}</code>` : ""]]) },
     { key: "policy", label: "판정", body: html`
       <div class="decision-reason"><span>판정 사유</span><p>${r.reason || "—"}</p>${String(r.policy_id || "").startsWith("MCP-SHADOW-")
         ? html`<a href="${shadowLink(r.device_id)}">미등록 MCP 보기</a>` : ""}</div>${kv([
@@ -1510,6 +1501,14 @@ async function showDecision(id) {
         ["적용된 예외", r.exception_id ? html`<a href="#/policy?t=exceptions">시한부 예외로 실행됨</a>` : ""],
         ["승인 요청", r.approval_id], ["집행 모드", r.enforcement === "monitor" ? "관찰" : r.enforcement === "enforce" ? "집행" : r.enforcement],
         ["관찰 판정", r.would_decision ? (DECISION[r.would_decision]?.[1] || r.would_decision) : ""]])}` },
+    { key: "call", label: "요청", body: kv([
+      ["사용자", r.who], ["부서", r.department],
+      ["역할", ROLE[r.role] || r.role],
+      // Names first, internal identifiers beneath (QA-DEMO-004).
+      ["엔드포인트", device?.hostname ? html`${device.hostname}<span class="sub mono">${r.workstation}</span>` : r.workstation],
+      ["하네스", r.harness ? harnessLabel(r.harness) : r.agent],
+      ["이벤트", r.event_kind === "mcp-connection" ? "연결 거부" : ""],
+      ["MCP 서버", r.server_name && r.server_name !== r.server ? html`${r.server_name}<span class="sub mono">${r.server}</span>` : r.server], ["도구", html`<code>${r.tool}</code>`], ["대상", r.target ? html`<code>${r.target}</code>` : ""]]) },
     { key: "execution", label: "실행 결과", body: html`${outcomeChips(r.outcome_axes)}${kv([
       ["MCP 서버 전송", r.attempted ? "시도" : "전송 안 함"],
       ["도구 실행", r.executed ? "실행됨" : r.attempted ? "실행 미확인" : "실행 안 함"],
@@ -1517,15 +1516,14 @@ async function showDecision(id) {
       ["응답 크기", r.response_bytes != null ? `${r.response_bytes} 바이트` : ""],
       ["응답 형식", (r.response_types || []).join(", ")],
       ["마스킹 항목", (r.masked_types || []).join(", ")],
-      ["오류", r.error]])}<details><summary>추적 정보</summary>${kv([
+      ["오류", r.error]])}<details><summary>자세히</summary>${kv([
       ["응답 해시", r.response_sha256 ? html`<code>${r.response_sha256}</code>` : ""],
       ["감사 해시", r.evidence_sha256 ? html`<code>${r.evidence_sha256}</code>` : ""],
       ["추적 ID", r.trace_id ? (viewer.admin && /^[0-9a-f]{32}$/.test(r.trace_id)
         ? html`<a href="/jaeger/trace/${r.trace_id}" target="_blank" rel="noopener"><code>${r.trace_id}</code></a>`
         : html`<code>${r.trace_id}</code>`) : ""], ["추적 문맥", r.traceparent ? html`<code>${r.traceparent}</code>` : ""],
-      ["작업 ID", r.task_id]])}</details>` },
-    { key: "timing", label: "처리 시간", body: timingView(r.timings) },
-    ...(viewer.admin ? [{ key: "related", label: "연관 이벤트", n: related ? related.records.length : undefined, body: relatedBody(related) }] : []),
+      ["작업 ID", r.task_id]])}<h4>처리 시간</h4>${timingView(r.timings)}
+      ${viewer.admin ? html`<h4>연관 이벤트</h4>${relatedBody(related)}` : ""}</details>` },
   ]);
 }
 
@@ -1855,15 +1853,6 @@ const covPager = (list, page) => {
 const covCount = (page, shown) => { const c = countView(page, shown); return { sub: c.label, end: c.truncated ? chip("alert", `일부 표시 ${c.shown}건`) : "" }; };
 const evidenceChip = (state) => { const v = provenanceView({ state }); return v.state === "unreported" ? NONE : chip(v.tone, v.label); };
 const recordRow = (kind, id, cells) => html`<tr class="clickable" tabindex="0" data-act="endpoint-record" data-kind="${kind}" data-id="${id}">${cells}</tr>`;
-function connectionStateCharts(items) {
-  return { "c-connections-matrix": () => charts.stacked(Object.values(INTEGRATION_CLASS),
-    Object.entries(CONTROL_STATE).map(([k, [, label]]) => ({ name: label, color: charts.color(STATE_DECISION[k]),
-      data: Object.keys(INTEGRATION_CLASS).map((c) => items.filter((i) => i.class === c && i.state === k).length) })),
-    { horizontal: true, onClick: (e) => {
-      const c = Object.keys(INTEGRATION_CLASS)[e.dataIndex], state = Object.keys(CONTROL_STATE)[e.seriesIndex];
-      if (c && state) location.hash = `#/connections?t=items&class=${c}&state=${state}`;
-    } }) };
-}
 const unapprovedItem = (i) => i.class === "shadow_or_unknown" || ["pending", "unapproved", "expired"].includes(i.approval?.state);
 const UNVERIFIED_STATES = ["bypass_possible", "observed_only", "unknown_not_enrolled"];
 const serviceName = (name) => String(name || "").replace(/^claude\.ai\s+/i, "");
@@ -1896,8 +1885,7 @@ async function serverControlTabs(query, snapshot = planes()) {
   const coverageSelect = (key, label, choices, cur) => html`<label class="list-search">${label}<select data-coverage-filter="${key}" aria-label="${label}">
     <option value="">전체</option>${Object.entries(choices).map(([k,v]) => html`<option value="${k}" ${k === cur ? raw("selected") : ""}>${Array.isArray(v) ? v[1] : v}</option>`)}</select></label>`;
   return [
-    { key: "items", label: "연결 통제 현황", n: items.length, body: html`<div class="stack">
-      ${panel("연결 유형별 통제 현황", items.length ? chartBox("c-connections-matrix", "연결 유형별 통제 항목 수", "d220") : empty("항목 없음"), { sub: "연결 항목 수" })}
+    { key: "items", label: "연결 현황", n: items.length, body: html`<div class="stack">
       ${panel("연결별 통제 상태", html`<table class="data"><thead><tr><th>항목</th><th>연결 유형</th><th>승인</th><th>집행 주체</th><th>확인 상태</th><th class="num">우회 가능 경로</th><th>발견</th></tr></thead><tbody>
         ${rows.map((i) => html`<tr class="clickable" tabindex="0" data-act="integration" data-key="${i.key}">
           <td><b>${serviceName(i.name)}</b><span class="sub" title="${i.target || ""}">${[targetLabel(i), i.pcs > 1 ? `엔드포인트 ${i.pcs}대` : ""].filter(Boolean).join(" · ")}</span></td>
@@ -1911,7 +1899,7 @@ async function serverControlTabs(query, snapshot = planes()) {
         tools: html`<input type="search" data-coverage-search maxlength="80" value="${query.get("q") || ""}" placeholder="이름·대상·사용자" aria-label="항목 검색" />
           ${coverageSelect("state", "상태", CONTROL_STATE, state)}
           ${coverageSelect("class", "연동 유형", INTEGRATION_CLASS, cls)}<span class="small muted">연결 항목 ${rows.length}/${items.length}개</span>` })}</div>` },
-    { key: "vendor", label: "기본 기능 및 커넥터", n: review || undefined, hot: review > 0, body: builtinTabs(conn, items) },
+    { key: "vendor", label: "기본 기능·커넥터", n: review || undefined, hot: review > 0, body: builtinTabs(conn, items) },
   ];
 }
 
@@ -1982,7 +1970,6 @@ ROUTES.connections = async (_, tab, query = new URLSearchParams()) => {
     gw("ops/credentials").catch(() => null)]);
   const shadow = await shadowTab(query, inv);
   const count = (s) => integrationItems.filter((i) => i.state === s).length;
-  const gaps = shadowPcs(inv.agents);
   const { current: unapproved, past: unapprovedPast } = splitConnections(integrationItems, unapprovedItem);
   const pastPanel = unapprovedPast.length ? panel("미승인 연결 이력", html`<table class="data"><tbody>${unapprovedPast.slice(0, 5).map((i) => html`<tr class="clickable" tabindex="0" data-act="integration" data-key="${i.key}">
     <td><b>${serviceName(i.name)}</b><span class="sub" title="${i.target || ""}">${targetLabel(i)}</span></td><td class="small">${INTEGRATION_CLASS[i.class] || i.class}</td>
@@ -1992,13 +1979,8 @@ ROUTES.connections = async (_, tab, query = new URLSearchParams()) => {
   return {
     html: page({
       head: head("연결 통제"),
-      kpis: html`${kpiStrip([["미승인 연결", unapproved.length, unapproved.length ? "block" : "", "#/connections?t=items&approval=unapproved"],
-        ...(unapprovedPast.length ? [["미승인 연결 이력", unapprovedPast.length, "", "#/connections?t=items&approval=unapproved"]] : []),
-        ["미등록 MCP 발견 PC", gaps, gaps ? "block" : "", "#/connections?t=shadow"],
-        ["게이트웨이 통제", count("gateway_enforced"), "allow", "#/connections?t=items&state=gateway_enforced"],
-        ["엔드포인트 통제", count("endpoint_enforced"), "allow", "#/connections?t=items&state=endpoint_enforced"],
-        ["벤더 통제", count("vendor_enforced"), "restrict", "#/connections?t=items&state=vendor_enforced"],
-        ["통제 미검증", UNVERIFIED_STATES.reduce((sum, key) => sum + count(key), 0), "alert", "#/connections?t=items&state=bypass_possible"]])}
+      kpis: html`${filterChips([["unapproved", "미승인 연결", unapproved.length, "#/connections?t=items&approval=unapproved"],
+        ["unverified", "통제 미검증", UNVERIFIED_STATES.reduce((sum, key) => sum + count(key), 0), "#/connections?t=items&state=bypass_possible"]])}
         ${unapproved.length ? panel("미승인 연결", html`<table class="data"><tbody>${unapproved.slice(0, 5).map((i) => html`<tr class="clickable" tabindex="0" data-act="integration" data-key="${i.key}">
           <td><b>${serviceName(i.name)}</b><span class="sub" title="${i.target || ""}">${targetLabel(i)}</span></td><td class="small">${INTEGRATION_CLASS[i.class] || i.class}</td>
           <td class="small">${[...(i.owners || [])].join(", ") || "—"}${i.pcs > 1 ? html`<span class="sub">엔드포인트 ${i.pcs}대</span>` : ""}</td>
@@ -2006,10 +1988,10 @@ ROUTES.connections = async (_, tab, query = new URLSearchParams()) => {
           <td class="num"><button class="btn sm" type="button" data-act="integration" data-key="${i.key}">검토</button></td></tr>`)}</tbody></table>`,
           { flush: true, sub: `${unapproved.length}개`, end: unapproved.length > 5 ? html`<a class="btn sm" href="#/connections?t=items&approval=unapproved">전체 보기</a>` : "" }) : ""}
         ${pastPanel}`,
-      active: ["items", "shadow", "vendor", "credentials"].includes(tab) ? tab : "items",
-      tabs: [controls[0], shadow, controls[1], credentialsTab(credentials)],
+      active: ["items", "shadow", "vendor", "credentials"].includes(tab) ? tab : "shadow",
+      tabs: [shadow, controls[1], controls[0], credentialsTab(credentials)],
     }),
-    charts: connectionStateCharts(integrationItems),
+    charts: {},
     after: () => { if (tab === "vendor" && query.get("connector")) ACTIONS.connector({ dataset: { key: query.get("connector") } }); },
   };
 };
@@ -2043,51 +2025,47 @@ const sinceDay = () => new URLSearchParams({ event_kind: "tools/call", source: "
 const PC_STAGE = { none: ["outline", "—"], signed: ["outline", "미연결"], installed: ["approval", "설치 보고"], active: ["allow", "연결됨"] };
 const USER_STATE = { active: ["allow", "사용"], disabled: ["block", "계정 중지"], locked: ["alert", "잠김"], deleted: ["outline", "삭제됨"] };
 const USER_FILTERS = [["", "전체"], ["active", "사용"], ["disabled", "계정 중지"], ["locked", "잠김"], ["deleted", "삭제됨"]];
+let peopleList = [];
+let peopleAgents = [];
+let peopleSuspensions = [];
 ROUTES.people = async (_, tab, query = new URLSearchParams()) => {
-  const status = ["pending", "approved", "rejected"].includes(query.get("signup_status")) ? query.get("signup_status") : "";
-  const signupPage = listPageNumber(query, "signup_page"), signupQuery = new URLSearchParams();
-  if (status) signupQuery.set("status", status);
-  if (signupPage > 1) signupQuery.set("page", signupPage);
   const soft = (promise, fallback) => promise.catch(() => fallback);
   const [{ accounts }, { accounts: deletedAccounts }, signupData, identity, { suspensions }, inv, analysis] = await Promise.all([
-    api("/api/accounts"), soft(api("/api/accounts/deleted"), { accounts: [] }), api(`/api/signup-requests${signupQuery.size ? `?${signupQuery}` : ""}`),
+    api("/api/accounts"), soft(api("/api/accounts/deleted"), { accounts: [] }), soft(api("/api/signup-requests?status=pending"), { requests: [] }),
     soft(api("/api/identity"), { provider: "local", bindings: [] }), gw("suspensions"),
     soft(gw("endpoint/inventory"), { agents: [] }), soft(gw(`activity/analysis?${sinceDay()}`), null)]);
-  const signups = signupData.requests;
-  const signupHref = (p, nextStatus = status) => `#/people?${new URLSearchParams({ t: "signups", ...(nextStatus ? { signup_status: nextStatus } : {}), signup_page: p })}`;
-  const signupPaging = listPager({ ...signupData, total: signupData.total ?? signups.length, page_size: signupData.page_size || 100 }, signupHref);
   peopleAccounts = accounts;
-  const cards = userCards(accounts, deletedAccounts, signups, suspensions);
+  peopleAgents = inv.agents || [];
+  peopleSuspensions = suspensions;
+  const cards = userCards(accounts, deletedAccounts, signupData.requests, suspensions);
   const stateFilter = USER_FILTERS.some(([value]) => value === query.get("status")) ? query.get("status") : "";
-  const rows = userRows(accounts, deletedAccounts, inv.agents || [], peopleStats(analysis?.people)).filter((a) => !stateFilter || a.state === stateFilter);
-  const blockedTop = topBlocked(analysis?.people);
+  const all = userRows(accounts, deletedAccounts, peopleAgents, peopleStats(analysis?.people));
+  peopleList = all;
+  const rows = all.filter((a) => !stateFilter || a.state === stateFilter);
   const filterHref = (value) => `#/people?${new URLSearchParams({ t: "accounts", ...(value ? { status: value } : {}) })}`;
+  const stateCount = (state) => all.filter((a) => a.state === state).length;
+  const chips = filterChips([
+    ["", "전체", all.length - cards.deleted, filterHref("")],
+    ["active", "사용 중", cards.active, filterHref("active")],
+    ["disabled", "계정 중지", cards.disabled, filterHref("disabled")],
+    stateCount("locked") ? ["locked", "잠김", stateCount("locked"), filterHref("locked")] : null,
+    cards.deleted ? ["deleted", "삭제됨", cards.deleted, filterHref("deleted")] : null,
+    ["suspensions", "MCP 이용 제한", cards.stopped, "#/people?t=suspensions"],
+    ["signups", "가입 대기", cards.pending, "#/inbox?f=signup"]], stateFilter);
   return {
     html: page({
       head: head("사용자", { actions: html`<button class="btn primary" type="button" data-act="account-invite">사용자 초대</button>` }),
-      kpis: kpiStrip([["전체 사용자", cards.total, "", "#/people?t=accounts"], ["계정 사용", cards.active, "", "#/people?t=accounts&status=active"],
-        ["계정 중지", cards.disabled, cards.disabled ? "alert" : "", "#/people?t=accounts&status=disabled"],
-        ["MCP 이용 제한", cards.stopped, cards.stopped ? "alert" : "", "#/people?t=suspensions"],
-        ["가입 대기", cards.pending, cards.pending ? "approval" : "", "#/people?t=signups&signup_status=pending"]]),
-      active: ["accounts", "suspensions", "signups", ...(identity.provider === "oidc" ? ["sso"] : [])].includes(tab) ? tab : "accounts",
+      active: ["accounts", "suspensions", ...(identity.provider === "oidc" ? ["sso"] : [])].includes(tab) ? tab : "accounts",
       tabs: [
-        { key: "accounts", label: "사용자", n: rows.length, body: html`<div class="stack">${panel("사용자", html`<table class="data"><thead><tr><th>이름</th><th>부서</th><th>역할</th><th>상태</th><th>PC 연결</th><th class="num">호출 · 차단 24시간</th><th></th></tr></thead><tbody id="account-list">
-          ${rows.map((a) => html`<tr><td><b>${a.display_name}</b> <span class="muted small">${a.email && ![a.display_name, a.user_id].includes(a.email) ? a.email : ""}</span></td><td>${a.department || "—"}</td><td>${ROLE[a.role] || a.role}</td>
+        { key: "accounts", label: "사용자", n: rows.length, body: html`<div class="stack">${chips}${panel("사용자", html`<table class="data"><thead><tr><th>이름</th><th>부서</th><th>역할</th><th>상태</th><th>엔드포인트</th><th class="num">호출 · 차단 24시간</th><th></th></tr></thead><tbody id="account-list">
+          ${rows.map((a) => html`<tr class="${a.state === "deleted" ? "" : "clickable"}" tabindex="0" data-act="${a.state === "deleted" ? "" : "person"}" data-id="${a.user_id}"><td><b>${a.display_name}</b> <span class="muted small">${a.email && ![a.display_name, a.user_id].includes(a.email) ? a.email : ""}</span></td><td>${a.department || "—"}</td><td>${ROLE[a.role] || a.role}</td>
             <td>${chip(...(USER_STATE[a.state] || ["", a.state]))}</td>
-            <td>${a.stage === "none" ? NONE : html`<a href="#/endpoints?${new URLSearchParams({ t: "devices", q: a.display_name })}">${chip(...PC_STAGE[a.stage])}</a>${a.pcs > 1 ? html`<span class="sub">${a.pcs}대</span>` : ""}`}</td>
+            <td>${a.stage === "none" ? NONE : html`${chip(...PC_STAGE[a.stage])}${a.pcs > 1 ? html`<span class="sub">${a.pcs}대</span>` : ""}`}</td>
             <td class="num">${a.state === "deleted" ? "—" : html`${a.calls} · <span class="${a.blocked ? "bad-text" : ""}">${a.blocked}</span>`}</td>
             <td class="num">${a.state === "deleted" ? html`<button class="btn sm primary" type="button" data-act="account-restore" data-id="${a.user_id}" data-name="${a.display_name}">복구</button>`
-              : a.user_id === viewer.user_id ? html`<span class="small muted">본인</span>`
-              : rowMenu(html`<button type="button" data-act="account-status" data-id="${a.user_id}" data-name="${a.display_name}" data-status="${a.status}">상태 변경</button>
-                <button type="button" data-act="suspend-open" data-token="${a.token}" data-name="${a.display_name}">MCP 이용 중지</button>
-                <button type="button" data-act="suspend-all" data-token="${a.token}" data-name="${a.display_name}">전체 중지</button>
-                <button type="button" data-act="resume-all" data-token="${a.token}" data-name="${a.display_name}">전체 재개</button>
-                ${a.role !== "admin" || viewer.user_id === "root" ? html`<button type="button" data-act="account-rename" data-id="${a.user_id}" data-name="${a.display_name}">아이디 변경</button>
-                  <button type="button" data-act="account-password" data-id="${a.user_id}" data-name="${a.display_name}" data-role="${a.role}">비밀번호 재설정</button>` : ""}
-                ${a.user_id !== "root" ? html`<button type="button" class="danger" data-act="account-delete" data-id="${a.user_id}" data-name="${a.display_name}">삭제</button>` : ""}`)}</td></tr>`)}
+              : a.user_id === viewer.user_id ? html`<span class="small muted">본인</span>` : html`<span class="muted" aria-hidden="true">›</span>`}</td></tr>`)}
           </tbody></table>${rows.length ? "" : empty("사용자 없음", { filtered: !!stateFilter })}<p class="empty" role="status" data-list-empty="account-list" hidden>조건에 맞는 결과 없음</p>`,
-          { flush: true, tools: html`${listToolbar("account-list", "이름·이메일·부서 검색")}<div class="row-actions">${USER_FILTERS.map(([value, label]) => html`<a class="btn sm ${value === stateFilter ? "primary" : ""}" href="${filterHref(value)}">${label}</a>`)}</div>` })}
-          ${blockedTop.length ? panel("차단 발생 사용자", chartBox("c-people-blocked", "차단 발생 사용자 24시간", "xs"), { sub: "24시간" }) : ""}</div>` },
+          { flush: true, tools: listToolbar("account-list", "이름·이메일·부서 검색") })}</div>` },
         { key: "suspensions", label: "MCP 이용 제한", n: suspensions.filter((x) => !x.resumed_at).length,
           body: panel("MCP 이용 제한", html`<table class="data"><thead><tr><th>사용자</th><th>서버</th><th>사유</th><th>중지</th><th>해제 예정</th><th>상태</th><th>재개</th><th></th></tr></thead><tbody>
             ${suspensions.map((x) => html`<tr><td>${x.display_name || "—"}</td><td>${x.server_name || x.server_id}</td><td class="small">${short(x.reason, 60)}</td>
@@ -2097,26 +2075,57 @@ ROUTES.people = async (_, tab, query = new URLSearchParams()) => {
               <td class="small">${x.resumed_at ? html`${when(x.resumed_at)} · ${x.resumed_by || "—"}` : "—"}</td>
               <td class="num">${x.resumed_at ? "" : html`<button class="btn sm primary" data-act="suspend-resume" data-id="${x.id}" data-name="${x.display_name || ""}" data-server="${x.server_name || x.server_id}">재개</button>`}</td></tr>`)}
             </tbody></table>${suspensions.length ? "" : empty("중지한 이용 없음")}`, { flush: true }) },
-        { key: "signups", label: "가입 요청", n: signupPendingTotal(signupData),
-          body: panel("가입 요청", html`<table class="data"><thead><tr><th>아이디</th><th>이름</th><th>요청</th><th>상태</th><th></th></tr></thead><tbody>
-          ${signups.map((s) => html`<tr><td class="mono">${s.username}</td><td>${s.display_name}</td><td class="nowrap">${when(s.requested_at)}</td>
-            <td>${chip(...(SIGNUP_STATUS[s.status] || ["", s.status]))}</td>
-            <td class="num nowrap">${s.status === "pending" ? html`<button class="btn sm danger" data-act="signup-reject" data-id="${s.id}">거부</button>
-              <button class="btn sm primary" data-act="signup-approve" data-id="${s.id}">승인</button>` : ""}</td></tr>`)}
-          </tbody></table>${signups.length ? "" : empty("가입 요청 없음")}`, { flush: true, end: signupPaging,
-            tools: html`<div class="row-actions">${[["", "전체"], ["pending", "대기"], ["approved", "승인"], ["rejected", "거부"]].map(([value, label]) => html`<a class="btn sm ${value === status ? "primary" : ""}" href="${signupHref(1, value)}">${label}</a>`)}</div>` }) },
         ...(identity.provider === "oidc" ? [{ key: "sso", label: "SSO", n: identity.bindings.length, body: html`<div class="stack">
           ${panel("SSO", kv([["로그인 방식", identity.label || "SSO"], ["상태", identity.configured ? "사용" : "설정 필요"], ["발급자", identity.issuer || "—"]]),
             { end: identity.configured ? html`<button class="btn sm primary" data-act="identity-bind">SSO 계정 연결</button>` : "" })}
           ${panel("연결된 SSO 계정", identity.bindings.length ? html`<table class="data"><thead><tr><th>사용자</th><th>SSO 계정</th><th>연결</th><th></th></tr></thead><tbody>${identity.bindings.map((b) => html`<tr><td>${b.principal}</td><td class="mono">${b.subject}</td><td>${b.linked_by} · ${when(b.linked_at)}</td><td class="num"><button class="btn sm danger" data-act="identity-unbind" data-id="${b.id}">연결 해제</button></td></tr>`)}</tbody></table>` : empty("연결된 계정 없음"), { flush: true })}</div>` }] : []),
       ],
     }),
-    charts: {
-      "c-people-blocked": () => charts.bars(blockedTop.map((p) => ({ name: p.total ? `${p.name} · 호출 ${p.total}` : p.name, value: p.value, color: charts.color("Block") })),
-        { onClick: (e) => { const row = blockedTop[e.dataIndex]; if (row) location.hash = `#/activity?${new URLSearchParams({ ...Object.fromEntries(sinceDay()), decision: "Block", person: row.name })}`; } }),
-    },
+    charts: {},
   };
 };
+
+async function showPerson(id) {
+  const seq = routeSeq, detail = ++detailSeq;
+  const a = peopleList.find((row) => row.user_id === id && row.state !== "deleted");
+  if (!a) return;
+  const own = a.user_id === viewer.user_id;
+  const [recent, consents] = await Promise.all([
+    gw(`activity?${new URLSearchParams({ principal: a.token, event_kind: "tools/call", limit: "10" })}`).catch(() => null),
+    api(`/api/accounts/${encodeURIComponent(id)}/consents`).catch(() => null)]);
+  if (seq !== routeSeq || detail !== detailSeq) return;
+  rememberDetail(id, "person");
+  const pcs = peopleAgents.filter((p) => p.owner_token === a.token && p.status !== "revoked");
+  const limits = peopleSuspensions.filter((x) => x.user_token === a.token);
+  const editable = a.role !== "admin" || viewer.user_id === "root";
+  const stop = a.status === "active" ? html`<button class="btn sm danger" type="button" data-act="account-status" data-id="${a.user_id}" data-name="${a.display_name}" data-status="disabled">계정 중지</button>`
+    : html`<button class="btn sm primary" type="button" data-act="account-status" data-id="${a.user_id}" data-name="${a.display_name}" data-status="active">계정 재개</button>`;
+  const more = own ? "" : html`<button type="button" data-act="suspend-open" data-token="${a.token}" data-name="${a.display_name}">MCP 이용 중지</button>
+    <button type="button" data-act="suspend-all" data-token="${a.token}" data-name="${a.display_name}">전체 MCP 이용 중지</button>
+    <button type="button" data-act="resume-all" data-token="${a.token}" data-name="${a.display_name}">전체 MCP 이용 재개</button>
+    ${editable ? html`<button type="button" data-act="account-password" data-id="${a.user_id}" data-name="${a.display_name}" data-role="${a.role}">비밀번호 재설정</button>
+      <button type="button" data-act="account-rename" data-id="${a.user_id}" data-name="${a.display_name}">아이디 변경</button>` : ""}
+    ${a.user_id !== "root" ? html`<button type="button" class="danger" data-act="account-delete" data-id="${a.user_id}" data-name="${a.display_name}">삭제</button>` : ""}`;
+  const calls = recent?.rows || [];
+  openDrawer("사용자", html`${detailHead({ title: a.display_name, status: chip(...(USER_STATE[a.state] || ["", a.state])), primary: own ? "" : stop, more })}
+    ${kv([["아이디", a.user_id], ["이메일", a.email && a.email !== a.user_id ? a.email : ""], ["부서", a.department], ["역할", ROLE[a.role] || a.role],
+      ["엔드포인트", pcs.length ? `${pcs.length}대` : "없음"], ["호출 · 차단 24시간", `${a.calls} · ${a.blocked}`]])}`, [
+    { key: "endpoints", label: "엔드포인트", n: pcs.length, body: pcs.length ? html`<table class="data"><thead><tr><th>호스트</th><th>등록 상태</th><th>최근 보고</th><th></th></tr></thead><tbody>
+      ${pcs.map((p) => html`<tr class="clickable" tabindex="0" data-act="endpoint-device" data-id="${p.endpoint_id}"><td>${p.hostname || "—"} <span class="muted small">${osName(p.platform)}</span></td>
+        <td>${endpointState(p)}</td><td class="small nowrap">${reportCell(p)}</td><td class="num muted" aria-hidden="true">›</td></tr>`)}</tbody></table>` : empty("등록된 엔드포인트 없음") },
+    { key: "calls", label: "최근 호출", n: recent ? calls.length : undefined, body: !recent ? empty("", { failed: true }) : html`${calls.length ? html`<table class="data"><thead><tr><th>시각</th><th>서버 · 도구</th><th>결과</th></tr></thead><tbody>
+      ${calls.map((r) => html`<tr class="clickable" tabindex="0" data-act="decision" data-id="${r.id}"><td class="nowrap">${when(r.at, { seconds: true })}</td>
+        <td><b>${r.server_name || r.server}</b><span class="sub mono">${r.tool}</span></td><td>${decisionChip(r.decision)}</td></tr>`)}</tbody></table>` : empty("호출 없음")}
+      <div class="row-actions"><a class="btn sm" href="#/activity?${new URLSearchParams({ person: a.display_name })}">호출 전체 보기</a></div>` },
+    { key: "limits", label: "이용 제한", n: limits.filter((x) => !x.resumed_at).length || undefined, body: limits.length ? html`<table class="data"><thead><tr><th>서버</th><th>사유</th><th>중지</th><th>상태</th><th></th></tr></thead><tbody>
+      ${limits.map((x) => html`<tr><td>${x.server_name || x.server_id}</td><td class="small">${short(x.reason, 60)}</td><td class="small nowrap">${when(x.suspended_at)}</td>
+        <td>${x.resumed_at ? chip("allow", "재개") : chip("block", "중지")}</td>
+        <td class="num">${x.resumed_at ? "" : html`<button class="btn sm primary" data-act="suspend-resume" data-id="${x.id}" data-name="${a.display_name}" data-server="${x.server_name || x.server_id}">재개</button>`}</td></tr>`)}</tbody></table>` : empty("중지한 이용 없음") },
+    { key: "consents", label: "동의", n: consents ? consents.consents.length : undefined, body: !consents ? empty("", { failed: true }) : consents.consents.length ? html`<table class="data"><thead><tr><th>서버 · 도구</th><th>데이터 등급</th><th>상태</th><th>결정</th></tr></thead><tbody>
+      ${consents.consents.map((c) => html`<tr><td><b>${c.server_id}</b><span class="sub mono">${c.tool_name}</span></td><td>${DATA_CLASS[c.grade] || c.grade}</td>
+        <td>${chip(...(CONSENT_STATUS[c.status] || ["outline", c.status]))}</td><td class="small nowrap">${c.decided_at ? when(c.decided_at) : "—"}</td></tr>`)}</tbody></table>` : empty("동의 기록 없음") },
+  ]);
+}
 
 const MANAGED_STATE = { active: "활성", pending: "활성화 대기", quarantined: "격리" };
 const MANAGED_TONE = { active: "allow", pending: "approval", quarantined: "block" };
@@ -2139,7 +2148,8 @@ function endpointChecks(r) {
   return reportState(r) === "fresh" ? checksChip(r.device.checks)
     : html`${chip("outline", "마지막 확인 정상")}<span class="sub">${ago(r.device.evidence_at || r.last_seen_at)}</span>`;
 }
-const endpointActions = (r) => html`${["pending", "quarantined"].includes(r.managed_state) && r.policy_hash ? html`<button class="btn sm primary" type="button" data-act="device-activate" data-id="${r.endpoint_id}" data-hash="${r.policy_hash}">활성화</button>` : ""}`;
+const endpointActivatable = (r) => ["pending", "quarantined"].includes(r.managed_state) && r.policy_hash;
+const endpointBucket = (r) => (r.managed_state === "quarantined" ? "quarantined" : r.managed_state === "pending" ? "pending" : reportState(r) !== "fresh" ? "silent" : "normal");
 ROUTES.endpoints = async (_, tab, query = new URLSearchParams()) => {
   const filter = deviceQuery(query);
   const [{ accounts }, inv, o, p] = await Promise.all([
@@ -2147,28 +2157,28 @@ ROUTES.endpoints = async (_, tab, query = new URLSearchParams()) => {
   peopleAccounts = accounts;
   const option = (value, label, cur) => html`<option value="${value}" ${value === cur ? raw("selected") : ""}>${label}</option>`;
   const all = endpointRows(inv.agents, p.devices, o.workstations, accounts);
-  const silentOnly = query.get("silent") === "1";
-  const rows = filterEndpoints(all, { silent: silentOnly });
+  const silentOnly = query.get("silent") === "1", normalOnly = query.get("normal") === "1";
+  const rows = filterEndpoints(all, { silent: silentOnly }).filter((r) => !normalOnly || endpointBucket(r) === "normal");
   endpointList = all;
   const cards = endpointCards(all);
+  const bucket = Object.fromEntries(["normal", "silent", "quarantined", "pending"].map((key) => [key, all.filter((r) => r.status !== "revoked" && endpointBucket(r) === key).length]));
   const hostById = Object.fromEntries(all.map((r) => [r.endpoint_id, r.hostname]));
   const quiet = all.filter((r) => reportState(r) !== "fresh").sort((a, b) => Date.parse(a.last_seen_at || 0) - Date.parse(b.last_seen_at || 0)).slice(0, 5);
   return {
     html: page({
       head: head("엔드포인트", { actions: html`<label class="inline-setting">새 PC 활성화<select data-act-change="endpoint-auto" aria-label="새 PC 활성화">${option("on", "자동", inv.settings?.auto_activate === false ? "off" : "on")}${option("off", "관리자 확인", inv.settings?.auto_activate === false ? "off" : "on")}</select></label>
         <button class="btn" type="button" data-act="device-issue">엔드포인트 등록</button>` }),
-      kpis: html`${kpiStrip([["등록 PC", cards.total, "", "#/endpoints?t=devices"], ["정상 보고 중", cards.reporting],
-        ["연결된 적 없음", cards.never, "", "#/endpoints?t=devices&silent=1"],
-        ["연결 끊김", cards.delayed, cards.delayed ? "alert" : "", "#/endpoints?t=devices&silent=1"],
-        ["24시간 이상 미보고", cards.stale, cards.stale ? "block" : "", "#/endpoints?t=devices&silent=1"],
-        ["격리", cards.quarantined, "block", "#/endpoints?t=devices&state=quarantined"],
-        ["활성화 대기", cards.pending, "approval", "#/endpoints?t=devices&state=pending"]])}
+      kpis: html`${stateBar("등록 엔드포인트", [
+        { label: "정상", value: bucket.normal, tone: "allow", href: "#/endpoints?t=devices&normal=1" },
+        { label: "보고 이상", value: bucket.silent, tone: "alert", href: "#/endpoints?t=devices&silent=1" },
+        { label: "격리", value: bucket.quarantined, tone: "block", href: "#/endpoints?t=devices&state=quarantined" },
+        { label: "활성화 대기", value: bucket.pending, tone: "info", href: "#/endpoints?t=devices&state=pending" }])}
         ${quiet.length ? panel("보고 확인 필요", html`<table class="data compact"><tbody>${quiet.map((r) => html`<tr class="clickable" tabindex="0" data-act="endpoint-device" data-id="${r.endpoint_id}">
           <td><b>${r.owner || "—"}</b></td><td>${r.hostname || "—"}</td><td class="small nowrap">${reportCell(r)}</td>
           <td class="num"><button class="btn sm" type="button" data-act="endpoint-device" data-id="${r.endpoint_id}">보기</button></td></tr>`)}</tbody></table>`, { flush: true, sub: `${cards.silent}대` }) : ""}`,
-      active: ["devices", "managed"].includes(tab) ? tab : "devices",
+      active: "devices",
       tabs: [
-        { key: "devices", label: "엔드포인트", n: all.length, body: panel("엔드포인트", html`<table class="data"><thead><tr><th>사용자</th><th>호스트</th><th>등록 상태</th><th>최근 보고</th><th>통제 점검</th><th>AI 클라이언트</th><th class="num">발견 MCP</th><th class="num">호출 24시간</th><th></th></tr></thead><tbody>
+        { key: "devices", label: "엔드포인트", n: all.length, body: panel("엔드포인트", html`<table class="data"><thead><tr><th>사용자</th><th>호스트</th><th>등록 상태</th><th>최근 보고</th><th>통제 점검</th><th>AI 클라이언트</th><th class="num">발견 MCP</th><th class="num">호출 24시간</th></tr></thead><tbody>
             ${rows.map((r) => html`<tr class="clickable" tabindex="0" data-act="endpoint-device" data-id="${r.endpoint_id}">
               <td><b>${r.owner || "—"}</b></td><td>${r.hostname || "—"} <span class="muted small" title="${r.platform || ""}">${osName(r.platform)}</span></td>
               <td>${endpointState(r)}</td>
@@ -2176,17 +2186,12 @@ ROUTES.endpoints = async (_, tab, query = new URLSearchParams()) => {
               <td>${endpointChecks(r)}</td>
               <td>${r.harness ? chip("plain", harnessLabel(r.harness)) : NONE}</td>
               <td class="num">${r.shadow ? html`<a href="#/connections?${new URLSearchParams({ t: "shadow", endpoint: r.endpoint_id })}">${chip("block", r.shadow)}</a>` : r.detail?.observation?.inventory?.state === "success" ? "0" : NONE}</td>
-              <td class="num">${r.calls}</td><td class="num nowrap">${endpointActions(r)}</td></tr>`)}
-            </tbody></table>${rows.length ? "" : empty("엔드포인트 없음", { filtered: filter.size > 0 || silentOnly })}`, { flush: true,
+              <td class="num">${r.calls}</td></tr>`)}
+            </tbody></table>${rows.length ? "" : empty("엔드포인트 없음", { filtered: filter.size > 0 || silentOnly || normalOnly })}`, { flush: true,
             tools: html`<form class="filters" data-form="devices"><input type="search" name="q" maxlength="120" value="${query.get("q") || ""}" placeholder="사용자·호스트 검색" aria-label="사용자·호스트·엔드포인트 검색" />
               <select name="state" aria-label="관리 상태">${option("", "전체", query.get("state"))}${Object.entries({ ...MANAGED_STATE, unmanaged: "관리되지 않음" }).map(([k, v]) => option(k, v, query.get("state")))}</select>
               <label class="check"><input type="checkbox" name="silent" value="1" ${silentOnly ? raw("checked") : ""} /> 연결 끊김만</label>
               <button type="submit" class="btn primary">조회</button><a class="btn" href="#/endpoints?t=devices">초기화</a></form>` }) },
-        { key: "managed", label: "연결 이력", n: (inv.managed_events || []).length,
-          body: panel("연결 이력", html`<table class="data"><thead><tr><th>시각</th><th>사용자·엔드포인트</th><th>내용</th><th>사유</th></tr></thead><tbody>
-            ${(inv.managed_events || []).map((e) => html`<tr><td class="nowrap">${when(e.observed_at)}</td><td>${e.owner_name || "사용자 확인 불가"} <span class="muted small" title="${e.endpoint_id || ""}">${hostById[e.endpoint_id] || "엔드포인트"}</span></td>
-              <td>${chip(...(MANAGED_EVENT[e.kind] || ["", e.kind]))}</td><td class="small">${managedEventDetail(e.detail)}</td></tr>`)}</tbody></table>
-            ${(inv.managed_events || []).length ? "" : empty("연결 이력 없음")}`, { flush: true }) },
       ],
     }),
     charts: {},
@@ -2211,12 +2216,18 @@ async function showEndpoint(id) {
   const device = r.device || null, link = (net?.devices || []).find((d) => d.endpoint_id === id);
   const events = (inv.managed_events || []).filter((e) => e.endpoint_id === id);
   rememberDetail(id, "endpoint-device");
-  openDrawer(r.hostname || id, html`<div class="row-actions">${endpointState(r)} ${device ? statusPair(device) : chip("outline", "관찰만")}
-      ${endpointActions(r)}${r.status === "revoked" ? chip("outline", "등록 해제됨") : html`<button class="btn sm danger" type="button" data-act="device-revoke" data-id="${id}">등록 해제</button>`}</div>`, [
-    { key: "checks", label: "통제 점검", body: html`<div class="stack">${quarantineNotice(r, events)}${kv([["사용자", r.owner || "—"], ["PC 계정", device?.account || r.local_username || "—"],
+  const revoked = r.status === "revoked";
+  const activate = endpointActivatable(r) ? html`<button class="btn sm primary" type="button" data-act="device-activate" data-id="${id}" data-hash="${r.policy_hash}">활성화</button>` : "";
+  const quarantine = !revoked && r.managed_state !== "quarantined" ? html`<button class="btn sm danger" type="button" data-act="device-quarantine" data-id="${id}" data-name="${r.hostname || id}">격리</button>` : "";
+  openDrawer("엔드포인트", html`${detailHead({ title: r.hostname || id,
+      status: html`${endpointState(r)} ${device ? statusPair(device) : chip("outline", "관찰만")}${revoked ? chip("outline", "등록 해제됨") : ""}`,
+      primary: activate || quarantine,
+      more: revoked ? "" : html`${activate ? quarantine : ""}<button type="button" class="danger" data-act="device-revoke" data-id="${id}">등록 해제</button>` })}
+    ${kv([["사용자", r.owner || "—"], ["PC 계정", device?.account || r.local_username || "—"],
+      ["마지막 보고", r.last_seen_at ? `${when(r.last_seen_at, { year: true, seconds: true })} · ${ago(r.last_seen_at)}` : "—"],
+      ["플랫폼", r.platform || "—"], ["관리 방식", MANAGED_MODE[device?.mode] || "—"]])}`, [
+    { key: "checks", label: "통제 점검", body: html`<div class="stack">${quarantineNotice(r, events)}${kv([
         ["엔드포인트 ID", html`<code>${id}</code> <button class="btn sm" type="button" data-act="copy-id" data-value="${id}">복사</button>`],
-        ["마지막 보고", r.last_seen_at ? `${when(r.last_seen_at, { year: true, seconds: true })} · ${ago(r.last_seen_at)}` : "—"],
-        ["플랫폼", r.platform || "—"], ["관리 방식", MANAGED_MODE[device?.mode] || "—"],
         ["관리 계정", device?.account_state ? controlChip(device.account_state) : "—"], ["엔드포인트 차단 24시간", device ? denialCount(device) || "—" : "—"]])}
       ${device && Object.keys(device.checks || {}).length ? html`<table class="data"><thead><tr><th>점검 항목</th><th>결과</th></tr></thead><tbody>
         ${Object.entries(device.checks).map(([k, v]) => html`<tr><td>${CHECK_LABEL[k] || k}</td><td>${v ? chip("allow", "정상") : chip("block", "미충족")}</td></tr>`)}</tbody></table>` : empty("점검 결과 없음")}
@@ -3365,7 +3376,7 @@ function recipientsPanel(recipients) {
     { end: html`<button class="btn" type="button" data-act="alert-recipients" data-primary="${recipients.primary?.name || ""}" data-secondary="${recipients.secondary?.name || ""}">수신처 설정</button>
       ${["primary", "secondary"].filter((t) => recipients[t]).map((t) => html`<button class="btn" type="button" data-act="alert-test" data-tier="${t}">${DELIVERY_TIER[t]} 시험 송신</button>`)}` });
 }
-function auditTab(retention) {
+function auditTab(retention, incidentData) {
   const f = feed.filters;
   const input = (key, label, type, value) => html`<label>${label}<input data-filter="${key}" ${["since", "until"].includes(key) ? raw('data-ko="1" placeholder="2026.11.13 18:28"') : ""} type="${type}" value="${value}" aria-label="${label}" /></label>`;
   return html`<div class="stack">
@@ -3377,20 +3388,21 @@ function auditTab(retention) {
       { end: retention ? html`<button class="btn" type="button" data-act="audit-retention" data-days="${retention.days}" data-floor="${retention.floor_days}"
         data-jurisdictions="${JSON.stringify(retention.jurisdictions || [])}">변경</button>` : "" })}
     ${panel("내보내기", html`<div class="filters">${input("since", "시작", "text", koInput(f.since))}${input("until", "종료", "text", koInput(f.until))}
-      ${input("policy", "정책", "search", f.policy)}${auditTools()}</div>`)}</div>`;
+      ${input("policy", "정책", "search", f.policy)}${auditTools()}</div>`)}
+    ${incidentData === null || incidentData.incidents.length ? incidentsPanel(incidentData) : ""}</div>`;
 }
 
 const EVENT_KIND = { "tools/call": "도구 호출", "mcp-connection": "연결 거부" };
 const TOOL_PATH = { gateway: ["brand", "게이트웨이"], connector: ["restrict", "커넥터"], local: ["alert", "로컬 MCP"] };
 const byteText = (n) => { const v = Number(n) || 0; return v < 1024 ? `${v} B` : v < 1048576 ? `${(v / 1024).toFixed(1)} KB` : `${(v / 1048576).toFixed(1)} MB`; };
-function endpointCallsTab(toolData) {
-  return { key: "tools", label: "엔드포인트 관찰", n: toolData?.total, body: panel("엔드포인트 관찰", !toolData ? empty("", { failed: true }) : toolData.rows.length ? html`<table class="data"><thead><tr><th>시각</th><th>엔드포인트</th><th>하네스</th><th>경로</th><th>MCP 서버 · 도구</th><th>게이트웨이 판정</th><th>도구 실행</th><th>업무 결과</th><th class="num">입력</th><th class="num">출력 크기</th></tr></thead><tbody>${toolData.rows.map((e) => html`<tr ${e.decision_id ? raw(`class="clickable" tabindex="0" data-act="decision" data-id="${Number(e.decision_id)}"`) : ""}>
+function endpointCallsPanel(toolData) {
+  return panel("엔드포인트 관찰", !toolData ? empty("", { failed: true }) : toolData.rows.length ? html`<table class="data"><thead><tr><th>시각</th><th>엔드포인트</th><th>하네스</th><th>경로</th><th>MCP 서버 · 도구</th><th>게이트웨이 판정</th><th>도구 실행</th><th>업무 결과</th><th class="num">입력</th><th class="num">출력 크기</th></tr></thead><tbody>${toolData.rows.map((e) => html`<tr ${e.decision_id ? raw(`class="clickable" tabindex="0" data-act="decision" data-id="${Number(e.decision_id)}"`) : ""}>
         <td class="small nowrap">${when(e.called_at, { seconds: true })}</td><td>${e.hostname || e.endpoint_id}<span class="sub">${[e.owner_name, e.account].filter((v, i, all) => v && v !== e.hostname && all.indexOf(v) === i).join(" · ")}</span></td>
         <td>${chip("plain", harnessName(e.harness))}</td><td>${chip(...(TOOL_PATH[e.path] || ["outline", e.path]))}</td>
         <td><b>${e.server_name || e.server}</b><span class="sub mono">${e.tool}</span></td>
         <td>${e.decision ? html`${decisionChip(e.decision)}<span class="sub">${policyLabel(e.policy_id)}</span>${e.link_strength === "supporting" ? html`<span class="sub">보조 연결</span>` : ""}` : e.outcome_axes?.decision || "—"}</td>
         <td>${e.outcome_axes?.execution || "—"}</td><td>${e.outcome_axes?.task ? outcomeSummary({ task: e.outcome_axes.task }) : e.failed === true ? chip("block", "도구 오류") : "—"}</td>
-        <td class="num">${e.input_bytes == null ? "—" : byteText(e.input_bytes)}</td><td class="num">${e.output_bytes == null ? "—" : byteText(e.output_bytes)}</td></tr>`)}</tbody></table>` : empty("엔드포인트 관찰 기록 없음"), { flush: true, sub: toolData ? `관찰 ${toolData.total}건` : "" }) };
+        <td class="num">${e.input_bytes == null ? "—" : byteText(e.input_bytes)}</td><td class="num">${e.output_bytes == null ? "—" : byteText(e.output_bytes)}</td></tr>`)}</tbody></table>` : empty("엔드포인트 관찰 기록 없음"), { flush: true, sub: toolData ? `관찰 ${toolData.total}건` : "" });
 }
 
 let policyWindow = { key: "24h", since: new Date(), until: new Date(), activity: null, enforcement: "enforce" };
@@ -3839,6 +3851,7 @@ const ACTIONS = {
   },
   decision: (el) => showDecision(el.dataset.id),
   "endpoint-device": (el) => showEndpoint(el.dataset.id),
+  person: (el) => showPerson(el.dataset.id),
   relationship: (el) => showRelationship(el.dataset.id),
   approval: (el) => showApproval(el.dataset.id),
   "approval-refresh": () => reload(),
@@ -5139,6 +5152,15 @@ document.addEventListener("change", (event) => {
   const coverageFilter = event.target.closest("[data-coverage-filter]");
   if (coverageFilter) {
     ACTIONS["coverage-filter"]({ dataset: { key: coverageFilter.dataset.coverageFilter, value: coverageFilter.value } });
+    return;
+  }
+  if (event.target.matches('[data-act-change="feed-route"]')) {
+    const q = new URLSearchParams(current.query);
+    q.set("t", "live");
+    if (event.target.value === "endpoint") q.set("route", "endpoint"); else q.delete("route");
+    current.query = q;
+    history.replaceState(history.state, "", routeHash(q));
+    reload();
     return;
   }
   const filter = event.target.closest("[data-filter]");
