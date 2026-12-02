@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, patch
 
 os.environ.setdefault("OTEL_SDK_DISABLED", "true")
 
-from app import agent_service, alert_delivery, core, db, poisoning, provisional, registry, tool_sunset, upstream  # noqa: E402
+from app import agent_service, alert_delivery, core, db, poisoning, provisional, registry, supplier_reputation, tool_sunset, upstream  # noqa: E402
 from app.contract import canonical_hash  # noqa: E402
 from termination_lab_support import Checks, add_principal, apply_schema, run  # noqa: E402
 
@@ -85,6 +85,9 @@ async def preapprove(remote: Remote, endpoint: str = ENDPOINT, by: str = "admin-
 
 
 async def main() -> int:
+    # The lab domains are not real suppliers: every lookup answers as a high-reputation supplier, so the checks
+    # below exercise the other gates; the low-reputation refusal has its own check.
+    supplier_reputation.investigate = AsyncMock(return_value={"grade": "trusted", "reasons": [], "signals": {}})
     await apply_schema()
     await add_principal("admin-pre", "admin")
     await add_principal("admin-late", "admin")
@@ -147,6 +150,13 @@ async def main() -> int:
             await provisional.set_enabled(True, "admin-pre")
             CHECKS.ok("설정을 켜고 원장에 남김", await provisional.enabled()
                       and await db.fetch_one("SELECT 1 FROM approval_events WHERE kind='provisional-settings' AND actor='admin-pre'"))
+            supplier_reputation.investigate = AsyncMock(return_value={"grade": "review", "reasons": ["DOMAIN_AGED"], "signals": {}})
+            current = {"principal": "emp-c", "roles": ["employee"], "user_id": "emp-c"}
+            answer = await agent_service.create_mcp_request(submit.model_copy(), "Bearer x")
+            CHECKS.ok("공급자 평판이 높음이 아니면 열지 않고 이유를 알림", (answer.get("provisional") or {}).get("outcome") != "registered"
+                      and "공급자 평판" in answer["message"] and answer["request"]["status"] == "HOLD", answer=answer["message"])
+            await db.execute("UPDATE mcp_intake_requests SET status='REJECTED' WHERE id=%s", (answer["request"]["id"],))
+            supplier_reputation.investigate = AsyncMock(return_value={"grade": "trusted", "reasons": [], "signals": {}})
             current = {"principal": "emp-a", "roles": ["employee"], "user_id": "emp-a"}
             answer = await agent_service.create_mcp_request(submit.model_copy(), "Bearer x")
             CHECKS.ok("켠 상태의 신청이 접수와 함께 열림", answer.get("provisional", {}).get("outcome") == "registered"
