@@ -111,6 +111,34 @@ async def endpoint_alerts():
         await emit_alert("endpoint-quarantined", "endpoint-managed", row["id"],
                          {"endpoint_id": row["endpoint_id"], "hostname": row["hostname"],
                           "files": detail.get("mismatched_files") or [], "checks": failed})
+    # A PC whose kit stopped reporting is refused with a report-expired code. One refusal can be a laptop waking
+    # from sleep, so the alert needs a second one within five minutes; one alert stays open per PC until it resumes.
+    lost = await db.fetch_all(
+        """SELECT DISTINCT ON (e2.endpoint_id) e2.id, e2.endpoint_id, a.hostname, e1.observed_at AS first_at, e2.observed_at AS last_at
+             FROM endpoint_managed_events e2 JOIN endpoint_agents a USING (endpoint_id)
+             CROSS JOIN LATERAL (SELECT coalesce(max(x.resolved_at),'-infinity'::timestamptz) AS t FROM ops_alerts x
+                                  WHERE x.kind='endpoint-report-lost' AND x.evidence->>'endpoint_id'=e2.endpoint_id) closed
+             JOIN endpoint_managed_events e1 ON e1.endpoint_id=e2.endpoint_id AND e1.id<e2.id
+                  AND e1.kind IN ('mcp-auth-denied','token-denied') AND e1.detail->>'code'='report-expired'
+                  AND e1.observed_at>=e2.observed_at-interval '5 minutes' AND e1.observed_at>closed.t
+            WHERE e2.kind IN ('mcp-auth-denied','token-denied') AND e2.detail->>'code'='report-expired'
+              AND e2.observed_at>now()-interval '1 day' AND a.status='active'
+              AND (a.heartbeat_at IS NULL OR a.heartbeat_at<e2.observed_at)
+              AND NOT EXISTS (SELECT 1 FROM ops_alerts x WHERE x.kind='endpoint-report-lost' AND NOT x.synthetic
+                              AND x.resolved_at IS NULL AND x.evidence->>'endpoint_id'=e2.endpoint_id)
+            ORDER BY e2.endpoint_id, e2.id LIMIT 200""")
+    for row in lost:
+        await emit_alert("endpoint-report-lost", "endpoint-managed", row["id"],
+                         {"endpoint_id": row["endpoint_id"], "hostname": row["hostname"],
+                          "first_at": row["first_at"].isoformat(), "last_at": row["last_at"].isoformat()})
+    # Resolved when the PC reports again, or when it is no longer a registered, active PC.
+    await db.execute(
+        """UPDATE ops_alerts x SET resolved_at=now(),
+                  resolved_reason=CASE WHEN s.status='active' THEN 'report-resumed' ELSE 'decommissioned' END
+             FROM (SELECT x2.id, a.status, a.heartbeat_at, (x2.evidence->>'last_at')::timestamptz AS last_at
+                     FROM ops_alerts x2 LEFT JOIN endpoint_agents a ON a.endpoint_id=x2.evidence->>'endpoint_id'
+                    WHERE x2.kind='endpoint-report-lost' AND x2.resolved_at IS NULL) s
+            WHERE x.id=s.id AND (s.status IS DISTINCT FROM 'active' OR s.heartbeat_at>s.last_at)""")
 
 
 def selected(server_id, source):

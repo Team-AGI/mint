@@ -1,0 +1,125 @@
+"""D5: a PC whose kit stopped reporting raises one alert after repeated refusals and clears it when reporting resumes."""
+from __future__ import annotations
+
+import json
+import secrets
+
+from app import alert_delivery, audit, db, endpoint_plane, idp, ops_response
+from psycopg.types.json import Jsonb
+from termination_lab_support import Checks, add_principal, apply_schema, run
+
+CHECKS = Checks("endpoint report lost alert")
+OWNER = "d5-owner"
+
+
+async def device(endpoint_id: str, heartbeat: str | None = None) -> None:
+    await db.execute(
+        """INSERT INTO endpoint_agents(endpoint_id,hostname,platform,agent_version,owner_token,status,managed_state,device_epoch)
+           VALUES (%s,%s,'linux','1',%s,'active','active','e1') ON CONFLICT (endpoint_id) DO NOTHING""",
+        (endpoint_id, endpoint_id, OWNER))
+    await db.execute("UPDATE endpoint_agents SET heartbeat_at=now()-%s::interval WHERE endpoint_id=%s", (heartbeat or "1 hour", endpoint_id))
+
+
+async def event(endpoint_id: str, minutes_ago: float, kind: str = "mcp-auth-denied", code: str | None = "report-expired") -> None:
+    detail = {"reason": "x", **({"code": code} if code else {})}
+    await db.execute(
+        """INSERT INTO endpoint_managed_events(endpoint_id,owner_token,kind,detail,observed_at)
+           VALUES (%s,%s,%s,%s,now()-make_interval(secs=>%s))""", (endpoint_id, OWNER, kind, Jsonb(detail), minutes_ago * 60))
+
+
+async def alerts(endpoint_id: str) -> list[dict]:
+    return await db.fetch_all(
+        "SELECT * FROM ops_alerts WHERE kind='endpoint-report-lost' AND evidence->>'endpoint_id'=%s ORDER BY id", (endpoint_id,))
+
+
+async def scenarios() -> None:
+    key = secrets.token_urlsafe(32)
+    await endpoint_plane.issue_device("d5-real", "d5-real", "linux", OWNER, ["enforcement"], "lab", key)
+    await db.execute("UPDATE endpoint_agents SET managed_state='active',device_epoch='e1',heartbeat_at=now()-interval '10 minutes' WHERE endpoint_id='d5-real'")
+    response = await idp.device_token(key)
+    row = await db.fetch_one("SELECT * FROM endpoint_managed_events WHERE endpoint_id='d5-real' AND kind='token-denied'")
+    CHECKS.ok("expired report: token refusal carries the code",
+              response.status_code == 403 and row and row["detail"].get("code") == "report-expired", detail=row and row["detail"])
+    await db.execute("UPDATE endpoint_agents SET managed_state='quarantined' WHERE endpoint_id='d5-real'")
+    await idp.device_token(key)
+    rows = await db.fetch_all("SELECT detail FROM endpoint_managed_events WHERE endpoint_id='d5-real' AND kind='token-denied' ORDER BY id")
+    CHECKS.ok("quarantine refusal has no code", len(rows) == 2 and "code" not in rows[1]["detail"], rows=rows)
+    await db.execute("UPDATE endpoint_agents SET managed_state='active',heartbeat_at=now() WHERE endpoint_id='d5-real'")
+    failure = await endpoint_plane.managed_failure({"token": OWNER, "managed_required": True},
+                                                   {"device_id": "d5-real", "device_epoch": "e1", "scope": "mcp"})
+    CHECKS.ok("fresh report passes the report check", failure != endpoint_plane.REPORT_EXPIRED, failure=failure)
+
+    await device("d5-a", "30 minutes")
+    await event("d5-a", 2)
+    await ops_response.endpoint_alerts()
+    CHECKS.ok("one refusal: no alert", not await alerts("d5-a"))
+    await event("d5-a", 1, "token-denied")
+    await ops_response.endpoint_alerts()
+    await ops_response.endpoint_alerts()
+    found = await alerts("d5-a")
+    CHECKS.ok("two refusals within five minutes: one alert, no duplicate", len(found) == 1 and found[0]["resolved_at"] is None, found=len(found))
+    await event("d5-a", 0.5)
+    await ops_response.endpoint_alerts()
+    CHECKS.ok("further refusals fold into the open alert", len(await alerts("d5-a")) == 1)
+
+    await db.execute("UPDATE endpoint_agents SET heartbeat_at=now() WHERE endpoint_id='d5-a'")
+    await ops_response.endpoint_alerts()
+    found = await alerts("d5-a")
+    CHECKS.ok("resumed report resolves the alert", len(found) == 1 and found[0]["resolved_reason"] == "report-resumed", found=found)
+    await ops_response.endpoint_alerts()
+    CHECKS.ok("old events do not reopen it", len(await alerts("d5-a")) == 1)
+
+    await db.execute("UPDATE ops_alerts SET resolved_at=now()-interval '10 minutes' WHERE kind='endpoint-report-lost'")
+    await db.execute("UPDATE endpoint_agents SET heartbeat_at=now()-interval '1 minute' WHERE endpoint_id='d5-a'")
+    await event("d5-a", 0.2)
+    await event("d5-a", 0.1)
+    await ops_response.endpoint_alerts()
+    CHECKS.ok("a new stoppage raises a new alert", len(await alerts("d5-a")) == 2)
+
+    await device("d5-b")
+    await event("d5-b", 20)
+    await event("d5-b", 1)
+    await ops_response.endpoint_alerts()
+    CHECKS.ok("refusals more than five minutes apart: no alert", not await alerts("d5-b"))
+
+    await device("d5-c")
+    await event("d5-c", 2, code=None)
+    await event("d5-c", 1, "token-denied", code=None)
+    await ops_response.endpoint_alerts()
+    CHECKS.ok("inactive device or policy mismatch refusals are not this alert", not await alerts("d5-c"))
+
+    for name in ("d5-d", "d5-e"):
+        await device(name)
+        await event(name, 2)
+        await event(name, 1)
+        await ops_response.endpoint_alerts()
+    CHECKS.ok("both PCs have an open alert", len(await alerts("d5-d")) == 1 and len(await alerts("d5-e")) == 1)
+    await endpoint_plane.revoke_device("d5-d", "lab-admin")
+    one = (await alerts("d5-d"))[0]
+    CHECKS.ok("deregistration resolves the alert immediately", one["resolved_reason"] == "decommissioned", alert=one["resolved_reason"])
+    await db.execute("UPDATE endpoint_agents SET status='revoked' WHERE endpoint_id='d5-e'")
+    await ops_response.endpoint_alerts()
+    two = (await alerts("d5-e"))[0]
+    CHECKS.ok("a retired PC's alert is resolved by the loop", two["resolved_reason"] == "decommissioned")
+    await event("d5-d", 0.2)
+    await event("d5-d", 0.1)
+    await ops_response.endpoint_alerts()
+    CHECKS.ok("no alert for a deregistered PC", len(await alerts("d5-d")) == 1)
+
+    listed = (await audit.alerts(limit=50))["alerts"]
+    mine = [a for a in listed if a["kind"] == "endpoint-report-lost"]
+    CHECKS.ok("alert list carries the resolution", mine and all("resolved_at" in a for a in mine) and any(a["resolved_at"] for a in mine))
+    CHECKS.ok("kind has a name and a procedure with the detection limit",
+              "endpoint-report-lost" in alert_delivery.KINDS and "3분" in alert_delivery.KINDS["endpoint-report-lost"][2])
+    print(json.dumps({"alerts": len(mine)}), flush=True)
+
+
+async def main() -> int:
+    await apply_schema()
+    await add_principal(OWNER)
+    await CHECKS.case("scenarios", scenarios())
+    return CHECKS.finish()
+
+
+if __name__ == "__main__":
+    run(main)

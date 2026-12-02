@@ -1001,6 +1001,7 @@ async def devices() -> list[dict]:
 # Managed enrollment reuses the device-key boundary. The key stays with the root
 # service; the ordinary user receives only a short-lived, device-bound MCP JWT.
 HEARTBEAT_SECONDS = 180
+REPORT_EXPIRED = "엔드포인트 점검 보고가 만료되어 연결을 중단했습니다."
 HEARTBEAT_INTERVAL = 60
 NETWORK_RETENTION_DAYS = 7
 MANAGED_CHECKS = {"apparmor_enforcing", "nftables_active", "protected_configs", "ordinary_account", "user_command_helpers"}
@@ -1580,7 +1581,7 @@ async def managed_failure(principal: dict, claims: dict, *, mint: bool = False, 
             or device["managed_state"] != "active" or device["device_epoch"] != claims.get("device_epoch")):
         return "활성 상태가 아니거나 이 사용자에게 등록되지 않은 엔드포인트입니다."
     if not device["heartbeat_at"] or (datetime.now(UTC) - device["heartbeat_at"]).total_seconds() >= HEARTBEAT_SECONDS:
-        return "엔드포인트 점검 보고가 만료되어 연결을 중단했습니다."
+        return REPORT_EXPIRED
     policy = await managed_policy(device)
     # A control change stops everything; a server list the device has not fetched yet is judged per server.
     if (not policy_installed(policy, device["policy_hash"], device["configuration_hashes"])

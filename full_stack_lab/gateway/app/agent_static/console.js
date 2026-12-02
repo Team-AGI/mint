@@ -596,8 +596,9 @@ function rememberTab(key) {
   history.replaceState(history.state, "", routeHash(q));
 }
 
-const ALERT_KIND = { "unapproved-endpoint-mcp": "미등록 MCP 사용", "endpoint-quarantined": "엔드포인트 격리", "unapproved-connection": "미승인 연결", "call-burst": "호출 급증",
+const ALERT_KIND = { "unapproved-endpoint-mcp": "미등록 MCP 사용", "endpoint-quarantined": "엔드포인트 격리", "endpoint-report-lost": "엔드포인트 보고 중단", "unapproved-connection": "미승인 연결", "call-burst": "호출 급증",
   "new-tool": "새 도구", "package-vulnerability": "패키지 취약점", "incident-deadline": "사고 보고 기한", "policy-self-test-failed": "정책 점검 실패" };
+const RESOLVED_REASON = { "report-resumed": "정상 보고 재개", decommissioned: "PC 등록 해제" };
 const ALERT_SEEN_KEY = "mcp-console-alerts-seen";
 const alertsSeen = () => { try { const ranges = JSON.parse(localStorage.getItem(`${ALERT_SEEN_KEY}-${viewer.user_id}`) || "[]"); return Array.isArray(ranges) ? ranges.filter((p) => Array.isArray(p) && p.length === 2 && p.every(Number.isSafeInteger) && p[0] <= p[1]) : []; } catch { return []; } };
 function markAlertsSeen(alerts) {
@@ -638,7 +639,7 @@ const alertTarget = (a) => {
   const person = a.owner_name || e.owner_name;
   const target = [...new Set([a.hostname || e.hostname, person].filter(Boolean))].join(" · ") || "—";
   if ((e.policy_id || "").startsWith("MCP-SHADOW-") || a.kind === "unapproved-endpoint-mcp") return [target, shadowLink(e.endpoint_id, e.record_kind, e.record_id)];
-  if (a.kind === "endpoint-quarantined") return [target, `#/endpoints?t=devices&endpoint=${encodeURIComponent(e.endpoint_id || "")}`];
+  if (a.kind === "endpoint-quarantined" || a.kind === "endpoint-report-lost") return [target, `#/endpoints?t=devices&endpoint=${encodeURIComponent(e.endpoint_id || "")}`];
   if (a.kind === "incident-deadline") return [`${e.jurisdiction || ""} ${e.stage || ""}`.trim() || "—", "#/activity?t=incidents"];
   if (e.server_id) return [a.server_name || e.server_id, `#/servers/${encodeURIComponent(e.server_id)}`];
   return ["—", ""];
@@ -649,6 +650,7 @@ const alertDetail = (a) => {
   if (e.reason) return e.reason;
   if (a.kind === "unapproved-endpoint-mcp") return [e.channel, e.place].filter(Boolean).join(" · ");
   if (a.kind === "endpoint-quarantined") return [...(e.files || []).map((f) => `${f} 변경`), ...(e.checks || []).map((c) => `${CHECK_LABEL[c] || "점검"} 실패`)].join(" · ");
+  if (a.kind === "endpoint-report-lost") return "점검 보고 만료 후 연결 요청이 거부되었습니다";
   if (a.kind === "new-tool") return (e.added || []).join(", ");
   return e.policy_id ? policyLabel(e.policy_id) : "";
 };
@@ -2048,7 +2050,7 @@ const listFilter = (list) => deviceQuery(current.query, list === "full_entries" 
 let endpointList = [];
 const endpointState = (r) => r.managed_state && MANAGED_STATE[r.managed_state] ? chip(MANAGED_TONE[r.managed_state], MANAGED_STATE[r.managed_state]) : chip("outline", "관리되지 않음");
 const osName = (platform) => PLATFORM[String(platform || "").split(/[\s-]/)[0].toLowerCase()] || String(platform || "");
-const REPORT_CHIP = { delayed: ["alert", "보고 지연"], stale: ["block", "24시간 이상 미보고"] };
+const REPORT_CHIP = { never: ["outline", "연결된 적 없음"], delayed: ["alert", "연결 끊김"], stale: ["block", "24시간 이상 미보고"] };
 const reportCell = (r) => {
   const state = reportState(r), at = when(r.last_seen_at, { year: true, seconds: true });
   return state === "fresh" ? html`<span title="${at}">${ago(r.last_seen_at)}</span>`
@@ -2080,7 +2082,8 @@ ROUTES.endpoints = async (_, tab, query = new URLSearchParams()) => {
       head: head("엔드포인트", { actions: html`<label class="inline-setting">새 PC 활성화<select data-act-change="endpoint-auto" aria-label="새 PC 활성화">${option("on", "자동", inv.settings?.auto_activate === false ? "off" : "on")}${option("off", "관리자 확인", inv.settings?.auto_activate === false ? "off" : "on")}</select></label>
         <button class="btn" type="button" data-act="device-issue">엔드포인트 등록</button>` }),
       kpis: html`${kpiStrip([["등록 PC", cards.total, "", "#/endpoints?t=devices"], ["최근 15분 보고", cards.reporting],
-        ["보고 지연", cards.delayed, cards.delayed ? "alert" : "", "#/endpoints?t=devices&silent=1"],
+        ["연결된 적 없음", cards.never, "", "#/endpoints?t=devices&silent=1"],
+        ["연결 끊김", cards.delayed, cards.delayed ? "alert" : "", "#/endpoints?t=devices&silent=1"],
         ["24시간 이상 미보고", cards.stale, cards.stale ? "block" : "", "#/endpoints?t=devices&silent=1"],
         ["격리", cards.quarantined, "block", "#/endpoints?t=devices&state=quarantined"],
         ["활성화 대기", cards.pending, "approval", "#/endpoints?t=devices&state=pending"]])}
@@ -2101,7 +2104,7 @@ ROUTES.endpoints = async (_, tab, query = new URLSearchParams()) => {
             </tbody></table>${rows.length ? "" : empty("엔드포인트 없음", { filtered: filter.size > 0 || silentOnly })}`, { flush: true,
             tools: html`<form class="filters" data-form="devices"><input type="search" name="q" maxlength="120" value="${query.get("q") || ""}" placeholder="사용자·호스트 검색" aria-label="사용자·호스트·엔드포인트 검색" />
               <select name="state" aria-label="관리 상태">${option("", "전체", query.get("state"))}${Object.entries({ ...MANAGED_STATE, unmanaged: "관리되지 않음" }).map(([k, v]) => option(k, v, query.get("state")))}</select>
-              <label class="check"><input type="checkbox" name="silent" value="1" ${silentOnly ? raw("checked") : ""} /> 보고 지연만</label>
+              <label class="check"><input type="checkbox" name="silent" value="1" ${silentOnly ? raw("checked") : ""} /> 연결 끊김만</label>
               <button type="submit" class="btn primary">조회</button><a class="btn" href="#/endpoints?t=devices">초기화</a></form>` }) },
         { key: "managed", label: "연결 이력", n: (inv.managed_events || []).length,
           body: panel("연결 이력", html`<table class="data"><thead><tr><th>시각</th><th>사용자·엔드포인트</th><th>내용</th><th>사유</th></tr></thead><tbody>
@@ -3144,6 +3147,7 @@ const deliveryChip = (delivery) => delivery?.problem ? html`<a href="#/activity?
 function deliveryState(a, health) {
   const by = Object.fromEntries((a.deliveries || []).map((d) => [d.tier, d]));
   if (a.acked_at) return chip("allow", "확인됨");
+  if (a.resolved_at) return chip("allow", "해소됨");
   if (by.secondary) return by.secondary.delivered_at ? chip("alert", "상위 전달됨") : by.secondary.failed_at ? chip("block", "상위 전달 실패") : chip("alert", "상위 전달 중");
   if (by.primary?.delivered_at) return chip("outline", "1차 전달됨");
   if (by.primary?.failed_at) return chip("block", "전달 실패");
@@ -3460,6 +3464,7 @@ const ACTIONS = {
     openDrawer("경보", kv([["사유", alertDetail(a) || ALERT_KIND[a.kind] || "—"],
       ["실행", a.execution || "미확인"], ["조치", href || alertCallsHref(a) ? html`${href ? html`<a class="btn sm" href="${href}">${a.kind === "unapproved-endpoint-mcp" || (a.evidence?.policy_id || "").startsWith("MCP-SHADOW-") ? "미등록 MCP 보기" : "대상 보기"}</a>` : ""}${a.kind === "package-vulnerability" && /^\d+\.\d+\.\d+$/.test(a.evidence?.version || "") ? html`<a class="btn sm" href="#/servers?t=supply&package=${encodeURIComponent(a.evidence.package)}&range=${encodeURIComponent(`=${a.evidence.version}`)}">영향 서버 조회</a>` : ""}${alertCallsHref(a) ? html`<a class="btn sm" href="${alertCallsHref(a)}">관련 호출</a>` : ""}` : "—"],
       ["전달", deliveryList(a)],
+      ...(a.resolved_at ? [["해소", RESOLVED_REASON[a.resolved_reason] || "해소됨"], ["해소 시각", when(a.resolved_at)]] : []),
       ["확인", a.acked_at ? `${a.acked_by} · ${when(a.acked_at)}` : html`<button class="btn sm" type="button" data-act="alert-ack" data-ids="${(alertGroups(loadedAlerts).find((g) => g.rows.some((r) => r.id === a.id))?.rows || [a]).filter((r) => !r.acked_at).map((r) => r.id).join(",")}">확인</button>`],
       ["종류", ALERT_KIND[a.kind] || "—"], ["대상", target], ["엔드포인트 식별자", a.evidence?.endpoint_id || "—"], ["시각", when(a.created_at)]]));
   },

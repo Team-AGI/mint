@@ -7,6 +7,7 @@ const count = (rows, test) => rows.filter(test).length;
 
 export const isSilent = (agent, now = Date.now()) => age(agent.last_seen_at, now) > FRESH_MS;
 export const reportState = (agent, now = Date.now()) => {
+  if (agent.managed_state && agent.managed_state !== "unmanaged" && !agent.heartbeat_at) return "never";
   const gap = age(agent.last_seen_at, now);
   return gap <= FRESH_MS ? "fresh" : gap <= DAY ? "delayed" : "stale";
 };
@@ -16,7 +17,7 @@ export function endpointCards(agents, now = Date.now()) {
   const state = (key) => count(live, (a) => reportState(a, now) === key);
   const silent = live.length - state("fresh");
   return { total: live.length, reporting: state("fresh"), silent, delayed: state("delayed"), stale: state("stale"),
-    quarantined: count(live, (a) => a.managed_state === "quarantined"), pending: count(live, (a) => a.managed_state === "pending") };
+    never: state("never"), quarantined: count(live, (a) => a.managed_state === "quarantined"), pending: count(live, (a) => a.managed_state === "pending") };
 }
 
 export function endpointRows(agents, devices, stations, accounts) {

@@ -19,6 +19,9 @@ async def revoke_device(endpoint_id: str, actor: str) -> dict:
             await connection.execute(
                 "INSERT INTO endpoint_managed_events(endpoint_id,owner_token,kind,detail) VALUES (%s,%s,'revoked',%s)",
                 (endpoint_id, row["owner_token"], Jsonb({"actor": actor})))
+        await connection.execute(
+            """UPDATE ops_alerts SET resolved_at=now(), resolved_reason='decommissioned'
+                WHERE kind='endpoint-report-lost' AND resolved_at IS NULL AND evidence->>'endpoint_id'=%s""", (endpoint_id,))
     await idp.revoke_device_tokens(endpoint_id)
     if row["owner_token"]:
         await upstream.release_pool(None, row["owner_token"], "device-revoked")

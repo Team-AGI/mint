@@ -33,6 +33,11 @@ KINDS = {
                                 "콘솔 → 엔드포인트 → 미등록 MCP에서 항목을 확인하고, 사용 대상이 아니면 해당 PC 사용자에게 설정 제거를 요청하십시오.", "#/endpoints?t=shadow"),
     "endpoint-quarantined": ("엔드포인트 격리", "high",
                              "콘솔 → 엔드포인트 → 기기에서 격리 사유를 확인하고, 원인을 해소한 뒤 복구하십시오.", "#/endpoints?t=devices"),
+    "endpoint-report-lost": ("엔드포인트 보고 중단", "high",
+                             "콘솔 → 엔드포인트 → 기기에서 마지막 보고 시각을 확인하고 해당 PC의 사용자에게 설치 키트 서비스가 실행 중인지 확인을 요청하십시오. "
+                             "PC가 정상 보고를 다시 시작하거나 등록이 해제되면 경보가 해소됩니다. "
+                             "이 경보는 서비스 중지 후 3분부터 접근 토큰이 만료될 때까지 시도된 요청만 포착하며, PC가 꺼져 있거나 요청이 없으면 발생하지 않습니다.",
+                             "#/endpoints?t=devices"),
     "incident-deadline": ("사고 보고 기한 임박", "high",
                           "콘솔 → 호출·감사 → 사고 보고에서 기한과 필요한 증빙을 확인하십시오.", "#/activity?t=incidents"),
     "policy-self-test-failed": ("정책 점검 실패", "high",
@@ -179,7 +184,7 @@ async def _enqueue(recipient_tiers: set) -> None:
             """INSERT INTO alert_deliveries(alert_id,tier,reason)
                SELECT d.alert_id,'secondary',CASE WHEN d.delivered_at IS NULL THEN 'delivery-failed' ELSE 'unacknowledged' END
                  FROM alert_deliveries d JOIN ops_alerts a ON a.id=d.alert_id
-                WHERE d.tier='primary' AND a.acked_at IS NULL AND d.created_at>now()-interval '1 day'
+                WHERE d.tier='primary' AND a.acked_at IS NULL AND a.resolved_at IS NULL AND d.created_at>now()-interval '1 day'
                   AND (d.failed_at IS NOT NULL OR d.created_at<now()-make_interval(secs=>%s))
                ON CONFLICT DO NOTHING""", (ESCALATE_SECONDS,))
 
