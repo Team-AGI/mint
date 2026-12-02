@@ -47,16 +47,26 @@ class Detail(unittest.TestCase):
                 self.assertIn(block["kind"], {"gateway", "definition", "python"}, p["id"])
                 path = ROOT / block["file"]
                 self.assertTrue(path.is_file(), block["file"])
-                if block["kind"] == "python":
-                    lines = path.read_text(encoding="utf-8").split("\n")
-                    self.assertTrue(block["refs"] and all(f'"{block["rule"]}"' in lines[n - 1] for n in block["refs"]), (p["id"], block["file"]))
-                    continue
                 lines = path.read_text(encoding="utf-8").split("\n")
                 self.assertEqual("\n".join(lines[block["start"] - 1:block["end"]]), block["code"], (p["id"], block["file"], block["start"]))
+                if block["kind"] == "python":
+                    self.assertTrue(block["refs"] and all(block["start"] <= n <= block["end"] and f'"{block["rule"]}"' in lines[n - 1] for n in block["refs"]), (p["id"], block["file"]))
+                    continue
                 if block["kind"] == "definition":
                     self.assertTrue(f"pol_id: {p['id']}" in block["code"] or f'finding("{p["id"]}"' in block["code"], p["id"])
                 else:
                     self.assertTrue(block["rule"] in p["runtime_rule_ids"] and block["rule"] in block["code"] or block["rule"].startswith("PAC-"), (p["id"], block["rule"]))
+
+    def test_python_enforcement_shows_code_and_comes_before_gateway_and_definition_blocks(self):
+        order = {"python": 0, "gateway": 1, "definition": 2}
+        for p in POLICIES:
+            kinds = [order[block["kind"]] for block in p["rego"]]
+            self.assertEqual(kinds, sorted(kinds), p["id"])
+            for block in p["rego"]:
+                if block["kind"] == "python":
+                    self.assertTrue(block["code"].strip() and block["end"] - block["start"] < 100, (p["id"], block["file"], block["start"]))
+        e17 = [block for block in next(p for p in POLICIES if p["id"] == "POL-E-17")["rego"] if block["kind"] == "python"]
+        self.assertTrue(any(block["function"] == "execute_call" and "POL-E-17" in block["code"] for block in e17))
 
     def test_policies_without_code_are_only_those_the_gateway_never_brokers(self):
         self.assertEqual([p["id"] for p in POLICIES if not p["rego"]], ["POL-O-05"])

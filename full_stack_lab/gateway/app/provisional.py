@@ -246,7 +246,7 @@ async def activate(intake_id: uuid.UUID, caller: str) -> dict:
                 WHERE id=%s AND status='HOLD' AND evidence=%s RETURNING id,status""",
             (Jsonb(evidence), Jsonb(source), Jsonb(plan["risk_input"]), pre["created_by"], intake_id, Jsonb(row["evidence"])),
             kind="intake-approve", outcome="approved", target_kind="intake", target_id=intake_id, actor=ACTOR,
-            applicant=row["submitted_by"], reason="사전 승인 목록에 따른 임시 승인",
+            applicant=row["submitted_by"], reason="사전 승인 목록에 따른 선허용",
             scope={"provisional": True, **marker, "risk_tier": risk_record["tier"], "approvers": [pre["created_by"]],
                    "endpoint": row["endpoint_url"], "tools": registration["tools"], "data_class": registration["data_class"],
                    "allowed_principals": [row["submitted_by"]]}, connection=lock)

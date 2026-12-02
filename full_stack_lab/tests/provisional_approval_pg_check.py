@@ -20,7 +20,7 @@ from app import agent_service, alert_delivery, core, db, poisoning, provisional,
 from app.contract import canonical_hash  # noqa: E402
 from termination_lab_support import Checks, add_principal, apply_schema, run  # noqa: E402
 
-CHECKS = Checks("임시 승인(사전 승인 목록 기반)")
+CHECKS = Checks("선허용(사전 승인 목록 기반)")
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("policy_remote_fixture", ROOT / "fixtures" / "policy-remote-mcp" / "server.py")
 fixture = importlib.util.module_from_spec(spec)
@@ -192,7 +192,7 @@ async def main() -> int:
         CHECKS.ok("경보 종류 provisional-approval 한 건", alert and alert["evidence"]["intake_id"] == str(first["id"])
                   and alert["evidence"]["server_id"] == server_id)
         text = alert_delivery.message({**alert, "server_name": None}, "primary", "담당자", "new", None)
-        CHECKS.ok("경보 문구에 임시 승인과 신청 상세 경로", "임시 승인" in text and f"#/intake/{first['id']}" in text, text=text[:80])
+        CHECKS.ok("경보 문구에 선허용과 신청 상세 경로", "선허용" in text and f"#/intake/{first['id']}" in text, text=text[:80])
 
         # The post-review item stays open after the alert is acknowledged, until formal approval, withdrawal or expiry.
         CHECKS.ok("경보 확인이 서버에 저장됨(새 창에서도 읽음)", await alert_delivery.acknowledge([alert["id"]], "admin-pre") == 1)

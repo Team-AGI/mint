@@ -156,7 +156,7 @@ table.call-table{min-width:900px}table.call-table td:nth-child(2){min-width:140p
 table.call-table td:nth-child(4){min-width:200px;max-width:360px}table.call-table td:last-child{min-width:150px}
 .outcome-axes{display:grid;gap:6px;min-width:290px}.outcome-axes .row-actions{flex-wrap:nowrap;justify-content:space-between}.outcome-axes .row-actions>span:first-child{white-space:nowrap;color:var(--ink-2)}
 .num{text-align:right;font-variant-numeric:tabular-nums}.muted{color:var(--ink-3)}.small{font-size:12.5px}.nowrap{white-space:nowrap;font-variant-numeric:tabular-nums}
-table.data .address,table.data .hash,table.data code{word-break:normal;overflow-wrap:anywhere}
+table.data .address,table.data .hash{word-break:normal;overflow-wrap:anywhere}table.data code,table.data .sub.mono{word-break:normal;overflow-wrap:break-word}
 table.data .chip{word-break:keep-all;overflow-wrap:normal}
 details.panel>summary{padding:16px 20px;cursor:pointer;font-weight:600}
 #catalog-results{overflow-x:auto;overscroll-behavior-x:contain}
@@ -513,3 +513,8 @@ dialog[open]::backdrop{animation:fade-in var(--t2) ease-out}
 .settings-nav a[aria-current="page"]{background:var(--brand-soft);color:var(--brand-2);font-weight:700}
 @media(max-width:900px){.settings-layout{grid-template-columns:minmax(0,1fr)}.settings-nav{flex-direction:row;flex-wrap:wrap;position:static}}
 .kv + .code-title,.basis-list + .code-title,.empty + .code-title{margin-top:28px}
+.tab-group{margin-right:8px;font-size:11px;font-weight:500;color:var(--ink-3)}
+.crit .c li{overflow-wrap:anywhere}
+.drawer>header h2,.detail-title h3{word-break:keep-all;overflow-wrap:break-word}
+.code-head>span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}.code-head>.muted{margin-right:8px}
+@media(max-width:600px){.feed-toolbar,.pager{flex-wrap:wrap}.feed-toolbar>*,.pager>*{min-width:0;max-width:100%}.feed-panels .seg{flex-wrap:wrap}.feed-panels .filters label,.feed-panels .filters .grow{flex:1 1 100%}}

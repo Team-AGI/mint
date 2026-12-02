@@ -15,7 +15,7 @@ const base = { id: 7, display_name: "Docs", status: "APPROVED", created_at: "x",
 
 test("a provisional approval is listed with its own chip, expiry and tool counts", async () => {
   const out = (await myRoute(make({ ...base, provisional: { open: true, valid_until: "2026-12-03", tools: ["a"], deferred: ["b", "c"] } }), "mine", new URLSearchParams())).html;
-  assert.match(out, /\[alert:임시 승인\]/);
+  assert.match(out, /\[alert:선허용\]/);
   assert.match(out, /T\(2026-12-03\)/);
   assert.match(out, /먼저 열린 도구 1개 · 정식 승인 뒤 2개/);
   assert.doesNotMatch(out, /\[allow:승인\]/);

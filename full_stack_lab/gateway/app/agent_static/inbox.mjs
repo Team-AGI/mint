@@ -61,7 +61,7 @@ export async function loadInbox(c) {
   for (const r of requests?.requests || []) {
     if (!(INTAKE_OPEN.includes(r.status) || (r.status === "APPROVED" && !r.registered_server_id) || r.provisional?.open)) continue;
     items.push({ key: `intake:${r.id}`, kind: "intake", type: "intake", at: r.created_at, expires: r.provisional?.open ? r.provisional.valid_until : undefined, own: r.own, who: r.submitted_by_name || "—",
-      summary: r.display_name, sub: r.provisional?.open ? "임시 승인 · 사후 검토" : (c.INTAKE_STATUS[r.status] || [])[1] || "", href: `#/intake/${encodeURIComponent(r.id)}`, raw: r });
+      summary: r.display_name, sub: r.provisional?.open ? "선허용 · 사후 검토" : (c.INTAKE_STATUS[r.status] || [])[1] || "", href: `#/intake/${encodeURIComponent(r.id)}`, raw: r });
   }
   for (const r of asked?.requests || []) {
     items.push({ key: `endpoint:${r.id}`, kind: "endpoint", type: "endpoint", at: r.created_at, who: r.owner_name || r.hostname || "—",
@@ -117,17 +117,18 @@ export async function inboxRoute(c, query, data = null) {
   const counts = Object.fromEntries(KINDS.map(([key]) => [key, items.filter((item) => item.kind === key).length]));
   const shown = filter ? items.filter((item) => item.kind === filter) : items;
   const href = (extra = {}) => `#/overview?${new URLSearchParams({ t: "todo", ...extra })}`;
-  const chips = c.filterChips([["", "전체", items.length, href()], ...KINDS.map(([key, label]) => [key, label, counts[key], href({ f: key })]),
+  const chips = c.filterChips([["", "전체", items.length, href()], ...KINDS.filter(([key]) => counts[key] || key === filter).map(([key, label]) => [key, label, counts[key], href({ f: key })]),
     ["history", "처리 이력", null, href({ view: "history" })],
     ...(unreadAlerts ? [["alerts", "읽지 않은 경보", unreadAlerts, ALERTS_HREF]] : [])], history ? "history" : filter);
   const table = shown.length ? c.html`<table class="data rows-32 inbox-table"><thead><tr><th>유형</th><th>요약</th><th>대상</th>
     <th class="num">대기</th><th class="num">만료</th><th></th></tr></thead><tbody>${shown.map((item) => row(c, item))}</tbody></table>`
-    : c.empty("처리할 일 없음", { filtered: Boolean(filter) });
+    : unreadAlerts && !filter ? c.empty(`읽지 않은 경보 ${unreadAlerts}건 —`, { href: ALERTS_HREF, action: "경보 보기" })
+      : c.empty("처리할 일 없음", { filtered: Boolean(filter) });
   const status = failed.size ? c.chip("alert", `조회 실패 ${[...failed].map((key) => new Map(KINDS).get(key) || key).join(", ")}`) : "";
   loaded = items;
   return {
     html: c.html`${chips}${history ? c.approvalHistory() : c.panel("대기 중", table, { flush: true })}`,
-    status, total: items.length,
+    status, total: items.length + unreadAlerts,
     open: query.get("open") || "",
   };
 }

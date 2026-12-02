@@ -7,7 +7,8 @@ Sources:
     workbook sheets "보안 정책" and "정책 실행 규칙" -> risk, checkpoint, exception_text
     workbook basis sheets + policy/source/policy_basis_map.json -> basis (items are verified against the sheets)
     policy/pac/*.rego, full_stack_lab/opa/policy.rego, pac15.rego -> rego blocks with line ranges
-    full_stack_lab/gateway/app/*.py -> python enforcement modules
+    full_stack_lab/gateway/app/*.py -> python enforcement code: the function that holds the reference (AST), or for functions
+        over PYTHON_WHOLE lines the outermost statement of at most PYTHON_STATEMENT lines around each reference
     policy/pac/catalog.rego -> catalog category and enforcer
     policy/source/policy_texts_en.json -> *_en fields
 
@@ -15,6 +16,7 @@ The workbook itself is not stored in the repository; its SHA-256 is recorded as 
 --check rebuilds in memory and exits 1 when the committed JSON differs.
 """
 import argparse
+import ast
 import hashlib
 import json
 import re
@@ -44,6 +46,8 @@ BEST_PRACTICES_URL = "https://modelcontextprotocol.io/docs/2026-07-28/tutorials/
 CHEAT_SHEET_URL = "https://cheatsheetseries.owasp.org/cheatsheets/MCP_Security_Cheat_Sheet.html"
 OWASP_URL = "https://owasp.org/projects/mcp-top-10"
 # Python modules that only report or display decisions; they never decide.
+PYTHON_WHOLE = 100
+PYTHON_STATEMENT = 60
 PYTHON_SKIP = {"organization_policy.py", "activity.py", "audit.py", "audit_minimize.py", "main.py", "outcomes.py", "replay.py"}
 TEXT_FIELDS = ["title", "content", "condition", "required_evidence", "pass_condition", "block_condition", "checkpoint", "exception_text"]
 
@@ -159,6 +163,46 @@ def python_refs(ids):
     return out
 
 
+def nested(body, line):
+    """Statements that contain `line`, outermost first."""
+    for node in body:
+        if node.lineno <= line <= node.end_lineno:
+            yield node
+            for attr in ("body", "orelse", "finalbody", "handlers"):
+                yield from nested(getattr(node, attr, None) or [], line)
+
+
+def python_blocks(path, refs):
+    """Code blocks of one Python module that hold the given reference lines."""
+    source = (ROOT / path).read_text(encoding="utf-8")
+    lines = source.split("\n")
+    tree = ast.parse(source)
+    span = lambda node: node.end_lineno - node.lineno + 1
+    found = {}
+    for line in refs:
+        chain = list(nested(tree.body, line))
+        funcs = [n for n in chain if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        func = funcs[-1] if funcs else None
+        if func and span(func) <= PYTHON_WHOLE:
+            node = func
+        else:
+            inner = chain[chain.index(func) + 1:] if func else chain
+            node = next((n for n in inner if span(n) <= PYTHON_STATEMENT), inner[-1] if inner else None)
+        if node is None:
+            continue
+        start = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+        found.setdefault((start, node.end_lineno), {"function": func.name if func else "", "refs": []})["refs"].append(line)
+    spans = sorted(found, key=lambda k: (k[0], -k[1]))
+    kept = []
+    for start, end in spans:
+        if kept and start >= kept[-1][0] and end <= kept[-1][1]:
+            found[kept[-1]]["refs"] += found[(start, end)]["refs"]
+            continue
+        kept.append((start, end))
+    return [{"function": found[k]["function"], "file": path, "start": k[0], "end": k[1], "refs": sorted(set(found[k]["refs"])),
+             "code": "\n".join(lines[k[0] - 1:k[1]])} for k in kept]
+
+
 def catalog_rows():
     rows = {}
     for match in re.finditer(r'^\t"(POL-[A-Z]-\d\d)": (\{.*\}),?\s*$', (ROOT / "policy" / "pac" / "catalog.rego").read_text(encoding="utf-8"), re.MULTILINE):
@@ -216,11 +260,12 @@ def build(xlsm):
                     basis[-1][f"{key}_en"] = english or ""
         p["basis"] = basis
         rego = []
-        for rid in p["runtime_rule_ids"]:
-            rego += runtime.get(rid, [])
         for rid in dict.fromkeys([*p["runtime_rule_ids"], pid]):
             if rid in python and not (rid in runtime and ledger.get(rid, {}).get("enforced_by") == "opa"):
-                rego += [{"kind": "python", "rule": rid, "file": path, "refs": lines[:8]} for path, lines in python[rid].items()]
+                for path, lines in python[rid].items():
+                    rego += [{"kind": "python", "rule": rid, **block} for block in python_blocks(path, lines)]
+        for rid in p["runtime_rule_ids"]:
+            rego += runtime.get(rid, [])
         rego += definitions.get(pid, [])
         p["rego"] = rego
         translated = texts["policies"].get(pid, {})

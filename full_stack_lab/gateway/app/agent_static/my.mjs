@@ -28,7 +28,7 @@ const CONSENT = { granted: ["allow", "동의함"], pending: ["alert", "동의 �
   before: ["outline", "동의 전"], none: ["outline", "동의 불필요"], unknown: ["outline", "확인 불가"] };
 
 const STAGE = { check: ["approval", "검사 중"], review: ["approval", "관리자 심사 대기"], action: ["alert", "직원 조치 필요"],
-  provisional: ["alert", "임시 승인"], approved: ["allow", "승인"], rejected: ["block", "거부"], retired: ["block", "폐기"] };
+  provisional: ["alert", "선허용"], approved: ["allow", "승인"], rejected: ["block", "거부"], retired: ["block", "폐기"] };
 function requestStage(c, r, servers, rows) {
   if (["VALIDATION_QUEUED", "VALIDATING"].includes(r.status)) return ["check", "자동 검사가 끝나면 관리자 심사로 넘어갑니다."];
   if (["HOLD", "VALIDATED", "REMOTE_REVIEWED"].includes(r.status)) return ["review", "할 일 없음 · 승인되면 「사용 가능한 MCP」에 표시됩니다."];

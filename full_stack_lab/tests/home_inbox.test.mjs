@@ -37,7 +37,7 @@ test("a failed alert lookup does not hide the queue", async () => {
 
 test("the todo tab has filter chips and one unread-alert link instead of KPI cards", async () => {
   const out = await inboxRoute(make({ unread_count: 3 }), new URLSearchParams("t=todo"));
-  assert.equal(out.total, 2);
+  assert.equal(out.total, 5);
   assert.match(out.html, /<on #\/overview\?t=todo>전체 2/);
   assert.match(out.html, /#\/overview\?t=todo&f=approval>호출 승인 1/);
   assert.match(out.html, /<off #\/activity\?t=alerts&alert_state=new>읽지 않은 경보 3/);
@@ -59,13 +59,26 @@ const source = readFileSync(new URL("../gateway/app/agent_static/console.js", im
 
 test("the menu has the five groups, settings at the bottom and no separate inbox or termination page", () => {
   const pages = source.slice(source.indexOf("const PAGES = ["), source.indexOf("];", source.indexOf("const PAGES = [")));
-  assert.deepEqual([...new Set([...pages.matchAll(/group: "([^"]+)"/g)].map((m) => m[1]))], ["홈", "MCP", "통제", "기록", "사람·기기", "관리"]);
+  assert.deepEqual([...new Set([...pages.matchAll(/group: "([^"]+)"/g)].map((m) => m[1]))], ["홈", "MCP", "통제", "기록", "사람·엔드포인트", "관리"]);
   assert.match(pages, /id: "settings", label: "설정", group: "관리"/);
   assert.doesNotMatch(pages, /id: "inbox"|id: "termination"/);
 });
 
 test("old addresses are redirected and the browser no longer stores alert read state", () => {
-  assert.match(source, /at\.page === "inbox"\) return go\("overview", "todo"\)/);
+  assert.match(source, /at\.page === "inbox"\) \{/);
+  assert.match(source, /const next = go\("overview", "todo"\)/);
   assert.match(source, /at\.page === "termination" && !at\.arg\) return go\("servers", "termination"\)/);
   assert.doesNotMatch(source, /mcp-console-alerts-seen|alertsSeen|markAlertsSeen|read_ranges/);
+});
+
+test("zero unread alerts and zero queue shows the plain empty state, unread alerts become the next action", async () => {
+  const none = (payload) => { const c = make(payload); c.api = async () => ({ approvals: [], total: 0, requests: [] }); c.gw = async (path) => (path.startsWith("audit/alerts") ? payload : { rows: [], requests: [], agents: [], policies: [] }); return c; };
+  const quiet = await inboxRoute(none({ unread_count: 0 }), new URLSearchParams("t=todo"));
+  assert.equal(quiet.total, 0);
+  assert.match(quiet.html, /처리할 일 없음/);
+  const alerts = await inboxRoute(none({ unread_count: 6 }), new URLSearchParams("t=todo"));
+  assert.equal(alerts.total, 6);
+  assert.doesNotMatch(alerts.html, /처리할 일 없음/);
+  assert.match(alerts.html, /읽지 않은 경보 6건/);
+  assert.doesNotMatch(alerts.html, /호출 승인 0|도입 신청 0|엔드포인트 요청 0/);
 });

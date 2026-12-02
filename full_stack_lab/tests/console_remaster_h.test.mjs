@@ -1,0 +1,96 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+
+globalThis.localStorage = { getItem: () => "en" };
+const { makeTranslator } = await import("../gateway/app/agent_static/i18n.mjs");
+const { EN } = await import("../gateway/app/agent_static/i18n-en.mjs");
+
+const dir = new URL("../gateway/app/agent_static/", import.meta.url);
+const source = readFileSync(new URL("console.js", dir), "utf8");
+const translate = makeTranslator(EN).translate;
+const HANGUL = /[가-힣]/;
+
+test("every enforcement rule name in the ledger has an English name", () => {
+  const ledger = JSON.parse(readFileSync(new URL("../opa/policy_ledger.json", import.meta.url), "utf8")).policy_ledger;
+  const missing = Object.entries(ledger).filter(([, row]) => HANGUL.test(translate(row.name))).map(([id]) => id);
+  assert.deepEqual(missing, []);
+});
+
+test("the feature is called 선허용 and the admin-chosen list 사전 승인, never 임시 승인", () => {
+  for (const name of readdirSync(dir)) {
+    if (!/\.(js|mjs)$/.test(name) || name === "i18n-en.mjs") continue;
+    assert.doesNotMatch(readFileSync(new URL(name, dir), "utf8"), /임시 승인/, name);
+  }
+  assert.equal(translate("선허용"), "Provisional access");
+  assert.equal(translate("사전 승인"), "Pre-approval");
+});
+
+test("the policy label uses the English title and translated ledger names in English mode", () => {
+  assert.match(source, /const ledgerName = .*t\(name\)/);
+  assert.match(source, /const orgPolicyTitle = .*policyText\(found, "title"\)/);
+  assert.match(source, /const policyLabel = \(id\) => ledgerName\(id\) \|\| orgPolicyTitle\(id\)/);
+});
+
+const procedure = (() => {
+  const start = source.indexOf("function procedureState(d) {");
+  const body = source.slice(start, source.indexOf("\n}\n", start) + 2);
+  return new Function(`const PROCEDURE = ["a", "b", "c", "d", "e", "f", "g"];\n${body}\nreturn procedureState;`)();
+})();
+
+test("the stepper marks every step that is satisfied and the current step is the first unmet one", () => {
+  const assessed = { case: { status: "ASSESSED", cutover_at: "x", grade: "T3" }, evidence: [{ meaning: { state: true } }],
+    targets: [{ status: "UNVERIFIABLE" }] };
+  const steps = procedure(assessed);
+  assert.deepEqual(steps.map((s) => s.done), [true, true, false, false, true, true, false]);
+  assert.deepEqual(steps.map((s) => s.now), [false, false, true, false, false, false, false]);
+  const ready = { case: { status: "ASSESSED", cutover_at: "x", grade: "T1" }, evidence: [{ meaning: { state: true } }], targets: [{ status: "REVOKED" }] };
+  assert.equal(procedure(ready)[6].now, true);
+});
+
+test("the close button is the primary action only when the closing step is current", () => {
+  assert.match(source, /const closeNow = Boolean\(procedureState\(d\)\[6\]\?\.now\)/);
+  assert.match(source, /c\.status === "ASSESSED" && !closeNow \? html`<button type="button" data-act="close-case">종결<\/button>`/);
+  assert.match(source, /c\.status === "ASSESSED" && closeNow \? html`<button class="btn danger solid" data-act="close-case">종결<\/button>`/);
+});
+
+test("the running servers tab and the vulnerability scan use the same lifecycle rule", () => {
+  assert.match(source, /const live = servers\.filter\(\(s\) => !s\.lifecycle \|\| s\.lifecycle === "OPERATING"\)/);
+  assert.match(source, /label: "운영 중", n: live\.length/);
+});
+
+test("duplicate numbers are removed from tabs and headers", () => {
+  assert.doesNotMatch(source, /label: "정책", n: total/);
+  assert.doesNotMatch(source, /label: "집행 규칙", n: policyLedger\.length/);
+  assert.doesNotMatch(source, /label: "조정 값", n: tunables\.length/);
+  assert.doesNotMatch(source, /전체 누적/);
+  assert.doesNotMatch(source, /label: "심사 대기", n: waiting\.length/);
+  assert.doesNotMatch(source, /label: "사용자", n: rows\.length/);
+  assert.match(source, /n: exceptionsActive\?\.exceptions\.length \|\| null/);
+});
+
+test("old tab addresses move to the new location", () => {
+  assert.match(source, /at\.page === "activity" && t === "tools"\) return go\("activity", "live", \{ route: "endpoint" \}\)/);
+  assert.match(source, /at\.page === "people" && t === "signups"\) return go\("overview", "todo", \{ f: "people" \}\)/);
+  assert.match(source, /at\.page === "intake" && t === "requests"\) return go\("overview", "todo", \{ f: "endpoint" \}\)/);
+  assert.match(source, /at\.page === "servers" && t === "tools"\) return go\("servers", "servers"\)/);
+});
+
+test("tool names get break opportunities only after underscore, hyphen and dot", () => {
+  const line = source.split("\n").find((row) => row.startsWith("const breakName ="));
+  const { breakName } = new Function(`const raw = (s) => s; const esc = (v) => String(v);\n${line}\nreturn { breakName };`)();
+  assert.equal(breakName("validate_and_render-mermaid.diagram"), "validate_<wbr>and_<wbr>render-<wbr>mermaid.<wbr>diagram");
+});
+
+test("settings and credential sections no longer carry explanatory paragraphs or environment variable names", () => {
+  assert.doesNotMatch(source, /UPSTREAM_CREDENTIAL_MAX_DAYS/);
+  assert.doesNotMatch(source, /사전 승인한 원격 MCP 중 공급자 평판이 높고/);
+  assert.match(source, /기준 일수 \$\{data\.max_days\}일\(배포 설정\)/);
+});
+
+test("the sidebar separates the people and endpoint icons and uses the glossary names", () => {
+  assert.match(source, /ICON\.endpoints = '<path d="M18 5a2 2 0 0 1 2 2v8\.5/);
+  assert.doesNotMatch(source, /ICON\.endpoints = ICON\.people/);
+  assert.doesNotMatch(source, /<th>호스트<\/th>/);
+  assert.doesNotMatch(source, /사람·기기/);
+});
