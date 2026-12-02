@@ -58,9 +58,9 @@ export async function loadInbox(c) {
       who: a.display_name || a.requested_by, summary: `${a.server_id}.${a.tool}`, sub: a.reason || a.summary || "", raw: a });
   }
   for (const r of requests?.requests || []) {
-    if (!(INTAKE_OPEN.includes(r.status) || (r.status === "APPROVED" && !r.registered_server_id))) continue;
-    items.push({ key: `intake:${r.id}`, kind: "intake", type: "intake", at: r.created_at, own: r.own, who: r.submitted_by_name || "—",
-      summary: r.display_name, sub: (c.INTAKE_STATUS[r.status] || [])[1] || "", href: `#/intake/${encodeURIComponent(r.id)}`, raw: r });
+    if (!(INTAKE_OPEN.includes(r.status) || (r.status === "APPROVED" && !r.registered_server_id) || r.provisional?.open)) continue;
+    items.push({ key: `intake:${r.id}`, kind: "intake", type: "intake", at: r.created_at, expires: r.provisional?.open ? r.provisional.valid_until : undefined, own: r.own, who: r.submitted_by_name || "—",
+      summary: r.display_name, sub: r.provisional?.open ? "임시 승인 · 사후 검토" : (c.INTAKE_STATUS[r.status] || [])[1] || "", href: `#/intake/${encodeURIComponent(r.id)}`, raw: r });
   }
   for (const r of asked?.requests || []) {
     items.push({ key: `endpoint:${r.id}`, kind: "endpoint", type: "endpoint", at: r.created_at, who: r.owner_name || r.hostname || "—",

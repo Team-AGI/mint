@@ -41,7 +41,7 @@ from .mcp_facade import build_mcp, transport_security
 from .agent_contract import CONSOLE_SCOPE, ResidencyFields, ToolReview, authenticate, authenticated_user
 from .release import build_info, policy_info
 from . import organization_policy
-from . import activity, alert_delivery, audit, incidents, registry, residency, retention, review, risk_tier, siem, supplier_assurance, tool_sunset, vuln_scan
+from . import activity, alert_delivery, audit, incidents, provisional, registry, residency, retention, review, risk_tier, siem, supplier_assurance, tool_sunset, vuln_scan
 
 AGENT_SERVICE_URL = os.getenv("AGENT_SERVICE_URL", "http://agent-service:8000")
 # "오늘" is the operator's day. The DB session runs in UTC, so date_trunc('day', now())
@@ -1139,6 +1139,68 @@ async def registry_deregister(server_id: str, user: dict = Depends(admin_caller)
         return await core.deregister_server(server_id, user["principal"])
     except LookupError as exc:
         raise HTTPException(404, "Console에서 등록한 서버가 아닙니다.") from exc
+
+
+class ProvisionalSettings(StrictModel):
+    enabled: bool
+
+
+class PreapprovalSave(StrictModel):
+    endpoint: str = Field(min_length=8, max_length=500)
+    catalog_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    tools: list[str] = Field(min_length=1, max_length=300)
+    destinations: dict[str, list[str]] = Field(default_factory=dict, max_length=300)
+    valid_days: int = provisional.DEFAULT_DAYS
+
+
+class ProvisionalActivation(StrictModel):
+    intake_id: uuid.UUID
+
+
+@app.get("/api/provisional/settings")
+async def provisional_settings(user: dict = Depends(admin_caller)) -> dict:
+    return await provisional.settings()
+
+
+@app.put("/api/provisional/settings")
+async def provisional_set(request: ProvisionalSettings, user: dict = Depends(admin_caller)) -> dict:
+    return await provisional.set_enabled(request.enabled, user["principal"])
+
+
+@app.get("/api/provisional/preapprovals")
+async def provisional_list(user: dict = Depends(admin_caller)) -> dict:
+    return {"preapprovals": await provisional.preapprovals()}
+
+
+@app.post("/api/provisional/preapprovals", status_code=201)
+async def provisional_save(request: PreapprovalSave, user: dict = Depends(admin_caller)) -> dict:
+    try:
+        endpoint = core.registration_endpoint(request.endpoint)
+        if not endpoint.startswith("https://"):
+            raise ValueError("사전 승인은 HTTPS 원격 서비스 주소만 할 수 있습니다.")
+        found = await core.discover_for_registration(endpoint)
+        if found["catalog_hash"] != request.catalog_hash:
+            raise ValueError("조회한 뒤 서버의 도구 계약이 바뀌었습니다. 도구 목록을 다시 조회하세요.")
+        return await provisional.save_preapproval(found, endpoint, request.tools, request.destinations, request.valid_days,
+                                                  user["principal"])
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(502, f"MCP 서버에 연결하지 못했습니다: {core._root_cause(exc)}") from exc
+
+
+@app.delete("/api/provisional/preapprovals/{preapproval_id}")
+async def provisional_delete(preapproval_id: int, user: dict = Depends(admin_caller)) -> dict:
+    if not await provisional.delete_preapproval(preapproval_id, user["principal"]):
+        raise HTTPException(404, "사전 승인 항목을 찾지 못했습니다.")
+    return {"deleted": preapproval_id}
+
+
+@app.post("/api/provisional/activate")
+async def provisional_activate(request: ProvisionalActivation, authorization: str | None = Header(default=None)) -> dict:
+    """The one narrow path: only the applicant of a request, and only what its pre-approval row fixes."""
+    user = await authenticated_user(authorization, require_scope=CONSOLE_SCOPE)
+    return await provisional.activate(request.intake_id, user["principal"])
 
 
 @app.post("/api/supply-chain/import")

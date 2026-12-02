@@ -546,3 +546,22 @@ CREATE TABLE IF NOT EXISTS call_replays (
   PRIMARY KEY (user_token, replay_key)
 );
 CREATE INDEX IF NOT EXISTS call_replays_expiry_idx ON call_replays(expires_at);
+
+-- Provisional approval: remote MCPs an administrator pre-approved (address, contract hash, read tools with their
+-- destinations, valid days). The feature is off until an administrator turns it on.
+CREATE TABLE IF NOT EXISTS intake_preapprovals (
+  id           bigserial PRIMARY KEY,
+  endpoint_url text NOT NULL UNIQUE,
+  server_name  text NOT NULL DEFAULT '',
+  catalog_hash text NOT NULL,
+  tools        jsonb NOT NULL,
+  valid_days   integer NOT NULL DEFAULT 1 CHECK (valid_days IN (1, 3, 7)),
+  created_by   text NOT NULL,
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS provisional_settings (
+  id         smallint PRIMARY KEY CHECK (id = 1),
+  enabled    boolean NOT NULL DEFAULT false,
+  updated_by text,
+  updated_at timestamptz
+);
