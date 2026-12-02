@@ -1082,6 +1082,47 @@ async def review_tool_scopes(server_id: str, reviews: dict, actor: str) -> dict:
             "unreviewed": sorted(set(spec["tools"]) - set(spec["tool_reviews"]))}
 
 
+async def approve_tool(server_id: str, tool: str, reason: str, actor: str) -> dict:
+    """Opens a tool the approval left out, on the definition and class reviewed for that approval.
+
+    The definition must still be the one pinned at registration and the one the approval screen showed; a
+    changed tool goes through a new review instead. The class is the proposal's, never raised; a delete,
+    send or execute tool starts with the requester's own confirmation on every call (POL-E-20)."""
+    reason = (reason or "").strip()
+    if not 4 <= len(reason) <= 500:
+        raise ValueError("승인 사유를 4자 이상 500자 이하로 적으세요.")
+    async with REGISTER_LOCK:
+        doc = registry.runtime()
+        spec = doc["servers"].get(server_id)
+        if not spec or not spec.get("intake_id"):
+            raise LookupError(server_id)
+        if tool in spec["tools"]:
+            raise ValueError(f"이미 승인된 도구입니다: {tool}")
+        pinned = ((doc["contracts"].get(server_id) or {}).get("tools") or {}).get(tool)
+        intake = await db.fetch_one("SELECT * FROM mcp_intake_requests WHERE id=%s::uuid", (spec["intake_id"],))
+        proposal = ((intake or {}).get("evidence") or {}).get("approval_proposal") or {}
+        reviewed = next((t for t in (proposal.get("catalog") or {}).get("tools") or [] if t.get("name") == tool), None)
+        if not pinned or not reviewed or not registry.review_matches(pinned, reviewed):
+            raise ValueError(f"{tool}: 승인 검토 때 확인한 도구 정의가 아닙니다. 새 도입 신청에서 검토하세요.")
+        await review.require_independent("tool-approve", "server", server_id, actor, intake["submitted_by"])
+        action = (proposal.get("tools") or {}).get(tool) or suggested_action(reviewed.get("annotations"), tool)
+        addressed = {tool} if review.has_address_argument(reviewed.get("input_schema")) else set()
+        item = {**intake_proposal.tool_reviews(intake, [reviewed], addressed)[tool], **({"confirm": True} if action == "x" else {})}
+        normalized = review.normalize_tool_reviews({tool: action}, {tool: item}, actor)
+        spec["tools"] = dict(sorted({**spec["tools"], tool: action}.items()))
+        spec["tool_reviews"] = {**(spec.get("tool_reviews") or {}), **normalized}
+        if tool not in spec.setdefault("parameter_constraints", {}):
+            spec["parameter_constraints"].update(review.derived_constraints({tool: reviewed}, normalized))
+        doc["history"].append({"type": "tool-approved", "server_id": server_id, "tool": tool, "action": action,
+                               "actor": actor, "at": datetime.now(UTC).isoformat(timespec="seconds")})
+        registry.save_runtime(doc)
+        await registry.sync()
+    await review.record_event("tool-approve", "approved", "server", server_id, actor, applicant=intake["submitted_by"],
+                              reason=reason, scope={"tool": tool, "action": action, "confirm": action == "x"})
+    await tool_sunset.approve_review(server_id, [tool], actor)
+    return {"server_id": server_id, "tool": tool, "action": action, "confirm": action == "x"}
+
+
 async def set_tool_blocked(server_id: str, tool: str, blocked: bool, actor: str) -> dict:
     """승인 뒤 도구 하나를 막거나 푼다. 재승인 없이 다음 호출부터 적용되고, PC 정책에서도 빠진다."""
     async with REGISTER_LOCK:

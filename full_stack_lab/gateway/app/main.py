@@ -1216,6 +1216,22 @@ class ToolBlock(StrictModel):
     blocked: bool
 
 
+class ToolApprove(StrictModel):
+    reason: str = Field(min_length=4, max_length=500)
+
+
+@app.post("/api/registry/servers/{server_id}/tools/{tool}/approve")
+async def registry_tool_approve(server_id: str, tool: str, request: ToolApprove, user: dict = Depends(admin_caller)) -> dict:
+    try:
+        return await core.approve_tool(server_id, tool, request.reason, user["principal"])
+    except LookupError as exc:
+        raise HTTPException(404, "도입 승인으로 Console에서 등록한 서버가 아닙니다.") from exc
+    except review.NotIndependent as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @app.post("/api/registry/servers/{server_id}/tools/{tool}/block")
 async def registry_tool_block(server_id: str, tool: str, request: ToolBlock, user: dict = Depends(admin_caller)) -> dict:
     try:
