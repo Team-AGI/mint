@@ -1061,6 +1061,34 @@ async def record_expired_token_report_loss(claims: dict, path: str) -> None:
          claims["device_id"], claims["sub"], HEARTBEAT_SECONDS))
 
 
+def client_address(forwarded: str | None, peer: str | None) -> str | None:
+    """The PC's address as Caddy saw it (the last X-Forwarded-For entry is the one Caddy appended), else the peer."""
+    for value in ((forwarded or "").rsplit(",", 1)[-1].strip(), peer or ""):
+        try:
+            return str(ipaddress.ip_address(value))
+        except ValueError:
+            continue
+    return None
+
+
+async def record_inactive_kit_request(address: str | None, path: str) -> None:
+    """A stopped kit's header helper sends a fixed placeholder that names no PC. The request still comes from the
+    PC's address: record the report loss for active PCs whose last report came from it and has gone stale."""
+    if not address:
+        return
+    await db.execute(
+        """INSERT INTO endpoint_managed_events(endpoint_id,owner_token,kind,detail)
+           SELECT d.endpoint_id,d.owner_token,'mcp-auth-denied',%s
+             FROM endpoint_agents d
+            WHERE d.detail->>'report_address'=%s AND d.status='active' AND d.managed_state='active'
+              AND (d.heartbeat_at IS NULL OR d.heartbeat_at < now()-make_interval(secs=>%s))
+              AND NOT EXISTS (SELECT 1 FROM endpoint_managed_events e WHERE e.endpoint_id=d.endpoint_id
+                              AND e.kind='mcp-auth-denied' AND e.detail->>'code'='report-expired'
+                              AND e.observed_at > now()-interval '1 minute')""",
+        (Jsonb({"reason": REPORT_EXPIRED, "path": path[:160], "code": "report-expired", "matched_by": "address"}),
+         address, HEARTBEAT_SECONDS))
+
+
 async def enrollment_token(owner: str) -> dict:
     raw = secrets.token_urlsafe(32)
     expires = datetime.now(UTC) + timedelta(minutes=30)
@@ -1435,7 +1463,8 @@ async def policy_accepted(device: dict, policy: dict | None = None, *, connectio
 
 
 async def heartbeat(device: dict, policy_hash: str, hashes: dict, checks: dict, host: dict | None = None,
-                    quality: dict | None = None, user_command_settings: list | None = None) -> dict:
+                    quality: dict | None = None, user_command_settings: list | None = None,
+                    address: str | None = None) -> dict:
     policy = await managed_policy(device)
     simple = managed_mode(device) == "simple"
     # In simple mode any process of the employee can reach the header helper anyway, so a personal command helper
@@ -1467,6 +1496,8 @@ async def heartbeat(device: dict, policy_hash: str, hashes: dict, checks: dict, 
     # must not keep standing in for a check that is no longer made.
     detail = {"host": {**host, "reported_at": datetime.now(UTC).isoformat(timespec="seconds")}} if host else {}
     detail["user_command_settings"] = user_command_settings or []
+    if address:
+        detail["report_address"] = address  # ties a stopped kit's placeholder requests to this PC
     if hashes.get("managed-mcp.json") == policy["configuration_hashes"]["managed-mcp.json"]:
         detail["policy_servers"] = policy["servers"]  # held_servers: newly approved ones wait for this
     if "user_command_helpers" in checks:

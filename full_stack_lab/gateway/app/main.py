@@ -13,7 +13,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 from fastapi.exceptions import RequestValidationError
@@ -94,6 +94,13 @@ class RequireBearer:
                 elif exc.status_code == 401 and (expired := expired_claims(authorization or None)):
                     try:
                         await endpoint_plane.record_expired_token_report_loss(expired, scope.get("path", ""))
+                    except Exception:  # noqa: BLE001, S110 - a failed note must never turn the 401 into a 500
+                        pass
+                elif exc.status_code == 401 and authorization.startswith("Bearer endpoint-not-active"):
+                    forwarded = dict(scope.get("headers") or []).get(b"x-forwarded-for", b"").decode("latin-1")
+                    try:
+                        await endpoint_plane.record_inactive_kit_request(
+                            endpoint_plane.client_address(forwarded, (scope.get("client") or (None,))[0]), scope.get("path", ""))
                     except Exception:  # noqa: BLE001, S110 - a failed note must never turn the 401 into a 500
                         pass
                 challenge = f'Bearer resource_metadata="{RESOURCE_METADATA_URL}"'
@@ -2098,7 +2105,7 @@ async def endpoint_approved_source(server_id: str, commit: str,
 
 
 @app.post("/api/endpoint/heartbeat")
-async def endpoint_heartbeat(request: ManagedHeartbeat,
+async def endpoint_heartbeat(request: ManagedHeartbeat, http: Request,
                              device: dict = Depends(endpoint_device("enforcement"))) -> dict:
     # A bad measurement is dropped and reported back; it never costs the device its heartbeat.
     quality, verdict = None, "absent"
@@ -2112,7 +2119,8 @@ async def endpoint_heartbeat(request: ManagedHeartbeat,
                             if request.user_command_settings else {})
         report = await endpoint_plane.heartbeat(device, request.policy_hash, request.configuration_hashes, request.checks,
                                                 request.host.model_dump() if request.host else None, quality,
-                                                **command_settings)
+                                                **command_settings, address=endpoint_plane.client_address(
+                                                    http.headers.get("x-forwarded-for"), http.client.host if http.client else None))
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
     return {**report, "network_quality": verdict}

@@ -176,12 +176,70 @@ async def expired_token_requests() -> None:
     CHECKS.ok("unknown device: nothing recorded", not await denied("d5-nosuch"))
 
 
+async def inactive_kit_requests() -> None:
+    """A stopped kit's helper sends `Bearer endpoint-not-active`; the PC is found by the address its reports came from."""
+    async def call(address: str, bearer: str = "endpoint-not-active") -> int:
+        sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+
+        async def inner(scope, receive, send):
+            raise AssertionError("inner app must not run")
+        headers = [(b"authorization", f"Bearer {bearer}".encode()), (b"x-forwarded-for", address.encode())]
+        await gateway_main.RequireBearer(inner)({"type": "http", "path": "/mcp/lab/", "headers": headers,
+                                                 "client": ("10.247.1.250", 4000)}, receive, send)
+        return sent[0]["status"]
+
+    async def denied(device: str) -> list[dict]:
+        return await db.fetch_all(
+            "SELECT * FROM endpoint_managed_events WHERE endpoint_id=%s AND kind='mcp-auth-denied' ORDER BY id", (device,))
+
+    async def at(device_id: str, address: str, heartbeat: str) -> None:
+        await device(device_id, heartbeat)
+        await db.execute("UPDATE endpoint_agents SET detail=detail || jsonb_build_object('report_address', %s::text) WHERE endpoint_id=%s",
+                         (address, device_id))
+
+    CHECKS.ok("address is the last forwarded entry, then the peer",
+              endpoint_plane.client_address("1.2.3.4, 100.69.121.100", "10.0.0.1") == "100.69.121.100"
+              and endpoint_plane.client_address(None, "10.0.0.1") == "10.0.0.1"
+              and endpoint_plane.client_address("not-an-ip", "also-not") is None)
+    await at("d5-stopped", "100.69.121.100", "10 minutes")
+    await at("d5-fresh", "100.69.121.101", "30 seconds")
+    status = await call("100.69.121.100")
+    rows = await denied("d5-stopped")
+    CHECKS.ok("stopped kit placeholder: still 401, one event for the PC at that address",
+              status == 401 and len(rows) == 1 and rows[0]["detail"].get("code") == "report-expired"
+              and rows[0]["detail"].get("matched_by") == "address", status=status, rows=len(rows))
+    await call("100.69.121.100")
+    CHECKS.ok("same PC within a minute folds into one event", len(await denied("d5-stopped")) == 1)
+    await db.execute("UPDATE endpoint_managed_events SET observed_at=now()-interval '2 minutes' WHERE endpoint_id='d5-stopped'")
+    await call("100.69.121.100")
+    await ops_response.endpoint_alerts()
+    CHECKS.ok("two placeholder refusals from the stopped PC raise one alert", len(await alerts("d5-stopped")) == 1,
+              found=len(await alerts("d5-stopped")))
+    await call("100.69.121.101", "endpoint-not-active.pending")
+    CHECKS.ok("a PC still reporting (pending, quarantined) records nothing", not await denied("d5-fresh"))
+    await call("100.69.121.250")
+    CHECKS.ok("an address no PC reported from records nothing",
+              not await db.fetch_all("SELECT 1 FROM endpoint_managed_events WHERE detail->>'matched_by'='address' "
+                                     "AND endpoint_id NOT IN ('d5-stopped')"))
+    await db.execute("UPDATE endpoint_agents SET heartbeat_at=now() WHERE endpoint_id='d5-stopped'")
+    await ops_response.endpoint_alerts()
+    CHECKS.ok("the alert clears when the PC reports again",
+              all(a["resolved_at"] and a["resolved_reason"] == "report-resumed" for a in await alerts("d5-stopped")))
+
+
 async def main() -> int:
     signing_keys()
     await apply_schema()
     await add_principal(OWNER)
     await CHECKS.case("scenarios", scenarios())
     await CHECKS.case("expired tokens", expired_token_requests())
+    await CHECKS.case("stopped kit placeholder", inactive_kit_requests())
     return CHECKS.finish()
 
 
