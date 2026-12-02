@@ -248,7 +248,12 @@ const UNSUPPORTED_POLICY = new Set(["PAC-05-DELEGATION-UNSUPPORTED"]);
 // An approved request whose server was terminated or retired says so instead of a green 「승인」 (QA-DEMO-008).
 const intakeStatusChip = (r) => r.provisional?.open ? ["alert", "선허용"] : r.status === "APPROVED" && r.registered_lifecycle === "RETIRED" ? ["block", "폐기"]
   : r.status === "APPROVED" && r.registered_lifecycle === "TERMINATING" ? ["alert", "종료 중"]
+  // A source approval registers a server only when the scan found how to run it; otherwise it opens the download alone.
+  : r.status === "APPROVED" && r.intake_kind === "repository" && !r.registered_server_id
+    ? (r.evidence?.managed_source_error ? ["alert", "PC 연결 실패"] : r.evidence?.managed_source_pending ? ["approval", "등록 중"] : ["outline", "내려받기 전용"])
   : INTAKE_STATUS[r.status] || ["", r.status];
+// The same test the server applies before it plans a PC run from a source approval (intake_proposal.managed_source_spec).
+const sourceRunnable = (r) => { const g = r.evidence?.endpoint_source || {}; return Boolean(g.commit === r.commit_sha && g.entrypoint && (g.runtime !== "python" || g.locks)); };
 const INTAKE_STATUS = {
   HOLD: ["outline", "검토 대기"], REMOTE_REVIEWED: ["approval", "계약 검토 완료"], VALIDATION_QUEUED: ["approval", "검증 대기"], VALIDATING: ["approval", "검증 중"],
   VALIDATED: ["restrict", "검증 완료"], APPROVED: ["allow", "승인"], REJECTED: ["block", "거부"], FAILED: ["alert", "검증 실패"],
@@ -2738,7 +2743,8 @@ async function intakeDetail(id, tab) {
   const view = tabGroups([[
     { key: "summary", label: "요약", body: html`<div class="stack">${r.provisional?.open ? panel("선허용", html`<p>사전 승인 목록에 따라 신청자 본인에게 읽기 도구 ${r.provisional.tools.length}개를 먼저 열었습니다. ${when(r.provisional.valid_until)}에 닫힙니다. 정식 승인하면 사용 대상과 기한을 새로 정하고, 회수하면 바로 닫힙니다.</p>
       ${kv([["먼저 열린 도구", r.provisional.tools.join(", ")], ...(r.provisional.deferred?.length ? [["정식 승인 뒤 열리는 도구", r.provisional.deferred.join(", ")]] : []), ["사전 승인", r.provisional.preapproved_by_name || "—"], ...(r.provisional.supplier_grade === "trusted" ? [["열린 근거", "사전 승인 목록 · 공급자 평판 높음 · 도구 설명 검사 통과"]] : []), ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? panel("신청 정보", intakeProposalView(out)) : ""}${previewError ? html`<div class="note warn">${previewError}</div>` : ""}${evidence.managed_source_pending ? panel("PC 연결", evidence.managed_source_error ? html`<div class="note warn">PC에 연결하지 못했습니다: ${evidence.managed_source_error}</div>` : html`<p>승인한 MCP를 PC에서 확인해 등록하는 중입니다. 보통 1분 안에 끝납니다.</p>`) : ""}
-    ${downloadable ? panel("소스 받기", html`<p>신청자는 CLIMINT의 <code>mint sources</code>에서 받을 수 있습니다.</p>`) : ""}
+    ${reviewable && sourceRelease && r.status === "VALIDATED" && !sourceApproved && !sourceRunnable(r) ? html`<div class="note warn">실행 진입 파일을 찾지 못해 MCP 서버로 등록되지 않습니다. 승인하면 신청자가 소스를 내려받을 수만 있습니다.</div>` : ""}
+    ${downloadable ? panel("소스 받기", html`${evidence.managed_source ? "" : html`<p>실행 진입 파일을 찾지 못해 MCP 서버로 등록하지 않았습니다.</p>`}<p>신청자는 CLIMINT의 <code>mint sources</code>에서 받을 수 있습니다.</p>`) : ""}
     ${by.summary?.body || (out ? "" : by.contract.body)}</div>` },
     { key: "scope", label: "범위", body: scopeBody },
     { key: "risk", label: "위험", body: by.risk.body },
@@ -2751,7 +2757,7 @@ async function intakeDetail(id, tab) {
     { key: "records", label: "기록", n: by.records.n, body: by.records.body },
   ]], ["", "증거"]);
   const dockCase = out && !needLocal;
-  const primary = html`${reviewable && sourceRelease && r.status === "VALIDATED" ? html`<button class="btn primary" data-act="intake-source-approve" data-id="${id}">${sourceApproved ? "게시 재시도" : "승인"}</button>` : ""}
+  const primary = html`${reviewable && sourceRelease && r.status === "VALIDATED" ? html`<button class="btn primary" data-act="intake-source-approve" data-id="${id}">${sourceApproved ? "게시 재시도" : sourceRunnable(r) ? "승인" : "소스만 승인"}</button>` : ""}
     ${reviewable && !dockCase && ["HOLD", "VALIDATED", "FAILED", "REMOTE_REVIEWED"].includes(r.status) ? html`<button class="btn" data-act="intake-reject" data-id="${id}">거부</button>` : ""}`;
   const more = html`${r.intake_kind !== "remote-endpoint" && (["HOLD", "FAILED"].includes(r.status) || r.endpoint_reapproval_required) ? html`<button type="button" data-act="intake-queue" data-id="${id}">재검증</button>` : ""}
     ${reviewable && report.gate?.critical?.count && !report.gate.critical.covered && ["HOLD", "VALIDATED"].includes(r.status) ? html`<button type="button" data-act="intake-accept-risk" data-id="${id}" data-name="${r.display_name}">위험 수용</button>` : ""}
