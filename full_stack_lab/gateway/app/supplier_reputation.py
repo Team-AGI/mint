@@ -142,7 +142,8 @@ def grade(signals: dict) -> dict:
         ("REGISTRY_VERIFIED", reg.get("listed") and reg.get("publisher")),
         ("DOMAIN_AGED", dom and dom["age_days"] >= OLD_DAYS),
         ("TLS_ORGANIZATION", tls and tls.get("organization")),
-        ("GITHUB_VERIFIED", git.get("found") and (git.get("verified") or ((git.get("account_days") or 0) >= OLD_DAYS and (git.get("stars") or 0) >= STARS)))) if hit]
+        ("GITHUB_VERIFIED", git.get("found") and git.get("verified")),
+        ("GITHUB_ESTABLISHED", git.get("found") and (git.get("account_days") or 0) >= OLD_DAYS and (git.get("stars") or 0) >= STARS)) if hit]
     return {"grade": "trusted", "reasons": positive} if len(positive) >= 2 else {"grade": "review", "reasons": positive}
 
 

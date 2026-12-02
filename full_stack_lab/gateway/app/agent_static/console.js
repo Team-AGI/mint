@@ -2878,7 +2878,7 @@ const OUT_OF_SCOPE = "신청 경로 밖 · 판정 제외";
 const SUPPLIER_GRADE = { trusted: ["allow", "높음"], review: ["alert", "보통"], unknown: ["outline", "판별 불가"], failed: ["block", "낮음"] };
 const SUPPLIER_REASON = { REGISTRY_DEPRECATED: "공식 목록에서 지원 중단 표시", REPOSITORY_ARCHIVED: "저장소 보관 처리됨", TLS_EXPIRED: "인증서 만료",
   TLS_UNVERIFIED: "인증서 검증 실패", DOMAIN_NEW: "도메인 등록 30일 이내", REGISTRY_VERIFIED: "공식 목록 등재·게시자 확인", DOMAIN_AGED: "도메인 등록 1년 이상",
-  TLS_ORGANIZATION: "조직 확인 인증서", GITHUB_VERIFIED: "GitHub 게시자 확인", LOOKUP_FAILED: "조회 실패" };
+  TLS_ORGANIZATION: "조직 확인 인증서", GITHUB_VERIFIED: "GitHub 조직 도메인 확인", GITHUB_ESTABLISHED: "GitHub 1년 이상·별 100개 이상", LOOKUP_FAILED: "조회 실패" };
 const SUPPLIER_PUBLISHER = { domain: "도메인 소유 확인", github: "GitHub 계정 확인" };
 function supplierRows(sig) {
   const lookup = (x, ok, evidence) => !x || x.status === "NOT_APPLICABLE" ? null : x.status === "FAILED" ? [chip("outline", "판별 불가"), x.error || "—"] : [ok, evidence];
