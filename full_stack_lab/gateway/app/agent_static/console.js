@@ -2274,7 +2274,7 @@ async function refreshIntake() {
     const next = document.createElement("div");
     next.innerHTML = markup;
     const view = $("#view");
-    for (const key of ["review", "list", "approved"]) {
+    for (const key of ["review", "list", "approved", "preapproved"]) {
       patchIntakePanel(view, next, key);
       const oldCount = view.querySelector(`#p-tab-${key} .n`);
       const newCount = next.querySelector(`#p-tab-${key} .n`);
@@ -2433,6 +2433,7 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
               <span class="sub">${r.intake_kind === "remote-endpoint" ? "원격 MCP" : "소스 코드"} · ${TRANSPORT[r.requested_transport] || "—"}${r.registered_server_id ? ` · /mcp/${r.registered_server_id}/` : ""}</span>
               ${r.endpoint_reapproval_required ? chip("alert", "엔드포인트 실행으로 재승인 필요") : ""}</td>
             <td>${chip(...intakeStatusChip(r))}
+              ${r.provisional?.open && r.provisional.deferred?.length ? html`<span class="sub">정식 승인 뒤 열리는 도구 ${r.provisional.deferred.length}개</span>` : ""}
               ${r.status === "HOLD" && r.review_note ? html`<span class="sub">${short(r.review_note, 90)}</span>` : ""}</td>
             <td class="small">${exitConclusionChip(r)}</td>
             <td class="small">${riskCell(r)}</td>
@@ -2690,7 +2691,7 @@ async function intakeDetail(id, tab) {
   const approvalCount = out?.pending?.approvers.length ?? evidence.risk_assessment?.approvers?.length;
   const view = [
     { key: "summary", label: "요약", body: html`<div class="stack">${r.provisional?.open ? panel("임시 승인", html`<p>사전 승인 목록에 따라 신청자 본인에게 읽기 도구 ${r.provisional.tools.length}개를 먼저 열었습니다. ${when(r.provisional.valid_until)}에 닫힙니다. 정식 승인하면 사용 대상과 기한을 새로 정하고, 회수하면 바로 닫힙니다.</p>
-      ${kv([["열린 도구", r.provisional.tools.join(", ")], ["사전 승인", r.provisional.preapproved_by_name || "—"], ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? html`
+      ${kv([["먼저 열린 도구", r.provisional.tools.join(", ")], ...(r.provisional.deferred?.length ? [["정식 승인 뒤 열리는 도구", r.provisional.deferred.join(", ")]] : []), ["사전 승인", r.provisional.preapproved_by_name || "—"], ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? html`
       ${panel("신청 정보", intakeProposalView(out))}
       ${needLocal ? "" : panel("승인 범위", html`<form id="intake-approve" class="stack form" data-form="intake-approve">${intakeScopeFields(out)}</form>`)}
     ` : ""}${previewError ? html`<div class="note warn">${previewError}</div>` : ""}${evidence.managed_source_pending ? panel("PC 연결", evidence.managed_source_error ? html`<div class="note warn">PC에 연결하지 못했습니다: ${evidence.managed_source_error}</div>` : html`<p>승인한 MCP를 PC에서 확인해 등록하는 중입니다. 보통 1분 안에 끝납니다.</p>`) : ""}
