@@ -428,6 +428,9 @@ def validate(connection, request: dict) -> None:
                 "reports": [terms_report.name], "scanners": {}}
     if pinned:
         evidence['revalidation_commit'] = pinned
+    # The supplier lookup ran at submission; the scan result is built anew, so it is carried over.
+    if (request.get("evidence") or {}).get("supplier_reputation"):
+        evidence["supplier_reputation"] = request["evidence"]["supplier_reputation"]
     if endpoint_source:
         evidence['endpoint_source'] = endpoint_source
     # Persist source and investigation before long scanner runs. Failures must
