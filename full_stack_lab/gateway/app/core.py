@@ -1107,6 +1107,33 @@ async def set_tool_confirm(server_id: str, tool: str, confirm: bool, actor: str)
     return {"server_id": server_id, "tool": tool, "confirm": confirm}
 
 
+async def set_tool_window_volume(server_id: str, tool: str, limit: int | None, minutes: int | None, actor: str) -> dict:
+    """POL-E-17 after approval: documents one tool may deliver to one person per window; None clears to the default."""
+    for value, ceiling, label in ((limit, 1_000_000, "문서 수 한도"), (minutes, 1440, "시간창(분)")):
+        if value is not None and (type(value) is not int or not 1 <= value <= ceiling):
+            raise ValueError(f"{label}는 1 이상 {ceiling:,} 이하의 정수로 적으세요.")
+    async with REGISTER_LOCK:
+        doc = registry.runtime()
+        spec = doc["servers"].get(server_id)
+        if not spec or not spec.get("intake_id"):
+            raise LookupError(server_id)
+        review_item = (spec.get("tool_reviews") or {}).get(tool)
+        if review_item is None:
+            raise ValueError(f"범위가 승인된 도구가 아닙니다: {tool}")
+        for key, value in (("window_document_limit", limit), ("window_minutes", minutes)):
+            if value is None:
+                review_item.pop(key, None)
+            else:
+                review_item[key] = value
+        await review.record_event("tool-window-volume", "approved", "server", server_id, actor,
+                                  scope={"tool": tool, "window_document_limit": limit, "window_minutes": minutes})
+        doc["history"].append({"type": "tool-window-volume", "server_id": server_id, "tool": tool, "actor": actor,
+                               "at": datetime.now(UTC).isoformat(timespec="seconds")})
+        registry.save_runtime(doc)
+        await registry.sync()
+    return {"server_id": server_id, "tool": tool, "window_document_limit": limit, "window_minutes": minutes}
+
+
 async def update_server_audience(server_id: str, audience: str, users: list[str], actor: str) -> dict:
     """Widen or narrow who may use an approved server. The reviewed tools, actions and argument
     constraints stay as approved; only the people change. Narrowing takes effect on the next call."""
