@@ -238,7 +238,7 @@ async def main() -> int:
         fresh = "https://fresh.provisional-lab.example.com/mcp"
         remote.tools[fresh] = raw_tools()
         await preapprove(remote, fresh)
-        await refused("쓰기 도구까지 신청", "emp-c", "tools-outside", endpoint=fresh, tools=["list_documents", "share_document"])
+        await refused("사전 승인한 도구가 하나도 없음(쓰기 도구만 신청)", "emp-c", "tools-outside", endpoint=fresh, tools=["share_document"])
         await refused("데이터 등급이 중요", "emp-c", "data-class", endpoint=fresh, data_class="important")
         remote.tools[fresh] = raw_tools(drop="open_document")
         await refused("사전 승인 뒤 계약이 바뀜", "emp-c", "contract-changed", endpoint=fresh)
@@ -262,6 +262,39 @@ async def main() -> int:
         not_applicant = await request("emp-c", endpoint=fresh)
         CHECKS.ok("신청자 본인이 아닌 호출은 무시", (await provisional.activate(not_applicant, "emp-b"))["outcome"] == "skipped"
                   and await untouched(not_applicant))
+
+        # Requested tools overlap the pre-approved ones: only the overlap opens, the rest waits for the formal approval.
+        mixed = "https://mixed.provisional-lab.example.com/mcp"
+        remote.tools[mixed] = raw_tools()
+        await preapprove(remote, mixed, tools=["list_documents"])
+        asked = ["list_documents", "open_document", "share_document"]
+        current = {"principal": "emp-c", "roles": ["employee"], "user_id": "emp-c"}
+
+        async def gateway2(path, authorization, method="GET", body=None, timeout=15):
+            if path == "/api/registry/intake-discover":
+                return remote.found(body["endpoint"])
+            return await provisional.activate(uuid.UUID(body["intake_id"]), current["principal"])
+
+        with patch.object(agent_service, "current_identity", AsyncMock(side_effect=lambda _: current)),                 patch.object(agent_service, "gateway_proxy", gateway2):
+            answer = await agent_service.create_mcp_request(agent_service.McpIntake(
+                intake_kind="remote-endpoint", endpoint_url=mixed, purpose="협력사 점검 문서를 찾아 업무에 참고합니다.",
+                requested_tools=asked, data_class="nonimportant"), "Bearer x")
+        part = await intake(answer["request"]["id"])
+        part_spec = registry.runtime()["servers"][part["registered_server_id"]]
+        CHECKS.ok("교집합 1개만 먼저 열림", part_spec["tools"] == {"list_documents": "r"} and part_spec["allowed_principals"] == ["emp-c"],
+                  tools=part_spec["tools"])
+        CHECKS.ok("나머지 도구는 정식 승인 대기로 기록", part["evidence"]["provisional"]["tools"] == ["list_documents"]
+                  and part["evidence"]["provisional"]["deferred"] == ["open_document", "share_document"]
+                  and part["requested_tools"] == sorted(asked), marker=part["evidence"]["provisional"])
+        CHECKS.ok("직원 응답 문구에 먼저 열린 수와 정식 승인 뒤 열리는 수", answer["provisional"]["tools"] == ["list_documents"]
+                  and "읽기 도구 1개를 먼저 열었습니다" in answer["message"] and "정식 승인 뒤 열리는 도구는 2개입니다" in answer["message"],
+                  message=answer["message"])
+        state = agent_service.provisional_state({**part, "registered_status": "READY"})
+        CHECKS.ok("신청 상세 상태에 두 목록이 구분되고 내부 토큰 필드가 없음", state["tools"] == ["list_documents"]
+                  and state["deferred"] == ["open_document", "share_document"] and "preapproved_by" not in state, state=state)
+        names = await provisional.preapprovals()
+        CHECKS.ok("사전 승인 목록과 설정은 계정 표시 이름을 돌려줌", all(r["created_by"] == r["created_by_name"] for r in names)
+                  and (await provisional.settings())["updated_by"] == "admin-pre")
 
         # Concurrency with an administrator who opens the same request: one side wins.
         race = await request("emp-c", endpoint=fresh)

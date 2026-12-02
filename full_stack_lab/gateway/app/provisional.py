@@ -30,7 +30,7 @@ REASONS = {
     "not-remote": "원격 서비스 신청이 아닙니다.",
     "no-preapproval": "사전 승인 목록에 없는 주소입니다.",
     "contract-changed": "사전 승인한 뒤 도구 계약이 바뀌었습니다.",
-    "tools-outside": "사전 승인하지 않은 도구를 신청했습니다.",
+    "tools-outside": "신청한 도구 중 사전 승인한 읽기 도구가 없습니다.",
     "tool-warnings": "도구 설명 검사에서 확인할 문구가 있습니다.",
     "data-class": "데이터 등급이 공개 또는 내부가 아닙니다.",
     "risk-tier": "위험 등급이 보통을 넘습니다.",
@@ -74,14 +74,17 @@ async def set_enabled(value: bool, actor: str) -> dict:
 
 
 async def settings() -> dict:
-    row = await db.fetch_one("SELECT enabled, updated_by, updated_at FROM provisional_settings WHERE id=1")
+    row = await db.fetch_one(
+        """SELECT s.enabled, COALESCE(a.display_name, a.user_id, s.updated_by) AS updated_by, s.updated_at
+             FROM provisional_settings s LEFT JOIN principals a ON a.token=s.updated_by WHERE s.id=1""")
     return {"enabled": bool(row and row["enabled"]), "updated_by": row and row["updated_by"],
             "updated_at": row and row["updated_at"], "valid_days": list(VALID_DAYS), "default_days": DEFAULT_DAYS}
 
 
 async def preapprovals() -> list[dict]:
     return await db.fetch_all(
-        """SELECT p.id, p.endpoint_url, p.server_name, p.catalog_hash, p.tools, p.valid_days, p.created_by, p.created_at,
+        """SELECT p.id, p.endpoint_url, p.server_name, p.catalog_hash, p.tools, p.valid_days, p.created_at,
+                  COALESCE(a.display_name, a.user_id, p.created_by) AS created_by,
                   COALESCE(a.display_name, a.user_id, p.created_by) AS created_by_name
              FROM intake_preapprovals p LEFT JOIN principals a ON a.token=p.created_by ORDER BY p.id DESC""")
 
@@ -139,9 +142,10 @@ async def address_in_use(endpoint: str) -> bool:
     return any(spec.get("endpoint") == endpoint for spec in registry.catalog().get("servers", {}).values())
 
 
-def _plan(row: dict, pre: dict, found: dict, applicant_department: str) -> dict:
-    """What would be registered for this request, computed only from the pre-approval row and the contract just read."""
-    names = sorted(row.get("requested_tools") or [])
+def _plan(row: dict, pre: dict, found: dict, applicant_department: str, names: list[str]) -> dict:
+    """What would be registered for this request, computed only from the pre-approval row and the contract just read.
+
+    names is the overlap of the requested tools and the pre-approved ones; the rest wait for the formal approval."""
     tools = [t for t in found["tools"] if t["name"] in set(names)]
     risk_input = intake_proposal.risk_input(row, tools)
     assessed = risk_tier.assess(risk_input)
@@ -194,13 +198,12 @@ async def activate(intake_id: uuid.UUID, caller: str) -> dict:
         LOG.info("provisional discovery failed for %s", intake_id)
         return {"outcome": "skipped", "reason": "contract-changed"}
     names = set(row.get("requested_tools") or [])
-    chosen = [t for t in found["tools"] if t["name"] in names]
-    facts.update(hash_matches=found["catalog_hash"] == pre["catalog_hash"],
-                 tools_preapproved=bool(names) and len(chosen) == len(names) and names <= set(pre["tools"])
-                 and all(intake_proposal.action(t) == "r" for t in chosen))
+    opened = sorted(t["name"] for t in found["tools"] if t["name"] in names and t["name"] in pre["tools"]
+                    and intake_proposal.action(t) == "r")
+    facts.update(hash_matches=found["catalog_hash"] == pre["catalog_hash"], tools_preapproved=bool(opened))
     if eligibility(facts):
         return {"outcome": "skipped", "reason": eligibility(facts)}
-    plan = _plan(row, pre, found, row["department"])
+    plan = _plan(row, pre, found, row["department"], opened)
     facts.update(warnings=sum(len(t.get("warnings") or []) for t in plan["tools"]), data_class=plan["risk_input"]["data_class"],
                  tier=plan["assessed"].get("tier"), same_person=await review.same_person(row["submitted_by"], pre["created_by"]))
     if reason := eligibility(facts):
@@ -218,7 +221,7 @@ async def activate(intake_id: uuid.UUID, caller: str) -> dict:
                    "approvers": [pre["created_by"]], "written_reason": False, "solo_mode": False, "solo_operator": False}
     marker = {"preapproval_id": pre["id"], "preapproved_by": pre["created_by"], "preapproved_at": pre["created_at"].isoformat(),
               "executed_by": ACTOR, "executed_at": now.isoformat(), "valid_until": valid_until, "valid_days": pre["valid_days"],
-              "tools": plan["names"], "catalog_hash": found["catalog_hash"]}
+              "tools": plan["names"], "deferred": sorted(names - set(opened)), "catalog_hash": found["catalog_hash"]}
     source = {"kind": "provider-hosted", "source_url": row["endpoint_url"], "version": found["version"], "version_immutable": False,
               "license": {"spdx": None, "applicable": False},
               "artifact": {"applicable": False, "reason": provenance.NOT_APPLICABLE, "endpoint": row["endpoint_url"]},
@@ -265,7 +268,7 @@ async def _finish(row: dict) -> dict:
     await db.execute("UPDATE mcp_intake_requests SET registered_server_id=%s, updated_at=now() WHERE id=%s",
                      (contract["registration"]["server_id"], row["id"]))
     return {"outcome": "registered", "server_id": contract["registration"]["server_id"], "valid_until": result["valid_until"],
-            "tools": sorted(contract["registration"]["tools"])}
+            "tools": sorted(contract["registration"]["tools"]), "deferred": marker.get("deferred") or []}
 
 
 async def retry_pending() -> int:

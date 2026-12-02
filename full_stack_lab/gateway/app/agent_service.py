@@ -1306,8 +1306,8 @@ def provisional_state(row: dict) -> dict | None:
     until = marker["valid_until"]
     live = (row.get("status") == "APPROVED" and datetime.fromisoformat(until) > datetime.now(UTC)
             and (row.get("registered_status") or "") not in {"DISABLED"})
-    return {"open": live, "valid_until": until, "tools": marker.get("tools") or [], "executed_by": marker.get("executed_by"),
-            "preapproved_by": marker.get("preapproved_by"), "registered": bool(row.get("registered_server_id"))}
+    return {"open": live, "valid_until": until, "tools": marker.get("tools") or [], "deferred": marker.get("deferred") or [],
+            "executed_by": marker.get("executed_by"), "registered": bool(row.get("registered_server_id"))}
 
 
 async def with_risk(rows: list[dict], counted: bool = False) -> list[dict]:
@@ -1576,9 +1576,13 @@ async def create_mcp_request(request: McpIntake, authorization: str | None = Hea
             opened = {}
         if opened.get("outcome") in {"registered", "pending"}:
             until = str(opened.get("valid_until") or "")[:10]
+            later = opened.get("deferred") or []
             return {"request": {**row, "status": "APPROVED"}, "provisional": opened,
-                    "message": "신청했습니다. 사전 승인된 서비스라 읽기 도구를 먼저 열었습니다"
-                               + (f" · {until}까지" if until else "") + ". 관리자가 사후 검토합니다."}
+                    "message": "신청했습니다. 사전 승인된 서비스라 읽기 도구"
+                               + (f" {len(opened.get('tools') or [])}개를" if later else "를") + " 먼저 열었습니다"
+                               + (f" · {until}까지" if until else "") + "."
+                               + (f" 정식 승인 뒤 열리는 도구는 {len(later)}개입니다." if later else "")
+                               + " 관리자가 사후 검토합니다."}
     return {"request": row, "message": "신청했습니다."}
 
 
