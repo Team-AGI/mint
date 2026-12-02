@@ -7,10 +7,9 @@ const line = (name) => source.split("\n").find((row) => row.startsWith(`const ${
 const { POLICY_TARGET, policyGroupCount } = new Function(`${line("POLICY_TARGET")}\n${line("policyGroupCount")}\nreturn { POLICY_TARGET, policyGroupCount };`)();
 
 test("the group header shows shown and total only while filtering", () => {
-  assert.equal(policyGroupCount(5, 5, 0, 0, false), "정책 5");
-  assert.equal(policyGroupCount(3, 5, 0, 0, true), "정책 3 / 5");
-  assert.equal(policyGroupCount(5, 5, 0, 0, true), "정책 5");
-  assert.equal(policyGroupCount(2, 5, 1, 4, true), "정책 2 / 5 · 수동 1 · 조정 가능한 값 4");
+  assert.equal(policyGroupCount(5, 5, false), "정책 5");
+  assert.equal(policyGroupCount(3, 5, true), "정책 3 / 5");
+  assert.equal(policyGroupCount(5, 5, true), "정책 5");
 });
 
 test("every policy target in the catalog has a Korean label", () => {
