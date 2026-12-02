@@ -131,6 +131,7 @@ const INTEGRATION_CLASS = {
 const APPROVAL_STATE = {
   approved: "승인", pending: "미승인", unapproved: "미승인", expired: "기한 만료", denied: "거부", default: "기본 승인",
   drift: "계약 변경", disabled: "사용 중지", error: "연결 오류", blocked_supply_chain: "공급망 차단",
+  ready: "승인", terminating: "종료 중", terminated: "종료", retired: "폐기", suspended: "중지",
 };
 const PLATFORM = { linux: "Linux", windows: "Windows", wsl: "WSL", macos: "macOS", other: "기타", unknown: "기타" };
 const RESPONSE = {
@@ -334,11 +335,19 @@ let drawerReturn = null;
 let detailSeq = 0;
 function setDrawer(open) {
   const drawer = $("#drawer");
+  if (!open && drawer.open) drawer.close();
   drawer.classList.toggle("open", open);
   drawer.setAttribute("aria-hidden", String(!open));
   drawer.inert = !open;
   if (open && !drawer.open) drawer.showModal();
-  if (!open && drawer.open) drawer.close();
+  if (!open) releasePage();
+}
+function releasePage() {
+  for (const el of document.querySelectorAll(".app-bar, .shell, .side, #view")) {
+    el.inert = false;
+    el.removeAttribute("inert");
+    el.removeAttribute("aria-hidden");
+  }
 }
 function openDrawer(title, body, tabs = null) {
   detailSeq += 1;
@@ -577,6 +586,7 @@ async function route() {
       document.title = `${t(h1.textContent.trim())} · MINT`;
       if (moved) { h1.tabIndex = -1; h1.focus(); }
     }
+    releasePage();
     out.after?.();
     if (at.query.get("d") && /^\d+$/.test(at.query.get("d"))) await showDecision(at.query.get("d"));
     else if (["config", "listener", "os-event"].includes(at.query.get("record_kind")) && /^\d+$/.test(at.query.get("record_id") || ""))
@@ -1877,7 +1887,7 @@ async function serverControlTabs(query, snapshot = planes()) {
         ${rows.map((i) => html`<tr class="clickable" tabindex="0" data-act="integration" data-key="${i.key}">
           <td><b>${serviceName(i.name)}</b><span class="sub" title="${i.target || ""}">${[targetLabel(i), i.pcs > 1 ? `엔드포인트 ${i.pcs}대` : ""].filter(Boolean).join(" · ")}</span></td>
           <td class="small">${INTEGRATION_CLASS[i.class] || i.class}${i.harness ? html`<span class="sub">${harnessName(i.harness)}</span>` : ""}</td>
-          <td class="small">${unapprovedItem(i) ? chip(connectionPast(i) ? "outline" : "block", approvalLabel(i.approval?.state)) : approvalLabel(i.approval?.state)}${unapprovedItem(i) && connectionPast(i) ? html`<span class="sub">이력 · 현재 보고 없음</span>` : ""}${i.approval?.expires_at ? html`<span class="sub">${when(i.approval.expires_at)}까지</span>` : ""}</td>
+          <td class="small">${unapprovedItem(i) ? chip(connectionPast(i) ? "outline" : "block", approvalLabel(i.approval?.state)) : ["terminating", "retired", "terminated", "suspended", "disabled"].includes(i.approval?.state) ? chip("alert", approvalLabel(i.approval.state)) : approvalLabel(i.approval?.state)}${unapprovedItem(i) && connectionPast(i) ? html`<span class="sub">이력 · 현재 보고 없음</span>` : ""}${i.approval?.expires_at ? html`<span class="sub">${["approved", "default"].includes(i.approval.state) ? "" : "이전 승인 "}${when(i.approval.expires_at)}까지</span>` : ""}</td>
           <td>${enforcerChip(i)}</td>
           <td class="small">${verifiedText(i)}</td>
           <td class="num">${(i.bypass || []).length || NONE}</td>
@@ -2132,7 +2142,7 @@ ROUTES.endpoints = async (_, tab, query = new URLSearchParams()) => {
     html: page({
       head: head("엔드포인트", { actions: html`<label class="inline-setting">새 PC 활성화<select data-act-change="endpoint-auto" aria-label="새 PC 활성화">${option("on", "자동", inv.settings?.auto_activate === false ? "off" : "on")}${option("off", "관리자 확인", inv.settings?.auto_activate === false ? "off" : "on")}</select></label>
         <button class="btn" type="button" data-act="device-issue">엔드포인트 등록</button>` }),
-      kpis: html`${kpiStrip([["등록 PC", cards.total, "", "#/endpoints?t=devices"], ["최근 15분 보고", cards.reporting],
+      kpis: html`${kpiStrip([["등록 PC", cards.total, "", "#/endpoints?t=devices"], ["정상 보고 중", cards.reporting],
         ["연결된 적 없음", cards.never, "", "#/endpoints?t=devices&silent=1"],
         ["연결 끊김", cards.delayed, cards.delayed ? "alert" : "", "#/endpoints?t=devices&silent=1"],
         ["24시간 이상 미보고", cards.stale, cards.stale ? "block" : "", "#/endpoints?t=devices&silent=1"],
@@ -2853,6 +2863,7 @@ const REPUTATION_REASON = { MALICIOUS_PACKAGE_RECORD: "악성 패키지 기록�
   DEPRECATED_VERSION: "폐기 표시된 판본", LOW_SCORECARD: "공급망 점검 점수 낮음", NO_SOURCE_REPO: "출처 저장소 확인 안 됨", NO_RECORD: "공개 발행 이력 없음" };
 const REPUTATION_GAP = { GUARDDOG: "악성 코드 탐지 미완료", OSV: "악성 패키지 기록 조회 미완료", DEPS_DEV: "발행 이력 조회 미완료" };
 const reasonText = (code) => REPUTATION_REASON[code] || REPUTATION_GAP[Object.keys(REPUTATION_GAP).find((k) => code.startsWith(k + "_"))] || code;
+const PACKAGE_SYSTEM = { pypi: "PyPI", npm: "npm" };
 const CHECK_WAIT = { VALIDATION_QUEUED: "검증 대기", VALIDATING: "검증 중" };
 const checkWait = (status, idle = "검사 대기") => (status === "VALIDATING" ? "검사 중" : idle);
 function reputationScope(m, dep) {
@@ -2882,6 +2893,7 @@ function reputationView(evidence, status) {
     ${kv([
       ["악성 코드 탐지", html`${lookup(m.status)} ${m.status === "DONE" ? (suspect ? chip("alert", `의심 ${suspect}건`) : chip("allow", "발견 없음")) : ""}${m.error ? html`<span class="sub mono">${m.error}</span>` : ""}`],
       ["악성 패키지 기록", html`${lookup(m.osv?.status)} ${m.osv?.status === "DONE" ? (hits.length ? chip("block", `일치 ${hits.length}건`) : chip("allow", "일치 0건")) : ""}${otherHits.length ? chip("outline", `저장소의 다른 경로 ${otherHits.length}건`) : ""}`],
+      ["조회한 패키지", dep.package ? html`<span class="mono">${PACKAGE_SYSTEM[dep.ecosystem] || dep.ecosystem} ${dep.package}${dep.version ? ` ${dep.version}` : ""}</span>` : absent],
       ["첫 발행", dep.first_release ? `${dep.first_release} (${dep.age_days}일 전)` : absent],
       ["발행 증명", dep.provenance === undefined ? absent : dep.provenance ? "확인됨" : "없음"],
       ["출처 저장소", dep.repo ? html`<span class="mono">${dep.repo}</span>` : absent],
@@ -4007,7 +4019,9 @@ const ACTIONS = {
     toast(result.ok ? "시험 경보를 전달했습니다." : `시험 경보를 전달하지 못했습니다. ${result.error}`, !result.ok);
     reload();
   },
-  "alerts-ack-all"() {
+  async "alerts-ack-all"() {
+    const ids = loadedAlerts.filter((a) => !a.acked_at).map((a) => Number(a.id)).slice(0, 500);
+    if (ids.length) await gw("audit/alerts/ack", { method: "POST", body: { ids } });
     markAlertsSeen(loadedAlerts);
     reload();
   },
@@ -4909,6 +4923,21 @@ ROUTES.inbox = async (arg, tab, query) => {
       if (document.hidden || $("#drawer").classList.contains("open") || $("#dialog").open || document.activeElement?.closest?.("#view table")) return;
       reload();
     }, 15000);
+  } };
+};
+const endpointsRoute = ROUTES.endpoints;
+let endpointsTimer = null;
+ROUTES.endpoints = async (arg, tab, query) => {
+  const out = await endpointsRoute(arg, tab, query);
+  return { ...out, after: () => {
+    out.after?.();
+    clearInterval(endpointsTimer);
+    endpointsTimer = setInterval(() => {
+      if (current.page !== "endpoints") { clearInterval(endpointsTimer); return; }
+      if (document.hidden || $("#drawer").classList.contains("open") || $("#dialog").open
+        || document.activeElement?.matches?.("#view input, #view textarea, #view select")) return;
+      reload();
+    }, 30000);
   } };
 };
 const myContext = () => ({ html, chip, when, ago, short, empty, panel, head, page, api, viewer, INTAKE_STATUS, MANAGED_STATE, DATA_CLASS,

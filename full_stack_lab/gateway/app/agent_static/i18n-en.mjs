@@ -2507,4 +2507,10 @@ export const EN = {
   "사전 승인은 HTTPS 원격 서비스 주소만 할 수 있습니다.": "Only an HTTPS remote service address can be pre-approved.",
   "조회한 뒤 서버의 도구 계약이 바뀌었습니다. 도구 목록을 다시 조회하세요.": "The server's tool contract changed after the lookup. Look up the tools again.",
   "사전 승인 항목을 찾지 못했습니다.": "The pre-approval was not found.",
+  "정상 보고 중": "Reporting normally",
+  "먼저 열린 도구 {}개": "{1} tool(s) open first",
+  "정식 승인 뒤 {}개": "{1} tool(s) after formal approval",
+  "{}까지 사용할 수 있고 이후 정식 승인이 필요합니다.": "Usable until {1}; formal approval is needed after that.",
+  "조회한 패키지": "Looked-up package",
+  "이전 승인 {}까지": "Previously approved until {1}",
 };
