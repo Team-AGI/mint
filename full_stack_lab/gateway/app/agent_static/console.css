@@ -434,6 +434,16 @@ table.data.rows-32 tr.clickable:hover .chev{color:var(--brand)}
 .feature-card h3{margin:0 0 6px;font-size:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .feature-card p{margin:0 0 8px}
 .json-view{max-height:50vh;overflow:auto;font-size:12px;white-space:pre}
+.score-cell{display:inline-flex;align-items:center;gap:6px}.score-cell b{font-size:15px;min-width:26px}
+.score-head{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap}
+.score-big{display:flex;align-items:baseline;gap:4px;min-width:96px}.score-big b{font-size:40px;line-height:1;font-weight:700;color:var(--ink)}.score-big span{color:var(--ink-3)}
+.score-head>div:last-child{flex:1;min-width:240px}
+.score-trend{display:flex;align-items:flex-end;gap:3px;height:36px;margin-top:10px}
+.score-bar{display:block;width:10px;background:var(--allow);border-radius:2px 2px 0 0}.score-bar.alert{background:var(--alert)}.score-bar.block{background:var(--block)}
+.score-bar.h0{height:4%}.score-bar.h10{height:10%}.score-bar.h20{height:20%}.score-bar.h30{height:30%}.score-bar.h40{height:40%}.score-bar.h50{height:50%}.score-bar.h60{height:60%}.score-bar.h70{height:70%}.score-bar.h80{height:80%}.score-bar.h90{height:90%}.score-bar.h100{height:100%}
+.intake-card-line{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-sm);color:var(--ink);text-decoration:none}
+.intake-card-line b{margin-left:auto;font-size:16px}.intake-card-line:hover{border-color:var(--brand)}
+.std-table .state-bar-head,.std-table .state-bar-legend{display:none}.std-table td:nth-child(4){min-width:240px}.std-table .state-bar{margin:0}
 .revision-list{display:grid;gap:0;max-height:52vh;overflow:auto;margin:8px 0 12px;border-top:1px solid var(--line)}.revision-row{display:grid;grid-template-columns:minmax(0,1fr) 170px 110px;gap:10px;align-items:start;padding:10px 0;border-bottom:1px solid var(--line)}.revision-row .sub{display:block}.revision-row details summary{cursor:pointer;font-size:12px;color:var(--ink-3)}@media (max-width:640px){.revision-row{grid-template-columns:1fr}}
 /* Each call row in a log carries a light wash of its result colour, with a bar at the start, so the result reads at a glance. */
 table.data:not(.recent-blocks) tr.tone-allow td{background:color-mix(in srgb,var(--allow) 14%,var(--panel))}table.data:not(.recent-blocks) tr.tone-alert td{background:color-mix(in srgb,var(--alert) 14%,var(--panel))}table.data:not(.recent-blocks) tr.tone-restrict td{background:color-mix(in srgb,var(--restrict) 14%,var(--panel))}table.data:not(.recent-blocks) tr.tone-approval td{background:color-mix(in srgb,var(--approval) 14%,var(--panel))}table.data:not(.recent-blocks) tr.tone-block td{background:color-mix(in srgb,var(--block) 14%,var(--panel))}

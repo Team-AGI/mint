@@ -145,3 +145,16 @@ CREATE TABLE IF NOT EXISTS vuln_findings (
   missing text[] NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS vuln_findings_run ON vuln_findings(run_id, server_id);
+
+-- MCP policy scorecard, one row per server per day, so the console can show how the score moved.
+CREATE TABLE IF NOT EXISTS mcp_scorecard_daily (
+  server_id text NOT NULL,
+  day date NOT NULL,
+  score integer NOT NULL,
+  passed integer NOT NULL,
+  watch integer NOT NULL,
+  failed integer NOT NULL,
+  level text NOT NULL,
+  recorded_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (server_id, day)
+);

@@ -840,7 +840,7 @@ async def list_accounts(authorization: str | None = Header(default=None)):
     field_filter = " AND email NOT LIKE '%@mint.local'" if os.getenv("MCP_FIELD_MODE") == "1" else ""
     return {"accounts": await db.fetch_all(
         """SELECT token, user_id, email, display_name, role, department, employee_no, job_title,
-                  status, status_changed_by, status_changed_at,
+                  status, status_changed_by, status_changed_at, ai_gateway_only,
                   (password_hash IS NOT NULL) AS has_password
            FROM principals WHERE status <> 'deleted'""" + field_filter + " ORDER BY role, email")}
 
@@ -978,6 +978,11 @@ class AccountRename(StrictModel):
     user_id: str = Field(min_length=3, max_length=32)
 
 
+class AccountKitMode(StrictModel):
+    mode: Literal["managed", "gateway"]
+    reason: str = Field(min_length=4, max_length=500)
+
+
 async def managed_account(user: dict, user_id: str) -> dict:
     """The account an administrator changes here: never their own, and an administrator's only by root."""
     if "admin" not in user["roles"]:
@@ -1075,6 +1080,27 @@ async def rename_account(user_id: str, request: AccountRename, authorization: st
                      (name, login_is_name, name, name, user["principal"], row["token"]))
     return {"status": "renamed", "user_id": name,
             "message": f"{row['display_name'] or row['user_id']} 계정의 아이디를 {name}(으)로 바꿨습니다."}
+
+
+@app.put("/api/accounts/{user_id}/kit")
+async def set_account_kit_mode(user_id: str, request: AccountKitMode, authorization: str | None = Header(default=None)):
+    """Whether an employee must use a managed PC (endpoint kit) or reaches MCP through the gateway alone.
+
+    Without the kit the gateway still decides every call it sees; what is lost is what only the PC can see
+    (shadow MCPs, direct connections, personal-account connectors, local MCP isolation). Both sessions end so
+    the next sign-in follows the new mode."""
+    user = await current_identity(authorization)
+    row = await managed_account(user, user_id)
+    if row["role"] != "employee":
+        raise HTTPException(409, "직원 계정에만 정할 수 있습니다.")
+    gateway = request.mode == "gateway"
+    await db.execute("UPDATE principals SET ai_gateway_only=%s, managed_required=%s, status_changed_by=%s, status_changed_at=now() WHERE token=%s",
+                     (gateway, not gateway, user["principal"], row["token"]))
+    await end_account_sessions(row)
+    await review.record_event("account-kit-mode", "approved", "account", row["user_id"], user["principal"], applicant=row["token"],
+                              reason=request.reason.strip(), scope={"mode": request.mode})
+    return {"user_id": row["user_id"], "mode": request.mode,
+            "message": f"{row['display_name'] or row['user_id']} 계정은 " + ("키트 없이 게이트웨이만 씁니다." if gateway else "관리형 PC(키트)로만 씁니다.")}
 
 
 @app.delete("/api/accounts/{user_id}")

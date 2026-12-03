@@ -848,6 +848,31 @@ async def policy_features(user: dict = Depends(admin_caller)) -> dict:
                                    "rules": p.get("runtime_rule_ids") or []} for p in policies}}
 
 
+@app.get("/api/policy/scorecards")
+async def policy_scorecards(user: dict = Depends(admin_caller)) -> dict:
+    """Score, risk level and counts per registered MCP, against the policies that apply to it."""
+    from . import scorecard
+    return {"servers": await scorecard.all_cards()}
+
+
+@app.get("/api/policy/scorecards/{server_id}")
+async def policy_scorecard(server_id: str, user: dict = Depends(admin_caller)) -> dict:
+    from . import scorecard
+    card = await scorecard.server_card(server_id)
+    if not card:
+        raise HTTPException(404, "도입 승인으로 등록한 서버가 아닙니다.")
+    return {**card, "history": await scorecard.history(server_id)}
+
+
+@app.get("/api/policy/intake-card/{intake_id}")
+async def policy_intake_card(intake_id: uuid.UUID, user: dict = Depends(admin_caller)) -> dict:
+    from . import scorecard
+    card = await scorecard.intake_card(str(intake_id))
+    if not card:
+        raise HTTPException(404, "도입 신청이 없습니다.")
+    return card
+
+
 @app.get("/api/policy/applied")
 async def policy_applied(server_id: str = Query(min_length=1, max_length=120), days: int = Query(30, ge=1, le=90),
                          user: dict = Depends(admin_caller)) -> dict:

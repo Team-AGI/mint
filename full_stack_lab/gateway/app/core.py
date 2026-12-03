@@ -1671,6 +1671,11 @@ async def catalog_watch() -> None:
         except Exception:
             logging.getLogger(__name__).warning("department audience refresh failed", exc_info=True)
         try:
+            from . import scorecard
+            await scorecard.record_daily()
+        except Exception:
+            logging.getLogger(__name__).warning("scorecard recording failed", exc_info=True)
+        try:
             await provisional.retry_pending()
         except Exception:
             logging.getLogger(__name__).warning("provisional registration retry failed", exc_info=True)
