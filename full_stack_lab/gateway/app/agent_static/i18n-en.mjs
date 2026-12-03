@@ -3935,7 +3935,7 @@ export const EN = {
   "도구 인자 형식 검증": "Tool argument format check",
   "정책 엔진 장애 시 기본 차단": "Default block on policy engine failure",
   "관찰 모드 기록 후 실행": "Execute after recording in monitor mode",
-  "원격 서버 통신 실패": "Remote server communication failed",
+  "MCP 서버 통신 실패": "MCP server communication failed",
   "결과 출력 통제": "Result output control",
   "종료·폐기 이용 관계 차단": "Terminated or retired usage relationship blocked",
   "미등록 MCP 설정이 있는 PC": "PC with unregistered MCP configuration",

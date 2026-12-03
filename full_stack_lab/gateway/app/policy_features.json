@@ -199,12 +199,12 @@
         },
         "POL-R-02": {
           "coverage": "enforced",
-          "how": "도구 승인과 위험 수용에는 기한이 있어 기한이 지나면 호출이 차단되며, 일반 승인은 변경이 없고 사용 중이며 치명적 취약점이 없을 때만 원래 기간만큼 연장됩니다.",
-          "how_en": "Tool approvals and risk acceptances have an end date and calls are blocked once it passes, and an ordinary approval is extended by its original period only when nothing changed, it is in use and no critical vulnerability exists.",
+          "how": "시한부 예외와 위험 수용은 종료일이 지나면 그 예외에 근거한 호출이 자동으로 차단되고, 일반 승인은 기한이 지나면 차단되며 변경이 없고 사용 중인 승인만 같은 기간으로 연장됩니다.",
+          "how_en": "Time-boxed exceptions and risk acceptances stop applying at their end date, so calls that relied on them are blocked; ordinary approvals block at expiry and only unchanged approvals in use are renewed for the same period.",
           "evidence": [
-            "full_stack_lab/opa/policy.rego:P-APPROVAL-EXPIRY-001",
-            "full_stack_lab/gateway/app/core.py:renew_approvals",
-            "full_stack_lab/gateway/app/review.py:lapse_expired_acceptances"
+            "full_stack_lab/gateway/app/exceptions.py:ends_at",
+            "full_stack_lab/gateway/app/review.py:lapse_expired_acceptances",
+            "full_stack_lab/opa/policy.rego:P-APPROVAL-EXPIRY-001"
           ],
           "outside": "",
           "outside_en": ""
@@ -599,15 +599,15 @@
       "applies": "exec-tools",
       "policies": {
         "POL-I-10": {
-          "coverage": "enforced",
-          "how": "삭제, 공유, 외부 전송으로 분류되는 도구와 본인 확인을 지정한 도구는 호출 때마다 요청자의 본인 확인 대상이 되며, 읽기 도구는 묻지 않습니다.",
-          "how_en": "Tools classified as delete, share or outbound send, and tools marked for confirmation, need the requester's own confirmation on every call, while read tools are never asked.",
+          "coverage": "partial",
+          "how": "이름에 삭제·공유가 드러나는 도구와 외부로 보내는 쓰기·실행 도구는 자동으로 본인 확인 대상이 되고, 나중에 승인하는 삭제·전송·실행 도구는 본인 확인이 켜진 채로 열립니다.",
+          "how_en": "Tools whose names show deletion or sharing, and write or run tools that send outside, become self-confirmation targets automatically; delete, send or run tools approved later open with self-confirmation on.",
           "evidence": [
             "full_stack_lab/gateway/app/self_confirm.py:operation",
             "full_stack_lab/gateway/app/self_confirm.py:gate"
           ],
-          "outside": "",
-          "outside_en": ""
+          "outside": "이름이나 서버의 행위 힌트로 삭제·공유임을 알 수 없는 도구는 도입 심사에서 「호출마다 본인 확인」을 지정해야 합니다.",
+          "outside_en": "A tool whose name and server hints do not show it deletes or shares must have per-call self-confirmation set during intake review."
         },
         "POL-E-20": {
           "coverage": "enforced",
@@ -617,8 +617,8 @@
             "full_stack_lab/gateway/app/self_confirm.py:gate",
             "full_stack_lab/gateway/app/self_confirm.py:decide"
           ],
-          "outside": "",
-          "outside_en": ""
+          "outside": "이름이나 서버의 행위 힌트로 삭제·공유임을 알 수 없는 도구는 도입 심사에서 「호출마다 본인 확인」을 지정해야 합니다.",
+          "outside_en": "A tool whose name and server hints do not show it deletes or shares must have per-call self-confirmation set during intake review."
         },
         "POL-E-21": {
           "coverage": "enforced",
@@ -695,8 +695,8 @@
           "how": "도구 호출의 연결과 실행에 제한 시간을 두고 결과 검사에도 별도 제한 시간을 두어 넘으면 호출을 끝냅니다.",
           "how_en": "Connection and execution of a tool call have a time limit, result inspection has its own limit, and the call is ended when it is exceeded.",
           "evidence": [
-            "full_stack_lab/gateway/app/core.py:OUTPUT_INSPECTION_TIMEOUT_SECONDS",
-            "full_stack_lab/opa/pac15.rego:PAC-15"
+            "full_stack_lab/gateway/app/core.py:dispatch_budget",
+            "full_stack_lab/gateway/app/core.py:OUTPUT_INSPECTION_TIMEOUT_SECONDS"
           ],
           "outside": "",
           "outside_en": ""

@@ -1077,7 +1077,7 @@
       "pac_candidate_id": "PAC-CAND-30"
     },
     "MCP-UPSTREAM-001": {
-      "name": "원격 서버 통신 실패",
+      "name": "MCP 서버 통신 실패",
       "purpose": "허용 후 MCP 통신이 실패한 경우를 실행 성공으로 기록하지 않는다. 실제 실행 여부는 독립 증적으로 확인한다.",
       "enforced_by": "gateway",
       "risk_ids": [
