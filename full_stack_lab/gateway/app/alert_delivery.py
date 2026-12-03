@@ -11,6 +11,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import ssl
 from urllib.parse import urlsplit
 
@@ -69,7 +70,16 @@ def mask(url: str) -> str:
     return f"{parts.scheme}://{parts.hostname}/…"
 
 
-def send(url: str, text: str) -> int:
+def kind_of(url: str) -> str:
+    host = urlsplit(url).hostname or ""
+    return "slack" if host == "hooks.slack.com" or host.endswith(".slack.com") else "webhook"
+
+
+def payload(url: str, text: str, blocks: list | None = None) -> dict:
+    return {"text": text, "blocks": blocks} if blocks and kind_of(url) == "slack" else {"text": text}
+
+
+def send(url: str, text: str, blocks: list | None = None) -> int:
     parts = urlsplit(url)
     path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     if parts.scheme == "https":
@@ -77,7 +87,7 @@ def send(url: str, text: str) -> int:
     else:
         connection = http.client.HTTPConnection(parts.hostname, parts.port, timeout=5)
     try:
-        connection.request("POST", path, body=json.dumps({"text": text}, ensure_ascii=False).encode(),
+        connection.request("POST", path, body=json.dumps(payload(url, text, blocks), ensure_ascii=False).encode(),
                            headers={"Content-Type": "application/json"})
         return connection.getresponse().status
     finally:
@@ -86,7 +96,7 @@ def send(url: str, text: str) -> int:
 
 async def recipients() -> dict:
     rows = {r["tier"]: r for r in await db.fetch_all("SELECT * FROM alert_recipients")}
-    return {tier: ({"name": r["display_name"], "url": mask(r["webhook_url"]), "updated_at": r["updated_at"],
+    return {tier: ({"name": r["display_name"], "kind": kind_of(r["webhook_url"]), "url": mask(r["webhook_url"]), "updated_at": r["updated_at"],
                     "last_test_at": r["last_test_at"], "last_test_ok": r["last_test_ok"]} if (r := rows.get(tier)) else None)
             for tier in TIERS}
 
@@ -140,8 +150,9 @@ async def send_test(tier: str, actor: str) -> dict:
     if not row:
         raise LookupError("수신처가 설정되지 않았습니다.")
     text = f"[MINT 시험 경보] 경보 수신처 시험입니다. 조치가 필요한 경보가 아닙니다.\n수신처: {row['display_name']} ({TIERS[tier]})\n시험자: {actor}"
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
     try:
-        status = await asyncio.to_thread(send, row["webhook_url"], text)
+        status = await asyncio.to_thread(send, row["webhook_url"], text, blocks)
         ok, error = 200 <= status < 300, None if 200 <= status < 300 else f"수신 서버가 HTTP {status}로 응답했습니다."
     except Exception as exc:
         ok, error = False, send_error(exc)
@@ -153,7 +164,12 @@ def _clip(value, limit=120):
     return str(value)[:limit]
 
 
-def message(alert: dict, tier: str, name: str, reason: str, primary_name: str | None) -> str:
+def _console_url(path: str) -> str:
+    public = os.getenv("GATEWAY_PUBLIC_URL", os.getenv("IDP_ISSUER", "")).rstrip("/")
+    return f"{public}/workspace{path}" if public else ""
+
+
+def _facts(alert: dict) -> dict:
     e = alert.get("evidence") or {}
     title, default_severity, procedure, path = KINDS.get(alert["kind"], DEFAULT_KIND)
     severity = SEVERITY.get(e.get("severity") if e.get("severity") in SEVERITY else default_severity)
@@ -162,18 +178,71 @@ def message(alert: dict, tier: str, name: str, reason: str, primary_name: str | 
     detail = [e.get("package") and f"{e['package']} {e.get('version') or ''}".strip(), e.get("vuln_id"),
               e.get("channel"), e.get("place"), *(f"{f} 변경" for f in (e.get("files") or [])[:5]),
               e.get("policy_id")]
-    public = os.getenv("GATEWAY_PUBLIC_URL", os.getenv("IDP_ISSUER", "")).rstrip("/")
-    link = f"{public}/workspace{path.format(server_id=e.get('server_id') or '', intake_id=e.get('intake_id') or '')}" if public else "콘솔 주소가 설정되지 않았습니다."
+    policy = e.get("policy_id")
+    return {"title": title, "severity": severity, "procedure": procedure,
+            "where": _clip(server) + (f" · {_clip(tool)}" if tool else ""),
+            "reason": " · ".join(_clip(x) for x in detail if x) or title,
+            "policy": policy if isinstance(policy, str) and re.fullmatch(r"[A-Z][A-Z0-9-]{0,99}", policy) else None,
+            "url": _console_url(path.format(server_id=e.get("server_id") or "", intake_id=e.get("intake_id") or ""))}
+
+
+def message(alert: dict, tier: str, name: str, reason: str, primary_name: str | None) -> str:
+    f = _facts(alert)
     lines = []
     if tier == "secondary":
         why = "1차 담당자에게 전달하지 못해" if reason == "delivery-failed" else "1차 담당자가 시간 안에 확인하지 않아"
         lines.append(f"[상위 전달] {why} 전달합니다." + (f" 1차 담당자: {primary_name}" if primary_name else ""))
-    lines += [f"[MINT 경보] {title} · 심각도 {severity}",
-              f"서버·도구: {_clip(server)}" + (f" · {_clip(tool)}" if tool else ""),
-              "사유: " + (" · ".join(_clip(x) for x in detail if x) or title),
-              f"담당자: {name} ({TIERS[tier]})", f"조치 절차: {procedure}", f"콘솔: {link}",
+    lines += [f"[MINT 경보] {f['title']} · 심각도 {f['severity']}", f"서버·도구: {f['where']}", f"사유: {f['reason']}",
+              f"담당자: {name} ({TIERS[tier]})", f"조치 절차: {f['procedure']}", f"콘솔: {f['url'] or '콘솔 주소가 설정되지 않았습니다.'}",
               "확인: 콘솔 → 호출·감사 → 경보에서 「확인」을 누르면 상위 전달이 중지됩니다."]
     return "\n".join(lines)
+
+
+def _button(url: str) -> list:
+    return [{"type": "actions", "elements": [{"type": "button", "text": {"type": "plain_text", "text": "콘솔에서 열기"}, "url": url}]}] if url else []
+
+
+def slack_blocks(alert: dict, tier: str, name: str, reason: str, primary_name: str | None) -> list:
+    """Block Kit form of message(): the same fixed evidence keys, nothing else."""
+    f = _facts(alert)
+    blocks = [{"type": "header", "text": {"type": "plain_text", "text": _clip(f"{f['title']} · {f['severity']}", 150)}},
+              {"type": "section", "fields": [{"type": "mrkdwn", "text": f"*서버·도구*\n{f['where']}"},
+                                             {"type": "mrkdwn", "text": f"*사유*\n{f['reason']}"},
+                                             {"type": "mrkdwn", "text": f"*담당자*\n{name} ({TIERS[tier]})"}]},
+              {"type": "section", "text": {"type": "mrkdwn", "text": f"*조치 절차*\n{f['procedure']}"}},
+              {"type": "context", "elements": [{"type": "mrkdwn", "text": "근거 정책 POL-O-18" + (f" · {f['policy']}" if f["policy"] else "")}]}]
+    if tier == "secondary":
+        why = "1차 담당자에게 전달하지 못해" if reason == "delivery-failed" else "1차 담당자가 시간 안에 확인하지 않아"
+        blocks.insert(0, {"type": "context", "elements": [{"type": "mrkdwn", "text": f"상위 전달 · {why}" + (f" (1차: {primary_name})" if primary_name else "")}]})
+    return blocks + _button(f["url"])
+
+
+REVIEW_KINDS = {"intake": "도입 신청", "approval": "호출 승인", "change": "정의 변경"}
+
+
+def _review_text(label: str, title: str, who: str, url: str) -> str:
+    return f"[MINT 검토 요청] {label} · {title}\n신청자·요청자: {who}\n콘솔: {url or '콘솔 주소가 설정되지 않았습니다.'}"
+
+
+def _review_blocks(label: str, title: str, who: str, url: str) -> list:
+    return [{"type": "header", "text": {"type": "plain_text", "text": _clip(f"검토 요청 · {label}", 150)}},
+            {"type": "section", "fields": [{"type": "mrkdwn", "text": f"*대상*\n{title}"}, {"type": "mrkdwn", "text": f"*신청자·요청자*\n{who}"}]},
+            *_button(url)]
+
+
+async def notify_review(kind: str, title: str, who: str, path: str) -> bool:
+    """Best effort, one attempt, primary recipient only; never raises into the caller."""
+    try:
+        row = await db.fetch_one("SELECT webhook_url FROM alert_recipients WHERE tier='primary'")
+        if not row or not row.get("webhook_url"):
+            return False
+        label, title, who = REVIEW_KINDS.get(kind, "검토"), _clip(title), _clip(who)
+        url = _console_url(path)
+        blocks = _review_blocks(label, title, who, url) if kind_of(row["webhook_url"]) == "slack" else None
+        return 200 <= await asyncio.to_thread(send, row["webhook_url"], _review_text(label, title, who, url), blocks) < 300
+    except Exception as exc:
+        LOG.info("review notification not sent: %s", type(exc).__name__)
+        return False
 
 
 async def _enqueue(recipient_tiers: set) -> None:
@@ -210,7 +279,8 @@ async def deliver_one() -> bool:
             if not row["webhook_url"]:
                 raise LookupError
             text = message(row, row["tier"], row["display_name"], row["reason"], row["primary_name"])
-            status = await asyncio.to_thread(send, row["webhook_url"], text)
+            blocks = slack_blocks(row, row["tier"], row["display_name"], row["reason"], row["primary_name"]) if kind_of(row["webhook_url"]) == "slack" else None
+            status = await asyncio.to_thread(send, row["webhook_url"], text, blocks)
             if not 200 <= status < 300:
                 error = f"HTTP-{status}"
         except Exception as exc:

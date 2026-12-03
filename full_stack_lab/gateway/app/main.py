@@ -552,7 +552,7 @@ async def registry_view(user: dict = Depends(admin_caller)) -> dict:
             # which servers came from a Console registration, and until when they may be used.
             "registrations": {sid: {key: spec.get(key) for key in ("valid_until", "intake_id", "registered_by", "registered_at",
                                                                     "data_class", "tools", "tool_reviews", "provenance",
-                                                                    "allowed_principals", "supplier_assurance", "supplier_assurance_unconfirmed", "residency", "residency_review", "risk_assessment",
+                                                                    "allowed_principals", "allowed_departments", "supplier_assurance", "supplier_assurance_unconfirmed", "residency", "residency_review", "risk_assessment",
                                                                     "blocked_tools")}
                                   | {"address_tools": sorted(name for name, constraint in (spec.get("parameter_constraints") or {}).items()
                                                              if review.pinned_addresses(constraint))}
@@ -837,6 +837,27 @@ async def policy_tunables() -> list[dict]:
         return await organization_policy.tunables()
     except (OSError, ValueError, KeyError, TypeError):
         return []
+
+
+@app.get("/api/policy/features")
+async def policy_features(user: dict = Depends(admin_caller)) -> dict:
+    """Which product feature satisfies which policy; the titles let any screen name the policy behind a signal."""
+    policies = organization_policy.catalog().get("policies") or []
+    return {"features": organization_policy.features(),
+            "policies": {p["id"]: {"title": p.get("title"), "title_en": p.get("title_en"), "stage": p.get("stage"),
+                                   "rules": p.get("runtime_rule_ids") or []} for p in policies}}
+
+
+@app.get("/api/policy/applied")
+async def policy_applied(server_id: str = Query(min_length=1, max_length=120), days: int = Query(30, ge=1, le=90),
+                         user: dict = Depends(admin_caller)) -> dict:
+    """Decisions recorded for one server per rule over a window: the evidence beside its applicable policies."""
+    rows = await db.fetch_all(
+        """SELECT policy_id, count(*) AS n, count(*) FILTER (WHERE decision='Block') AS blocked, max(created_at) AS last_at
+             FROM decisions WHERE server_id=%s AND created_at >= now()-make_interval(days=>%s) GROUP BY policy_id""",
+        (server_id, days))
+    return {"server_id": server_id, "days": days,
+            "rules": {r["policy_id"]: {"n": int(r["n"]), "blocked": int(r["blocked"]), "last_at": r["last_at"]} for r in rows}}
 
 
 class TunableUpdate(StrictModel):
@@ -1229,8 +1250,9 @@ async def registry_tool_window_volume(server_id: str, tool: str, request: ToolWi
 
 
 class ServerAudience(StrictModel):
-    audience: Literal["all", "requester", "selected"]
+    audience: Literal["all", "requester", "selected", "departments"]
     users: list[str] = Field(default_factory=list, max_length=100)
+    departments: list[str] = Field(default_factory=list, max_length=50)
 
 
 class ToolBlock(StrictModel):
@@ -1301,7 +1323,7 @@ async def registry_tool_block(server_id: str, tool: str, request: ToolBlock, use
 async def registry_server_audience(server_id: str, request: ServerAudience,
                                    user: dict = Depends(admin_caller)) -> dict:
     try:
-        return await core.update_server_audience(server_id, request.audience, request.users, user["principal"])
+        return await core.update_server_audience(server_id, request.audience, request.users, user["principal"], request.departments)
     except LookupError as exc:
         raise HTTPException(404, "도입 승인으로 Console에서 등록한 서버가 아닙니다.") from exc
     except ValueError as exc:
@@ -1544,6 +1566,12 @@ async def ops_vuln_scan_run(_: dict = Depends(admin_caller)) -> dict:
 @app.get("/api/audit/siem")
 async def audit_siem(user: dict = Depends(admin_caller)) -> dict:
     return await siem.status()
+
+
+@app.get("/api/audit/siem/sample")
+async def audit_siem_sample(user: dict = Depends(admin_caller)) -> dict:
+    """The OCSF event the SIEM worker would send for the latest call decision; nothing is sent."""
+    return {"event": await siem.sample(), "pseudonymized": os.getenv("SIEM_PSEUDONYMIZE") == "1"}
 
 
 @app.get("/api/audit/alerts")

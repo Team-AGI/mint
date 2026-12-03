@@ -17,6 +17,17 @@ def behaviors() -> dict:
         return {"behaviors": [], "tunables": [], "policies": {}}
 
 
+def features() -> list[dict]:
+    """The feature ledger: which product feature satisfies which policy, and how. Display only."""
+    try:
+        result = json.loads(Path(__file__).with_name("policy_features.json").read_text(encoding="utf-8"))
+        if result["schema"] != 1 or not isinstance(result["features"], list):
+            raise ValueError("Invalid feature ledger")
+        return result["features"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
 def catalog() -> dict:
     try:
         result = json.loads(Path(__file__).with_name("organization_policies.json").read_text(encoding="utf-8"))
@@ -79,7 +90,9 @@ async def tunables() -> list[dict]:
                 scope.append((server_id, tool, label))
         principals = registry.allowed_principals(server_id)
         if principals is not None and registry.ALL_PRINCIPALS not in principals and spec.get("intake_id"):
-            audience.append((server_id, "", "신청자 또는 지정 직원" if principals else "지정 직원 없음"))
+            departments = spec.get("allowed_departments") or []
+            audience.append((server_id, "", f"부서 {', '.join(departments)}" if departments
+                             else "신청자 또는 지정 직원" if principals else "지정 직원 없음"))
     try:
         mode = await core.enforcement_mode()
         activation = (await endpoint_plane.endpoint_settings()).get("auto_activate", True)

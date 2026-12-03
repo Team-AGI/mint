@@ -1578,6 +1578,11 @@ async def create_mcp_request(request: McpIntake, authorization: str | None = Hea
                                       applicant=applicant, reason=request.purpose,
                                       scope={"kind": request.intake_kind, "target": endpoint or "/".join(filter(None, (repository_url, repository_path))),
                                              "transport": transport}, connection=connection)
+    if row:
+        # The administrator hears of a waiting review where the team already talks (Slack or a webhook); best-effort.
+        from . import alert_delivery
+        asyncio.create_task(alert_delivery.notify_review(
+            "intake", row["display_name"], user.get("name") or user.get("user_id") or "", f"#/intake/{row['id']}"))
     if row and endpoint and not request.endpoint_request_id and await provisional_enabled():
         # A refusal or an error here only leaves the request in the normal review.
         try:
@@ -2399,8 +2404,9 @@ class OneClickApproval(StrictModel):
     # 관리자가 제안된 읽기/쓰기 분류를 낮춘 도구만. 주석이 없는 공개 MCP는 읽기 도구도 쓰기로 제안된다.
     actions: dict[str, Literal["r", "w", "x"]] = Field(default_factory=dict, max_length=300)
     # 사용 대상: 기본은 전체 직원. 신청자만 또는 지정한 직원(로그인 아이디)으로 좁힐 수 있다.
-    audience: Literal["all", "requester", "selected"] = "all"
+    audience: Literal["all", "requester", "selected", "departments"] = "all"
     audience_users: list[str] = Field(default_factory=list, max_length=100)
+    audience_departments: list[str] = Field(default_factory=list, max_length=50)
     # 주소 인자가 있는 도구의 허용 호스트. 제안값과 다를 때만 범위에 남는다.
     destinations: dict[str, list[str]] = Field(default_factory=dict, max_length=300)
 
@@ -2408,12 +2414,21 @@ class OneClickApproval(StrictModel):
 ALL_PRINCIPALS = "*"  # The wildcard represents every active employee; this service does not load the registry.
 
 
-async def resolve_audience(audience: str, users: list[str], requester: str, *, connection=None) -> list[str]:
+async def resolve_audience(audience: str, users: list[str], requester: str, *, connection=None,
+                           departments: list[str] | None = None) -> list[str]:
     """The approval's audience in principal tokens; "*" is every active employee."""
     if audience == "all":
         return [ALL_PRINCIPALS]
     if audience == "requester":
         return [requester]
+    if audience == "departments":
+        try:
+            tokens, missing = await review.department_principals(departments or [], connection=connection)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if missing:
+            raise HTTPException(422, f"활성 직원이 없는 부서: {', '.join(missing)}")
+        return tokens
     wanted = sorted({u.strip() for u in users if u.strip()})
     if not wanted:
         raise HTTPException(422, "사용 대상 직원을 한 명 이상 지정하세요.")
@@ -2826,7 +2841,9 @@ async def approve_and_register(request_id: UUID, request: OneClickApproval, user
                     len(hosts) > 10 or not all(review.DESTINATION.fullmatch(h) for h in hosts) for hosts in destinations.values()):
                 raise HTTPException(422, "허용 주소는 주소 인자가 있는 선택 도구에 호스트 이름 10개 이하로 적으세요.")
             # 두 번째 관리자까지 가기 전에, 첫 클릭에서 사용 대상을 확인한다.
-            audience = await resolve_audience(request.audience, request.audience_users, row["submitted_by"], connection=lock)
+            audience = await resolve_audience(request.audience, request.audience_users, row["submitted_by"], connection=lock,
+                                              departments=request.audience_departments)
+            named_departments = sorted({d.strip() for d in request.audience_departments}) if request.audience == "departments" else []
             assurance = {**proposal["supplier_assurance"], **request.supplier_assurance}
             if set(assurance) - set(supplier_assurance.ASSURANCE_FIELDS):
                 raise HTTPException(422, "공급자 정보 항목을 확인하세요.")
@@ -2843,6 +2860,7 @@ async def approve_and_register(request_id: UUID, request: OneClickApproval, user
                      "valid_days": request.valid_days,
                      **({"audience": request.audience, "audience_users": sorted(request.audience_users)}
                         if request.audience != "all" else {}),
+                     **({"audience_departments": named_departments} if named_departments else {}),
                      "supplier_assurance": assurance, "residency": location,
                      "valid_until": pending["scope"]["valid_until"] if pending else (
                          datetime.now(UTC) + timedelta(days=request.valid_days)).isoformat()}
@@ -2919,8 +2937,9 @@ async def approve_and_register(request_id: UUID, request: OneClickApproval, user
                 poisoning_ack=True, tool_reviews=reviews, residency=location, local=proposal.get("local"))
             risk_record = {**assessed, "approvers": approvers, "written_reason": len(risk_reason) >= risk_tier.MIN_REASON,
                            "reasons": risk_reasons, "solo_mode": solo_mode, "solo_operator": solo}
-            updated = {**evidence, "supplier_assurance": assurance, "risk_assessment": risk_record, "one_click_scope": scope,
-                       "audience_principals": audience,
+            updated = {**{k: v for k, v in evidence.items() if k != "audience_departments"},
+                       "supplier_assurance": assurance, "risk_assessment": risk_record, "one_click_scope": scope,
+                       "audience_principals": audience, **({"audience_departments": named_departments} if named_departments else {}),
                        "supplier_assurance_unconfirmed": supplier_assurance.unconfirmed(assurance),
                        "one_click_pending": {"scope": scope, "approvers": approvers, "critical_reason": reason,
                                              "risk_reasons": risk_reasons}}

@@ -1,0 +1,1309 @@
+{
+  "schema": 1,
+  "features": [
+    {
+      "id": "intake-record",
+      "name": "도입 심사 기록과 공급자 확인",
+      "name_en": "Intake record and supplier check",
+      "area": "도입 심사",
+      "where": "#/intake",
+      "summary": "도입 신청의 목적과 필요한 도구를 기록하고 공급자 평판과 처리 위치를 확인해 관리자가 판단할 근거를 남깁니다.",
+      "summary_en": "Records the purpose and tools of an intake request and checks the supplier's reputation and processing location so an administrator has the evidence to decide.",
+      "applies": "all",
+      "policies": {
+        "POL-I-01": {
+          "coverage": "partial",
+          "how": "도입 신청 때 공식 등록부, 인증서, 도메인 연령, 게시자를 자동으로 조회해 평판 등급을 심사 기록에 남기고, 관리자가 사전 승인한 주소와 계약 해시에 일치하는 신청만 선허용합니다.",
+          "how_en": "At intake the product looks up the official registry, certificate, domain age and publisher, records the reputation grade, and pre-allows only requests that match an address and contract hash an administrator pre-approved.",
+          "evidence": [
+            "full_stack_lab/gateway/app/supplier_reputation.py:grade",
+            "full_stack_lab/gateway/app/provisional.py:eligibility"
+          ],
+          "outside": "조직이 승인한 공급자와 공식 배포 주소의 목록을 유효기간과 함께 정하는 일은 제품 밖의 정책 결정이며, 선허용되지 않은 신청은 관리자가 조회 결과를 보고 직접 판단합니다.",
+          "outside_en": "Deciding the organization's list of approved suppliers and official download addresses with validity periods is a decision outside the product, and requests that are not pre-allowed are judged by an administrator reading the lookup result."
+        },
+        "POL-I-09": {
+          "coverage": "partial",
+          "how": "공급자 보증 정보와 처리·저장 위치를 도입 심사에서 확인해 기록하고, 위치 규칙을 확인할 수 없는 중요 자료의 호출은 정책 엔진이 차단하며 개인정보가 담긴 호출은 공급자 서버로 보내지 않습니다.",
+          "how_en": "Supplier assurance data and processing and storage locations are checked and recorded at intake, the policy engine blocks calls with important data when the location rule cannot be confirmed, and calls that carry personal data are not sent to a supplier's server.",
+          "evidence": [
+            "full_stack_lab/gateway/app/supplier_assurance.py:validate",
+            "full_stack_lab/gateway/app/residency.py:require_location",
+            "full_stack_lab/opa/policy.rego:P-RESIDENCY-001"
+          ],
+          "outside": "공급자가 자료를 얼마나 보관하고 재사용하며 언제 삭제하는지에 관한 약관과 계약 조건은 제품이 읽지 못하므로 제품 밖에서 확인해야 합니다.",
+          "outside_en": "The supplier's terms on how long data is kept, reused and deleted cannot be read by the product and must be confirmed outside it."
+        },
+        "POL-I-11": {
+          "coverage": "partial",
+          "how": "도입 신청에서 목적, 필요한 도구, 자료 등급과 위험 입력을 필수로 받고 도구마다 심사 범위가 있어야 승인할 수 있으며, 모든 승인과 거절이 이력으로 남습니다.",
+          "how_en": "An intake request must state its purpose, needed tools, data grade and risk inputs, approval needs a reviewed scope for every tool, and every approval and refusal is kept in the history.",
+          "evidence": [
+            "full_stack_lab/gateway/app/review.py:normalize_tool_reviews",
+            "full_stack_lab/gateway/app/review.py:record_event"
+          ],
+          "outside": "도입을 허용하는 기준 자체는 제품이 항목으로 받지 않으므로 조직이 별도 문서로 정하고 관리해야 합니다.",
+          "outside_en": "The criteria for allowing an adoption are not an item the product collects, so the organization must define and keep them in a separate document."
+        }
+      }
+    },
+    {
+      "id": "intake-scan",
+      "name": "소스 격리 검사",
+      "name_en": "Isolated source scan",
+      "area": "도입 심사",
+      "where": "#/intake",
+      "summary": "소스로 도입하는 서버를 게이트웨이와 분리된 검사 작업기에서 코드를 실행하지 않고 점검해 보고서를 남깁니다.",
+      "summary_en": "Scans servers adopted from source in a worker separate from the gateway, without executing their code, and keeps the reports.",
+      "applies": "local",
+      "policies": {
+        "POL-I-06": {
+          "coverage": "partial",
+          "how": "소스 도입 요청은 코드를 실행하지 않는 검사 작업기에서 구성 목록, 취약점, 악성 패키지, 비밀 값을 점검하고 서버가 알린 도구 계약을 수집해 승인본과 비교합니다.",
+          "how_en": "A source intake request is checked in a worker that does not run the code for its component list, vulnerabilities, malicious packages and secrets, and the tool contract the server advertises is collected and compared with the approved one.",
+          "evidence": [
+            "full_stack_lab/supply_chain/intake_worker.py:SAFE_GIT",
+            "full_stack_lab/gateway/app/review.py:intake_gate"
+          ],
+          "outside": "서버를 실제로 실행해 조회·변경·전송 행위가 설명과 같은지 관찰하는 시험 실행은 제품이 하지 않으므로 별도 시험 환경에서 수행해야 합니다.",
+          "outside_en": "A trial run that executes the server to see whether its read, change and send behaviour matches its description is not done by the product and must be performed in a separate test environment."
+        },
+        "POL-O-06": {
+          "coverage": "partial",
+          "how": "도입 때 커밋, 구성 요소와 버전, 검사 보고서를 기록하고, 승인본과 다른 소스이거나 치명적 취약점이 남은 서버는 정책 엔진이 호출을 차단합니다.",
+          "how_en": "At intake the commit, components with versions and scan reports are recorded, and the policy engine blocks calls to a server whose source differs from the approved one or that still has a critical vulnerability.",
+          "evidence": [
+            "full_stack_lab/gateway/app/core.py:_contract",
+            "full_stack_lab/opa/policy.rego:MCP-SUPPLY-001",
+            "full_stack_lab/gateway/app/review.py:intake_gate"
+          ],
+          "outside": "직원 PC에서 실행하지 않는 공급자 호스팅 서버의 패키지 제공처와 버전은 제품이 볼 수 없으므로 공급자 증빙으로 확인해야 합니다.",
+          "outside_en": "Package suppliers and versions of provider-hosted servers that do not run on an employee PC are not visible to the product and must be confirmed from supplier evidence."
+        }
+      }
+    },
+    {
+      "id": "tool-review-checks",
+      "name": "도구 설명과 반환 형식 점검",
+      "name_en": "Tool description and output checks",
+      "area": "도입 심사",
+      "where": "#/intake",
+      "summary": "도구 설명의 조종성 문구를 찾아 관리자 확인을 요구하고 서버가 알린 반환 형식을 승인 당시 값으로 고정합니다.",
+      "summary_en": "Finds steering wording in tool descriptions, requires administrator acknowledgement, and fixes the output format a server advertises to its approved value.",
+      "applies": "all",
+      "policies": {
+        "POL-I-04": {
+          "coverage": "recorded",
+          "how": "도구 설명과 입력 정의에서 모델을 조종하거나 불필요한 정보를 요구하는 문구를 규칙으로 찾아 관리자에게 보여 주며, 관리자가 내용을 확인했다고 표시해야 승인할 수 있고 그 표시가 기록됩니다.",
+          "how_en": "Rules find wording in tool descriptions and input definitions that steers the model or asks for unnecessary information and show it to the administrator, who must acknowledge it before approving, and the acknowledgement is recorded.",
+          "evidence": [
+            "full_stack_lab/gateway/app/poisoning.py:findings",
+            "full_stack_lab/gateway/app/agent_service.py:poisoning_ack"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-I-05": {
+          "coverage": "partial",
+          "how": "서버가 알린 반환 형식을 승인 당시 값으로 고정하고, 호출 때 결과가 그 형식과 크기 한도를 벗어나면 돌려주지 않습니다.",
+          "how_en": "The output format a server advertises is fixed to its approved value, and a result that departs from it or from the size limits is not returned.",
+          "evidence": [
+            "full_stack_lab/gateway/app/output_contract.py:approved_hash",
+            "full_stack_lab/gateway/app/core.py:_validate_output"
+          ],
+          "outside": "도입 담당자가 반환 자료의 범위를 미리 정의하고 시험 결과와 대조하는 일은 제품 밖에서 해야 합니다.",
+          "outside_en": "Defining in advance the range of data a tool may return and comparing it with test results is done outside the product."
+        }
+      }
+    },
+    {
+      "id": "tool-scope-review",
+      "name": "도구별 승인 범위",
+      "name_en": "Per-tool approval scope",
+      "area": "도입 심사",
+      "where": "#/servers",
+      "summary": "도구마다 목적, 대상 자산, 작업 종류, 자료 등급, 사용 대상을 사람이 심사해 승인 범위로 기록하고 그 범위 안에서만 사용하게 합니다.",
+      "summary_en": "Has a person review each tool's purpose, asset, action, data grade and audience, records it as the approval scope, and allows use only inside that scope.",
+      "applies": "all",
+      "policies": {
+        "POL-I-02": {
+          "coverage": "enforced",
+          "how": "도구마다 목적, 대상 자산, 작업 종류와 자료 등급을 사람이 심사해 승인 범위로 기록하고, 정책 엔진이 분류 근거가 없는 자료와 승인 범위 밖 기능의 호출을 차단합니다.",
+          "how_en": "A person reviews each tool's purpose, asset, action and data grade and records them as the approval scope, and the policy engine blocks calls with unclassified data or functions outside that scope.",
+          "evidence": [
+            "full_stack_lab/gateway/app/review.py:normalize_tool_reviews",
+            "full_stack_lab/opa/policy.rego:P-CLASSIFICATION-001",
+            "full_stack_lab/opa/pac15.rego:PAC-11"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-I-03": {
+          "coverage": "enforced",
+          "how": "사용자, 서버, 도구, 작업의 조합이 승인 범위와 일치할 때만 호출을 허용하며, 범위를 심사하지 않은 도구는 목록에 나오지 않고 호출도 되지 않습니다.",
+          "how_en": "A call is allowed only when the user, server, tool and action match the approval scope, and a tool whose scope was not reviewed is neither listed nor callable.",
+          "evidence": [
+            "full_stack_lab/gateway/app/pac.py:scope",
+            "full_stack_lab/opa/pac15.rego:PAC-09",
+            "full_stack_lab/gateway/app/registry.py:reviewed_tools"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-R-15": {
+          "coverage": "partial",
+          "how": "사용 대상을 전체, 신청자, 선택한 사람, 부서 중에서 정해 승인한 업무 범위 밖의 사람은 도구를 호출하지 못하게 합니다.",
+          "how_en": "The audience is set to everyone, the requester, selected people or departments, and people outside the approved business scope cannot call the tool.",
+          "evidence": [
+            "full_stack_lab/gateway/app/registry.py:permits",
+            "full_stack_lab/gateway/app/core.py:update_server_audience"
+          ],
+          "outside": "직원이 연결한 외부 계정 토큰이 제공자에서 가지는 권한 범위는 제공자 쪽 설정이며 제품이 승인 범위와 대조하지 않습니다.",
+          "outside_en": "The permissions an employee-connected external account token holds at the provider are set at the provider and are not compared by the product with the approval scope."
+        },
+        "POL-O-02": {
+          "coverage": "enforced",
+          "how": "도구 목록은 요청자의 사용 대상과 승인 범위를 거쳐 사람마다 따로 만들어지며, 변경되었거나 사용 기한이 지난 도구는 목록에서 빠집니다.",
+          "how_en": "The tool list is built separately for each person from their audience and approval scope, and tools that have changed or lapsed drop out of the list.",
+          "evidence": [
+            "full_stack_lab/gateway/app/mcp_facade.py:_approved_tools",
+            "full_stack_lab/gateway/app/pac.py:visible",
+            "full_stack_lab/gateway/app/tool_sunset.py:listable"
+          ],
+          "outside": "",
+          "outside_en": ""
+        }
+      }
+    },
+    {
+      "id": "registry-gate",
+      "name": "승인 서버만 연결",
+      "name_en": "Approved servers only",
+      "area": "등록·연결",
+      "where": "#/servers",
+      "summary": "승인 목록에 있고 승인 기한이 유효한 서버와 도구만 호출되게 하고 승인 이력을 남깁니다.",
+      "summary_en": "Lets only servers and tools on the approved list with a valid approval period be called, and keeps the approval history.",
+      "applies": "all",
+      "policies": {
+        "POL-R-01": {
+          "coverage": "enforced",
+          "how": "승인 목록에 없거나 비활성인 서버와 도구는 게이트웨이가 호출 전에 거절하고 정책 엔진도 차단합니다.",
+          "how_en": "The gateway refuses servers and tools that are not on the approved list or are disabled before the call, and the policy engine blocks them as well.",
+          "evidence": [
+            "full_stack_lab/opa/policy.rego:MCP-REGISTRY-001",
+            "full_stack_lab/gateway/app/core.py:execute_call",
+            "full_stack_lab/gateway/app/registry.py:server"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-R-02": {
+          "coverage": "enforced",
+          "how": "도구 승인과 위험 수용에는 기한이 있어 기한이 지나면 호출이 차단되며, 일반 승인은 변경이 없고 사용 중이며 치명적 취약점이 없을 때만 원래 기간만큼 연장됩니다.",
+          "how_en": "Tool approvals and risk acceptances have an end date and calls are blocked once it passes, and an ordinary approval is extended by its original period only when nothing changed, it is in use and no critical vulnerability exists.",
+          "evidence": [
+            "full_stack_lab/opa/policy.rego:P-APPROVAL-EXPIRY-001",
+            "full_stack_lab/gateway/app/core.py:renew_approvals",
+            "full_stack_lab/gateway/app/review.py:lapse_expired_acceptances"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-R-03": {
+          "coverage": "partial",
+          "how": "연결 승인은 신청자, 승인자, 사유, 승인 범위와 시각이 승인 이력에 남고 승인자는 신청자와 달라야 합니다.",
+          "how_en": "A connection approval is kept in the approval history with the applicant, approver, reason, scope and time, and the approver must differ from the applicant.",
+          "evidence": [
+            "full_stack_lab/gateway/app/review.py:record_event",
+            "full_stack_lab/gateway/app/review.py:require_independent"
+          ],
+          "outside": "승인 당시의 정책 판본은 승인 이력이 아니라 호출 판정 기록에 남으므로 둘의 대조는 담당자가 해야 합니다.",
+          "outside_en": "The policy version in force at approval is kept in the call decision record rather than the approval history, so an administrator must match the two."
+        }
+      }
+    },
+    {
+      "id": "call-judgement",
+      "name": "호출별 정책 판정",
+      "name_en": "Per-call policy decision",
+      "area": "호출 통제",
+      "where": "#/policy",
+      "summary": "도구 호출마다 호출자, 서버, 도구, 대상, 기한을 정책 엔진으로 새로 판정하고 이전 결과를 재사용하지 않습니다.",
+      "summary_en": "Judges every tool call afresh with the policy engine on caller, server, tool, target and period, and reuses no earlier result.",
+      "applies": "all",
+      "policies": {
+        "POL-E-01": {
+          "coverage": "partial",
+          "how": "호출마다 호출자, 서버, 도구, 승인 기한을 승인 범위와 대조하고, 대리 실행 주장은 확인할 수 없다는 이유로 모두 거절합니다.",
+          "how_en": "Every call is compared with the approval scope on caller, server, tool and approval period, and any claim of delegated execution is refused because it cannot be verified.",
+          "evidence": [
+            "full_stack_lab/opa/pac15.rego:PAC-05",
+            "full_stack_lab/gateway/app/pac.py:delegation",
+            "full_stack_lab/gateway/app/core.py:execute_call"
+          ],
+          "outside": "Agent 단위의 위임 신원은 제품이 검증하지 않으므로 Agent별 위임 범위는 하네스와 신원 제공자 쪽에서 관리해야 합니다.",
+          "outside_en": "The product does not verify a delegated identity per agent, so delegation scope per agent must be managed in the harness and the identity provider."
+        },
+        "POL-E-02": {
+          "coverage": "enforced",
+          "how": "허용 결과를 보관해 재사용하지 않고 호출마다 정책 엔진에 입력을 새로 만들어 판정하며, 판정에 실패하면 실행하지 않습니다.",
+          "how_en": "Allow results are not stored for reuse; each call builds a new input for the policy engine, and the call does not run if the decision fails.",
+          "evidence": [
+            "full_stack_lab/gateway/app/core.py:_policy",
+            "full_stack_lab/gateway/app/core.py:execute_call"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-03": {
+          "coverage": "partial",
+          "how": "호출마다 사용자, 서버, 도구, 인자가 가리키는 대상이 승인 범위 안인지 확인하고 경로와 저장소 같은 대상은 승인 목록과 대조합니다.",
+          "how_en": "Each call checks that the user, server, tool and the target named by the arguments are inside the approval scope, and targets such as paths and repositories are compared with the approved list.",
+          "evidence": [
+            "full_stack_lab/opa/pac15.rego:PAC-10",
+            "full_stack_lab/gateway/app/pac.py:scope",
+            "full_stack_lab/gateway/app/file_scope.py:check"
+          ],
+          "outside": "문서 번호 단위의 승인 목록을 갖지 못하는 원격 서버는 도구와 인자 범위까지만 확인하므로 문서별 허용은 서버나 제공자 쪽에서 관리해야 합니다.",
+          "outside_en": "A remote server without a per-document approval list is checked only down to tool and argument scope, so per-document permission must be managed at the server or provider."
+        },
+        "POL-R-04": {
+          "coverage": "enforced",
+          "how": "도구를 서버 식별자와 도구 이름을 함께 써서 나타내고 승인 목록과 정확히 한 건이 일치할 때만 허용하여 비슷한 이름으로 다른 서버의 도구를 부르지 못합니다.",
+          "how_en": "A tool is identified by server identifier and tool name together and is allowed only when exactly one approved entry matches, so a similar name cannot reach another server's tool.",
+          "evidence": [
+            "full_stack_lab/gateway/app/mcp_facade.py:SEPARATOR",
+            "full_stack_lab/opa/pac15.rego:PAC-08"
+          ],
+          "outside": "",
+          "outside_en": ""
+        }
+      }
+    },
+    {
+      "id": "mcp-method-gate",
+      "name": "미중개 기능 거부",
+      "name_en": "Refusal of unrelayed MCP methods",
+      "area": "호출 통제",
+      "where": "#/policy",
+      "summary": "게이트웨이가 중개하지 않는 프롬프트, 리소스, 샘플링 같은 MCP 기능 요청을 처리하지 않고 거부합니다.",
+      "summary_en": "Refuses MCP requests the gateway does not relay, such as prompts, resources and sampling.",
+      "applies": "all",
+      "policies": {
+        "POL-I-07": {
+          "coverage": "enforced",
+          "how": "서버가 제공하는 지시문 템플릿은 게이트웨이가 중개하지 않으므로 해당 요청을 지원하지 않는 기능으로 거부하여 승인되지 않은 지시문이 사용될 경로가 없습니다.",
+          "how_en": "Prompt templates a server offers are not relayed by the gateway and such requests are refused as unsupported, so an unreviewed prompt has no path to be used.",
+          "evidence": [
+            "full_stack_lab/gateway/app/mcp_facade.py:build_mcp",
+            "full_stack_lab/gateway/app/mcp_facade.py:MCP-METHOD-001"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-10": {
+          "coverage": "enforced",
+          "how": "문서 자료를 직접 돌려주는 리소스 요청을 중개하지 않고 거부하므로 게이트웨이를 거쳐 리소스가 반환되는 경로가 없습니다.",
+          "how_en": "Resource requests that return documents directly are not relayed and are refused, so there is no path for a resource to come back through the gateway.",
+          "evidence": [
+            "full_stack_lab/gateway/app/mcp_facade.py:build_mcp",
+            "full_stack_lab/gateway/app/mcp_facade.py:MCP-METHOD-001"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-12": {
+          "coverage": "partial",
+          "how": "대화와 문서를 담는 프롬프트, 리소스, 샘플링을 중개하지 않고 도구 결과만 호출자 신원에 묶인 연결로 돌려주어 게이트웨이를 통한 사용자 간 내용 혼입 경로가 없습니다.",
+          "how_en": "Prompts, resources and sampling that carry conversations and documents are not relayed, and tool results go back only on a connection tied to the caller, so no path mixes content between users through the gateway.",
+          "evidence": [
+            "full_stack_lab/gateway/app/mcp_facade.py:build_mcp",
+            "full_stack_lab/gateway/app/upstream.py:release_pool"
+          ],
+          "outside": "하네스 안에서 이전 업무나 다른 사용자의 대화가 현재 작업에 섞이는지는 제품이 판단하지 못하므로 하네스 설정으로 분리해야 합니다.",
+          "outside_en": "Whether earlier tasks or another user's conversation mix into the current task inside the harness cannot be judged by the product and must be separated in the harness settings."
+        },
+        "POL-O-03": {
+          "coverage": "enforced",
+          "how": "변경된 자료 목록을 돌려주는 리소스 요청을 중개하지 않고 거부하므로 사용자별 권한 재확인 없이 자료가 열리는 경로가 없습니다.",
+          "how_en": "Resource requests that return changed document lists are not relayed and are refused, so no path opens documents without a per-user permission recheck.",
+          "evidence": [
+            "full_stack_lab/gateway/app/mcp_facade.py:build_mcp",
+            "full_stack_lab/gateway/app/mcp_facade.py:MCP-METHOD-001"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-O-04": {
+          "coverage": "enforced",
+          "how": "변경된 자료의 내용을 돌려주는 리소스 요청을 중개하지 않고 거부하므로 출처 확인 없이 변경 자료가 사용되는 경로가 없습니다.",
+          "how_en": "Resource requests that return changed content are not relayed and are refused, so no path uses changed material without a source check.",
+          "evidence": [
+            "full_stack_lab/gateway/app/mcp_facade.py:build_mcp",
+            "full_stack_lab/gateway/app/mcp_facade.py:MCP-METHOD-001"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-O-05": {
+          "coverage": "enforced",
+          "how": "변경된 지시문 템플릿도 중개하지 않고 거부하므로 재심사 없이 바뀐 지시문이 사용되는 경로가 없습니다.",
+          "how_en": "Changed prompt templates are not relayed either and are refused, so no path uses a changed prompt without re-review.",
+          "evidence": [
+            "full_stack_lab/gateway/app/mcp_facade.py:build_mcp",
+            "full_stack_lab/gateway/app/mcp_facade.py:MCP-METHOD-001"
+          ],
+          "outside": "",
+          "outside_en": ""
+        }
+      }
+    },
+    {
+      "id": "transport-destination",
+      "name": "통신 암호화와 목적지 제한",
+      "name_en": "Encrypted transport and destinations",
+      "area": "등록·연결",
+      "where": "#/servers",
+      "summary": "원격 서버는 암호화 통신과 인증서 검증을 거친 허용 주소로만 연결하고 주소 이동과 내부망 주소를 막습니다.",
+      "summary_en": "Connects to remote servers only over encrypted, certificate-verified transport to allowed addresses, and blocks redirects and internal addresses.",
+      "applies": "remote",
+      "policies": {
+        "POL-R-16": {
+          "coverage": "enforced",
+          "how": "원격 서버는 암호화된 HTTPS 주소만 등록할 수 있고, 평문 원격 주소는 정책 엔진이 권한 판단에 앞서 차단합니다.",
+          "how_en": "Only encrypted HTTPS addresses can be registered for a remote server, and the policy engine blocks a plaintext remote address before any permission check.",
+          "evidence": [
+            "full_stack_lab/gateway/app/destination.py:registration_endpoint",
+            "full_stack_lab/gateway/app/destination.py:transport_secure",
+            "full_stack_lab/opa/policy.rego:MCP-TRANSPORT-001"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-R-17": {
+          "coverage": "enforced",
+          "how": "게이트웨이는 인증서 검증을 켠 채 서버에 연결하므로 접속 주소의 이름과 일치하지 않거나 유효하지 않은 인증서면 연결이 거부됩니다.",
+          "how_en": "The gateway connects with certificate verification on, so a certificate that does not match the host name or is invalid causes the connection to be refused.",
+          "evidence": [
+            "full_stack_lab/gateway/app/upstream.py:verify=True"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-R-18": {
+          "coverage": "enforced",
+          "how": "원격 서버는 HTTPS만 허용하고, 직원 PC에서 실행하는 서버는 서명된 승인 설정으로만 시작됩니다.",
+          "how_en": "Remote servers are allowed over HTTPS only, and servers run on an employee PC start only from a signed approved configuration.",
+          "evidence": [
+            "full_stack_lab/gateway/app/destination.py:transport_secure",
+            "endpoint-agent/local-runner.py:verify_manifest"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-R-11": {
+          "coverage": "enforced",
+          "how": "등록 서버의 주소는 관리자가 승인한 주소이거나 허용 목록에 있는 호스트일 때만 연결되고, 그 밖의 주소는 정책 엔진이 차단합니다.",
+          "how_en": "A registered server's address is connected to only when an administrator approved it or its host is on the allow list, and the policy engine blocks any other address.",
+          "evidence": [
+            "full_stack_lab/gateway/app/core.py:egress_allowed",
+            "full_stack_lab/opa/policy.rego:MCP-EGRESS-001"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-R-12": {
+          "coverage": "enforced",
+          "how": "연결 때 이름 조회 결과의 모든 주소를 확인해 내부·예약 주소면 연결을 끊고, 주소 이동 응답은 따라가지 않고 거부합니다.",
+          "how_en": "On connecting, every address a name resolves to is checked and the connection is refused for internal or reserved addresses, and redirect responses are refused rather than followed.",
+          "evidence": [
+            "full_stack_lab/gateway/app/destination.py:PinnedBackend",
+            "full_stack_lab/gateway/app/destination.py:refuse_redirect"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-07": {
+          "coverage": "partial",
+          "how": "호출 인자가 가리키는 외부 주소는 도구별로 승인한 목적지와 자료 등급에 맞을 때만 보내고, 주소 이동 응답은 따라가지 않으며 승인되지 않은 주소는 차단합니다.",
+          "how_en": "An external address named in call arguments is sent to only when it matches the destination and data grade approved for the tool, redirects are not followed, and unapproved addresses are blocked.",
+          "evidence": [
+            "full_stack_lab/opa/pac15.rego:PAC-12",
+            "full_stack_lab/gateway/app/pac.py:transfer_gap",
+            "full_stack_lab/gateway/app/destination.py:refuse_redirect"
+          ],
+          "outside": "도구 서버가 내부에서 스스로 접속하는 최종 주소는 제품이 볼 수 없으므로 서버 쪽 설정이나 네트워크 장비의 규칙으로 제한해야 합니다.",
+          "outside_en": "The final addresses a tool server itself connects to are not visible to the product and must be limited by server settings or network equipment rules."
+        },
+        "POL-E-14": {
+          "coverage": "partial",
+          "how": "호출 인자에 담긴 서비스 이름, 사설·링크로컬 주소, 메타데이터 주소, 파일 주소는 권한과 관계없이 정책 엔진이 차단합니다.",
+          "how_en": "Service names, private and link-local addresses, metadata addresses and file addresses in call arguments are blocked by the policy engine regardless of permission.",
+          "evidence": [
+            "full_stack_lab/opa/policy.rego:MCP-EGRESS-002",
+            "full_stack_lab/gateway/app/classify.py:_internal_address"
+          ],
+          "outside": "도구 서버가 외부 주소를 따라가다 내부 시스템으로 이동하는 경우의 최종 접속지는 제품이 볼 수 없으므로 서버 쪽 설정과 네트워크 장비의 규칙으로 막아야 합니다.",
+          "outside_en": "A tool server that follows an external address to an internal system cannot be seen by the product and must be stopped by server settings and network equipment rules."
+        },
+        "POL-O-12": {
+          "coverage": "partial",
+          "how": "도구별로 승인한 외부 목적지가 바뀌면 승인 범위가 달라진 것으로 보아 기존 동의와 승인이 효력을 잃고 다시 받아야 하며, 승인되지 않은 목적지로의 전송은 차단됩니다.",
+          "how_en": "When the external destinations approved for a tool change, the approval scope counts as changed, earlier consents and approvals stop applying and must be given again, and sending to an unapproved destination is blocked.",
+          "evidence": [
+            "full_stack_lab/gateway/app/review.py:scope_terms",
+            "full_stack_lab/gateway/app/consent.py:terms_hash",
+            "full_stack_lab/opa/pac15.rego:PAC-12"
+          ],
+          "outside": "서버가 호출과 무관하게 내부에서 새로 보내는 하위 서비스 목적지는 제품이 관측하지 못하므로 공급자 변경 고지와 네트워크 장비 규칙으로 관리해야 합니다.",
+          "outside_en": "New downstream destinations a server contacts by itself, unrelated to a call, are not observable by the product and must be managed through supplier change notices and network equipment rules."
+        }
+      }
+    },
+    {
+      "id": "data-transfer",
+      "name": "전송 자료·수신자·목적 대조",
+      "name_en": "Transfer data, recipient and purpose check",
+      "area": "호출 통제",
+      "where": "#/policy",
+      "summary": "외부로 보내는 자료의 종류, 수신자, 목적과 서버 사이 전달을 승인한 조합과 대조해 벗어나면 차단합니다.",
+      "summary_en": "Compares the kind of data, recipient and purpose of outbound transfers and server-to-server hand-overs with approved combinations and blocks what departs from them.",
+      "applies": "exec-tools",
+      "policies": {
+        "POL-E-08": {
+          "coverage": "enforced",
+          "how": "외부로 보내는 호출은 자료 등급, 수신 목적지, 요청에 밝힌 목적이 도구에 승인된 조합과 모두 일치해야 하며 하나라도 다르면 차단됩니다.",
+          "how_en": "An outbound call must match the combination approved for the tool on data grade, destination and the purpose stated in the request, and any mismatch is blocked.",
+          "evidence": [
+            "full_stack_lab/gateway/app/transfer_controls.py:verdict",
+            "full_stack_lab/gateway/app/transfer_controls.py:purpose_gap",
+            "full_stack_lab/opa/policy.rego:MCP-DATA-EGRESS-001"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-11": {
+          "coverage": "enforced",
+          "how": "한 서버에서 읽은 중요 자료가 다른 서버로 넘어가려면 그 서버쌍이 도구 승인에 있어야 하며, 인증정보가 섞인 전달은 승인과 관계없이 차단됩니다.",
+          "how_en": "Important data read from one server may go to another only if that server pair is in the tool's approval, and a hand-over that carries credentials is blocked whatever the approval.",
+          "evidence": [
+            "full_stack_lab/gateway/app/transfer_controls.py:verdict",
+            "full_stack_lab/gateway/app/core.py:_flow_sources",
+            "full_stack_lab/opa/policy.rego:P-FLOW-001"
+          ],
+          "outside": "",
+          "outside_en": ""
+        }
+      }
+    },
+    {
+      "id": "input-inspection",
+      "name": "입력 검사와 외부 지시 차단",
+      "name_en": "Input inspection and injected-instruction guard",
+      "area": "호출 통제",
+      "where": "#/policy",
+      "summary": "호출 입력을 승인된 입력 정의와 항목 목록에 맞게 검증하고 민감정보를 가리며, 외부 내용에 섞인 지시를 걸러냅니다.",
+      "summary_en": "Validates call input against the approved input definition and field list, masks sensitive data, and filters instructions embedded in external content.",
+      "applies": "all",
+      "policies": {
+        "POL-E-04": {
+          "coverage": "partial",
+          "how": "인자에 모델을 조종하는 문구가 있으면 승인 요청으로 올리고, 도구 결과에 덮어쓰기 지시가 있으면 돌려주지 않으며, 외부 내용이 섞인 권한·승인 변경 요청은 실행하지 않습니다.",
+          "how_en": "Arguments with steering wording are sent for approval, tool results with override instructions are withheld, and permission or approval changes built from external content are not executed.",
+          "evidence": [
+            "full_stack_lab/gateway/app/core.py:untrusted_markers",
+            "full_stack_lab/gateway/app/poisoning.py:result_findings",
+            "full_stack_lab/gateway/app/transfer_controls.py:verdict"
+          ],
+          "outside": "외부 문서 속 지시를 명령으로 따르지 않게 하는 일은 모델과 하네스의 동작이므로 제품이 규칙 기반 탐지로 일부만 막을 수 있습니다.",
+          "outside_en": "Making sure instructions inside external documents are not obeyed is behaviour of the model and harness, and the product can stop only part of it with rule-based detection."
+        },
+        "POL-E-05": {
+          "coverage": "partial",
+          "how": "쓰기·실행·외부 전송·공급자 호스팅 호출의 입력은 인증정보와 개인정보를 검사하고, 승인 때 가림을 지정한 도구는 해당 값을 가린 뒤 보내며, 가려지지 않은 개인정보가 외부로 나가는 호출은 차단합니다.",
+          "how_en": "Inputs of write, execute, outbound and provider-hosted calls are inspected for credentials and personal data, tools approved with masking have those values masked before sending, and calls that would send unmasked personal data outside are blocked.",
+          "evidence": [
+            "full_stack_lab/gateway/app/privacy.py:mask_payload",
+            "full_stack_lab/gateway/app/secret_scan.py:labels",
+            "full_stack_lab/opa/policy.rego:P-DLP-001"
+          ],
+          "outside": "가림을 지정하지 않은 내부 서버 도구의 입력은 조직 안에서 처리되는 것으로 보아 정리하지 않으므로 도구 승인 때 가림 여부를 정해야 합니다.",
+          "outside_en": "Inputs to internal server tools approved without masking are treated as staying inside the organization and are not cleaned, so masking must be decided when the tool is approved."
+        },
+        "POL-E-13": {
+          "coverage": "partial",
+          "how": "인자는 승인된 입력 정의에 맞아야 하고 승인된 값에 묶이지 않은 항목은 거절되며, 승인 범위 밖의 입력 항목은 보내지 않습니다.",
+          "how_en": "Arguments must fit the approved input definition, items not bound to an approved value are refused, and input fields outside the approval are not sent.",
+          "evidence": [
+            "full_stack_lab/opa/pac15.rego:PAC-10",
+            "full_stack_lab/gateway/app/core.py:execute_call"
+          ],
+          "outside": "입력 정의가 느슨한 도구가 받은 문자열을 서버 안에서 명령으로 조합하는지는 제품이 볼 수 없으므로 서버 구현과 도구 심사에서 막아야 합니다.",
+          "outside_en": "Whether a tool with a loose input definition assembles received strings into commands inside the server is not visible to the product and must be prevented in the server implementation and tool review."
+        },
+        "POL-E-15": {
+          "coverage": "enforced",
+          "how": "호출 인자를 승인된 입력 정의로 검증하고 허용 입력 항목 밖의 값과 크기 한도를 넘는 값은 보내지 않고 거절합니다.",
+          "how_en": "Call arguments are validated against the approved input definition, and values outside the allowed input fields or over the size limit are refused and not sent.",
+          "evidence": [
+            "full_stack_lab/gateway/app/core.py:execute_call",
+            "full_stack_lab/gateway/app/review.py:check_inputs"
+          ],
+          "outside": "",
+          "outside_en": ""
+        }
+      }
+    },
+    {
+      "id": "consent",
+      "name": "서버 이용 동의",
+      "name_en": "User consent to a server",
+      "area": "등록·연결",
+      "where": "#/people",
+      "summary": "동의가 필요한 도구는 제공자와 연결 주소를 보여 주고 직원이 직접 콘솔에서 동의해야 호출되며 동의 범위를 기록합니다.",
+      "summary_en": "A tool that needs consent shows its provider and address and is called only after the employee agrees in the console, and the scope of consent is recorded.",
+      "applies": "all",
+      "policies": {
+        "POL-R-21": {
+          "coverage": "enforced",
+          "how": "동의가 필요하다고 심사한 도구는 서버 제공자와 연결 주소, 승인 범위를 보여 준 뒤 직원 본인이 콘솔에서 동의하기 전에는 호출을 차단하며, 다른 제공자나 주소로 바뀌면 이전 동의는 적용되지 않습니다.",
+          "how_en": "A tool reviewed as needing consent is blocked until the employee consents in the console after seeing the server's provider, address and approval scope, and an earlier consent does not apply once the provider or address changes.",
+          "evidence": [
+            "full_stack_lab/gateway/app/consent.py:server_terms",
+            "full_stack_lab/gateway/app/consent.py:missing"
+          ],
+          "outside": "동의 대상은 도구 심사에서 동의 필요로 지정한 도구이므로 지정하지 않은 도구에는 적용되지 않습니다.",
+          "outside_en": "Consent applies to tools marked as needing it during review and does not apply to tools not so marked."
+        },
+        "POL-R-22": {
+          "coverage": "enforced",
+          "how": "동의는 사용자, 서버, 도구, 자료 등급에 묶여 기한과 함께 기록되고, 심사한 범위가 바뀌거나 기한이 지나면 효력이 없어 다시 동의해야 합니다.",
+          "how_en": "A consent is tied to the user, server, tool and data grade and recorded with its period, and it no longer applies once the reviewed scope changes or the period ends.",
+          "evidence": [
+            "full_stack_lab/gateway/app/consent.py:terms_hash",
+            "full_stack_lab/gateway/app/consent.py:decide"
+          ],
+          "outside": "",
+          "outside_en": ""
+        }
+      }
+    },
+    {
+      "id": "self-confirm",
+      "name": "본인 확인",
+      "name_en": "Requester's own confirmation",
+      "area": "호출 통제",
+      "where": "#/people",
+      "summary": "삭제, 공유, 외부 전송 호출은 요청한 직원이 콘솔에서 해당 호출 내용을 직접 확인해야 한 번 실행됩니다.",
+      "summary_en": "A delete, share or outbound-send call runs once only after the requesting employee confirms that exact call in the console.",
+      "applies": "exec-tools",
+      "policies": {
+        "POL-I-10": {
+          "coverage": "enforced",
+          "how": "삭제, 공유, 외부 전송으로 분류되는 도구와 본인 확인을 지정한 도구는 호출 때마다 요청자의 본인 확인 대상이 되며, 읽기 도구는 묻지 않습니다.",
+          "how_en": "Tools classified as delete, share or outbound send, and tools marked for confirmation, need the requester's own confirmation on every call, while read tools are never asked.",
+          "evidence": [
+            "full_stack_lab/gateway/app/self_confirm.py:operation",
+            "full_stack_lab/gateway/app/self_confirm.py:gate"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-20": {
+          "coverage": "enforced",
+          "how": "삭제, 공유, 외부 전송 호출은 실행 전에 요청자가 대상, 수신자, 내용 요약을 보고 콘솔에서 직접 승인해야 하며 하네스나 다른 사람이 대신 답할 수 없습니다.",
+          "how_en": "A delete, share or outbound-send call needs the requester to review the target, recipient and content summary and approve it in the console before it runs, and neither the harness nor another person can answer for them.",
+          "evidence": [
+            "full_stack_lab/gateway/app/self_confirm.py:gate",
+            "full_stack_lab/gateway/app/self_confirm.py:decide"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-21": {
+          "coverage": "enforced",
+          "how": "확인은 서버, 도구, 대상, 수신자와 전체 인자의 해시에 묶여 내용이 하나라도 다르면 실행하지 않고, 한 번 쓰면 소진되며 정해진 시간이 지나면 만료됩니다.",
+          "how_en": "A confirmation is bound to the server, tool, target, recipient and a hash of all arguments, so any difference stops execution, and it is used up by one dispatch and expires after a fixed time.",
+          "evidence": [
+            "full_stack_lab/gateway/app/self_confirm.py:bind",
+            "full_stack_lab/opa/pac15.rego:PAC-13"
+          ],
+          "outside": "",
+          "outside_en": ""
+        }
+      }
+    },
+    {
+      "id": "call-limits",
+      "name": "호출량과 대량 조회 제한",
+      "name_en": "Call volume and bulk-read limits",
+      "area": "호출 통제",
+      "where": "#/policy",
+      "summary": "사람별 호출 횟수와 동시 실행, 도구별 시간창 조회량, 결과 크기, 실행 시간, 중복 실행에 상한을 두어 넘으면 차단합니다.",
+      "summary_en": "Sets ceilings on calls and concurrency per person, per-tool window volume, result size, run time and duplicate execution, and blocks what exceeds them.",
+      "applies": "all",
+      "policies": {
+        "POL-E-16": {
+          "coverage": "enforced",
+          "how": "요청 하나가 반환하는 결과의 건수와 바이트 수에 상한을 두어 넘는 결과는 돌려주지 않고, 대량 조회로 보이는 요청은 보내기 전에 차단합니다.",
+          "how_en": "Result count and bytes per request are capped, a result over the cap is not returned, and requests that look like bulk reads are blocked before they are sent.",
+          "evidence": [
+            "full_stack_lab/gateway/app/core.py:MAX_RESULT_BYTES",
+            "full_stack_lab/gateway/app/classify.py:result_items",
+            "full_stack_lab/gateway/app/classify.py:bulk_read_reason"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-17": {
+          "coverage": "enforced",
+          "how": "도구별 시간창 안에 한 사람에게 돌려줄 수 있는 문서 수를 심사로 정해 넘으면 차단하고, 중요 자료의 반복 열람과 연속 차단은 승인 요청이나 경보로 올리며, 기한이 있는 예외를 부여할 수 있습니다.",
+          "how_en": "The number of documents a tool may return to one person in a time window is set in review and a call over it is blocked, repeated reads of important data and repeated blocks raise an approval request or alert, and time-limited exceptions can be granted.",
+          "evidence": [
+            "full_stack_lab/gateway/app/volume.py:used",
+            "full_stack_lab/gateway/app/exceptions.py:grant",
+            "full_stack_lab/opa/policy.rego:P-VOLUME-001"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-22": {
+          "coverage": "enforced",
+          "how": "같은 요청 식별값으로 이미 끝난 쓰기 호출은 다시 실행하지 않고 저장된 결과로 답하며, 같은 식별값으로 다른 작업을 보내면 차단하고 진행 중인 동일 호출도 막습니다.",
+          "how_en": "A write call already completed under the same request key is not run again and is answered from the stored result, a different operation under the same key is blocked, and an identical call still in progress is also refused.",
+          "evidence": [
+            "full_stack_lab/gateway/app/call_replay.py:lookup",
+            "full_stack_lab/opa/policy.rego:P-RATE-003"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-23": {
+          "coverage": "enforced",
+          "how": "사람별 분당 호출 수와 동시 실행 수에 상한을 두고 판정 전에 자리를 원자적으로 예약하여 동시에 몰린 호출도 상한을 넘지 못합니다.",
+          "how_en": "Calls per minute and concurrent executions per person are capped and a slot is reserved atomically before judging, so a burst of simultaneous calls cannot exceed the cap.",
+          "evidence": [
+            "full_stack_lab/gateway/app/core.py:_reserve_call",
+            "full_stack_lab/opa/policy.rego:P-RATE-001",
+            "full_stack_lab/opa/pac15.rego:PAC-15"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-24": {
+          "coverage": "enforced",
+          "how": "도구 호출의 연결과 실행에 제한 시간을 두고 결과 검사에도 별도 제한 시간을 두어 넘으면 호출을 끝냅니다.",
+          "how_en": "Connection and execution of a tool call have a time limit, result inspection has its own limit, and the call is ended when it is exceeded.",
+          "evidence": [
+            "full_stack_lab/gateway/app/core.py:OUTPUT_INSPECTION_TIMEOUT_SECONDS",
+            "full_stack_lab/opa/pac15.rego:PAC-15"
+          ],
+          "outside": "",
+          "outside_en": ""
+        }
+      }
+    },
+    {
+      "id": "credential-vault",
+      "name": "자격정보 분리 보관",
+      "name_en": "Separate credential storage",
+      "area": "등록·연결",
+      "where": "#/connections",
+      "summary": "서버마다 전용 자격정보를 쓰고 값은 암호화해 보관하며 화면과 기록에는 값을 보이지 않습니다.",
+      "summary_en": "Uses a dedicated credential per server, stores values encrypted, and never shows values in screens or records.",
+      "applies": "remote",
+      "policies": {
+        "POL-R-06": {
+          "coverage": "enforced",
+          "how": "하네스가 게이트웨이에 낸 접속 토큰은 하위 서비스로 전달하지 않고, 서버로 나가는 자격정보는 해당 서버 주소에 등록된 전용 값만 HTTPS로 붙입니다.",
+          "how_en": "The access token a harness presents to the gateway is not forwarded to downstream services, and only the credential registered for that server's address is attached, over HTTPS.",
+          "evidence": [
+            "full_stack_lab/gateway/app/upstream.py:credential_choice",
+            "full_stack_lab/gateway/app/upstream.py:_bearer"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-R-13": {
+          "coverage": "partial",
+          "how": "직원이 연결한 자격은 암호화해 보관하고 조직 자격은 소유자만 읽는 파일에 두며, 목록에는 값 없이 만료일과 마지막 사용만 보입니다.",
+          "how_en": "Credentials an employee connects are stored encrypted, organization credentials sit in an owner-only file, and the list shows only expiry and last use without values.",
+          "evidence": [
+            "full_stack_lab/gateway/app/user_credentials.py:seal",
+            "full_stack_lab/gateway/app/credential_inventory.py:inventory"
+          ],
+          "outside": "하네스 설정 파일과 실행 인자에 직접 적힌 평문 인증정보는 제품이 점검하지 못하므로 배포 때 점검해야 합니다.",
+          "outside_en": "Plaintext credentials written directly in harness configuration files and launch arguments are not checked by the product and must be checked at deployment."
+        },
+        "POL-R-14": {
+          "coverage": "enforced",
+          "how": "자격정보는 서버 주소와 사용자에 묶여 보관되고 호출 때 그 주소에 등록된 값만 선택되며, 다른 서버의 자격은 쓰이지 않습니다.",
+          "how_en": "Credentials are stored bound to a server address and a user, only the value registered for that address is selected on a call, and another server's credential is never used.",
+          "evidence": [
+            "full_stack_lab/gateway/app/upstream.py:credential_choice",
+            "full_stack_lab/gateway/app/user_credentials.py:lookup"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-19": {
+          "coverage": "recorded",
+          "how": "서버가 쓰는 자격을 대상 서버, 범위, 만료일, 마지막 사용과 함께 목록으로 보여 주어 관리자가 필요 이상으로 길거나 오래 쓰이지 않는 자격을 찾아 정리할 수 있습니다.",
+          "how_en": "Credentials servers use are listed with target server, scope, expiry and last use so an administrator can find and clean up credentials that last too long or are unused.",
+          "evidence": [
+            "full_stack_lab/gateway/app/credential_inventory.py:inventory"
+          ],
+          "outside": "서버 계정이 제공자에서 실제로 가진 문서와 작업 권한이 업무에 필요한 만큼인지는 제공자 관리 화면에서 확인해야 합니다.",
+          "outside_en": "Whether the documents and actions a server account actually holds at the provider are limited to what the work needs must be checked in the provider's administration console."
+        }
+      }
+    },
+    {
+      "id": "employee-connection",
+      "name": "직원 계정 연결",
+      "name_en": "Employee account connection",
+      "area": "등록·연결",
+      "where": "#/connections",
+      "summary": "직원 본인 계정이 필요한 서비스는 승인된 서비스 목록의 기기 코드 방식으로만 직원이 직접 연결하며, 요청자 권한을 별도로 확인합니다.",
+      "summary_en": "Services that need the employee's own account are connected by the employee only through the device-code flow of an approved service list, and the requester's own permission is checked separately.",
+      "applies": "remote",
+      "policies": {
+        "POL-R-07": {
+          "coverage": "enforced",
+          "how": "연결 흐름은 게이트웨이에 고정된 서비스의 코드 발급과 토큰 주소로만 통신하고 HTTPS 인증서를 검증하므로 연결 응답은 직원이 고른 서비스에서만 받습니다.",
+          "how_en": "The connection flow talks only to the code and token addresses fixed in the gateway for that service over verified HTTPS, so a connection response is accepted only from the service the employee chose.",
+          "evidence": [
+            "full_stack_lab/gateway/app/user_credentials.py:SERVICES",
+            "full_stack_lab/gateway/app/user_credentials.py:device_start"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-R-08": {
+          "coverage": "enforced",
+          "how": "인증 요청은 게이트웨이에 등록된 서비스 목록에 있는 서버에만 보내며 서버가 알려 주는 다른 인증 서버로는 보내지 않습니다.",
+          "how_en": "Authentication requests go only to services on the list registered in the gateway and never to another authorization server a server advertises.",
+          "evidence": [
+            "full_stack_lab/gateway/app/user_credentials.py:SERVICES",
+            "full_stack_lab/gateway/app/user_credentials.py:service_for"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-R-09": {
+          "coverage": "partial",
+          "how": "제품이 지원하는 연결은 수신 주소를 받지 않는 기기 코드 방식뿐이어서 결과를 다른 수신처로 보내거나 받을 경로가 없고, 콘솔 로그인은 등록된 수신 주소만 사용합니다.",
+          "how_en": "The only connection the product supports is the device-code flow, which has no receiving address, so there is no path to send or receive a result at another destination, and console sign-in uses only its registered redirect address.",
+          "evidence": [
+            "full_stack_lab/gateway/app/user_credentials.py:device_poll",
+            "full_stack_lab/gateway/app/oidc.py:redirect_uri"
+          ],
+          "outside": "수신 주소를 지정하는 방식의 OAuth를 쓰는 서버를 연결하는 경우 수신처 승인은 제품이 하지 않으므로 신원 제공자 쪽 등록값으로 제한해야 합니다.",
+          "outside_en": "When a server using OAuth with a specified redirect address is connected, the product does not approve receiving addresses, so they must be limited in the identity provider's registration."
+        },
+        "POL-R-10": {
+          "coverage": "enforced",
+          "how": "연결 흐름은 시작한 직원의 사용자 식별값에 묶이고 제한 시간이 있으며 끝나면 폐기되어, 다른 사용자나 이미 끝난 흐름의 결과는 받지 않습니다.",
+          "how_en": "A connection flow is bound to the employee who started it, has a time limit and is discarded when finished, so results from another user or an already finished flow are not accepted.",
+          "evidence": [
+            "full_stack_lab/gateway/app/user_credentials.py:device_poll",
+            "full_stack_lab/gateway/app/user_credentials.py:device_start"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-18": {
+          "coverage": "partial",
+          "how": "직원 본인 계정으로 연결하는 서버는 제공자가 요청자 권한으로 판단하고, 조직 공용 계정으로 여는 내부 문서는 요청자의 문서 권한을 제공자에게 조회하거나 요청자를 지정한 개별 승인으로 확인합니다.",
+          "how_en": "For servers connected with the employee's own account the provider judges by the requester's permission, and for internal documents opened with a shared account the requester's document permission is looked up at the provider or confirmed by an individual approval naming the requester.",
+          "evidence": [
+            "full_stack_lab/gateway/app/requester_acl.py:check",
+            "full_stack_lab/gateway/app/upstream.py:missing_connection"
+          ],
+          "outside": "문서 권한을 제공자에게 조회할 수 없는 서버는 개별 승인에 의존하므로 문서 소유 부서의 권한 관리는 제품 밖에서 이뤄져야 합니다.",
+          "outside_en": "Servers whose document permissions cannot be queried at the provider rely on individual approval, so document permission management by the owning department must happen outside the product."
+        }
+      }
+    },
+    {
+      "id": "gateway-route",
+      "name": "게이트웨이 경유와 접속 인증",
+      "name_en": "Gateway routing and access authentication",
+      "area": "등록·연결",
+      "where": "#/endpoints",
+      "summary": "PC 키트가 하네스의 MCP 연결을 게이트웨이로 모으고 접속 토큰을 서명과 대상으로 검증하며 미등록 MCP 설정을 찾아 경보로 알립니다.",
+      "summary_en": "The PC kit routes harness MCP connections to the gateway, verifies access tokens by signature and audience, and finds and alerts on unregistered MCP settings.",
+      "applies": "all",
+      "policies": {
+        "POL-E-06": {
+          "coverage": "partial",
+          "how": "PC 키트가 하네스의 관리형 설정에 게이트웨이 주소만 넣고, 등록된 서버를 계정 커넥터로 직접 쓰는 것을 막으며, 미등록 MCP 설정과 수신기를 찾으면 정책 엔진이 경보와 증적 요구를 올리고 격리 계정 모드에서는 방화벽으로 직접 연결을 막습니다.",
+          "how_en": "The PC kit puts only the gateway address in the harness's managed settings, stops registered servers from being used directly as account connectors, raises alerts and evidence requirements through the policy engine when unregistered MCP settings or listeners are found, and in isolated-account mode blocks direct connections with the firewall.",
+          "evidence": [
+            "full_stack_lab/gateway/app/connectors.py:GATEWAY_ONLY",
+            "full_stack_lab/opa/policy.rego:MCP-SHADOW-001",
+            "endpoint-agent/managed-linux.py:isolated"
+          ],
+          "outside": "격리 계정 모드를 쓰지 않는 PC에서 게이트웨이를 우회한 직접 연결을 막는 일은 네트워크 장비나 PC 보안 도구의 규칙으로 해야 합니다.",
+          "outside_en": "Blocking direct connections that bypass the gateway on PCs not in isolated-account mode must be done with network equipment or PC security tool rules."
+        },
+        "POL-R-05": {
+          "coverage": "enforced",
+          "how": "게이트웨이는 서명, 발급자, 대상 서버, 만료와 폐기 여부를 확인한 접속 토큰만 받으며 다른 대상으로 발급된 토큰은 거절합니다.",
+          "how_en": "The gateway accepts only access tokens whose signature, issuer, audience, expiry and revocation are verified, and refuses tokens issued for another audience.",
+          "evidence": [
+            "full_stack_lab/gateway/app/agent_contract.py:AUDIENCE",
+            "full_stack_lab/gateway/app/agent_contract.py:authenticate"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-R-19": {
+          "coverage": "partial",
+          "how": "게이트웨이의 MCP 진입점은 Host와 Origin 허용 목록을 검사하고 목록 밖 출처의 요청을 거절합니다.",
+          "how_en": "The gateway's MCP entry point checks Host and Origin allow lists and refuses requests from origins outside them.",
+          "evidence": [
+            "full_stack_lab/gateway/app/mcp_facade.py:transport_security"
+          ],
+          "outside": "이전 방식의 별도 SSE 진입점에는 출처 검사가 없으므로 그 진입점을 쓰지 않거나 앞단에서 접근을 제한해야 합니다.",
+          "outside_en": "The separate legacy SSE entry point has no origin check, so it must be left unused or restricted in front of the gateway."
+        }
+      }
+    },
+    {
+      "id": "local-sandbox",
+      "name": "로컬 MCP 격리 실행",
+      "name_en": "Isolated local MCP execution",
+      "area": "등록·연결",
+      "where": "#/endpoints",
+      "summary": "직원 PC에서 실행하는 서버는 서명된 승인 설정과 고정된 이미지로만 네트워크 없는 격리 컨테이너에서 승인 폴더만 열어 실행합니다.",
+      "summary_en": "A server run on an employee PC starts only from a signed approved configuration and pinned image, in an isolated container with no network and only approved folders open.",
+      "applies": "local",
+      "policies": {
+        "POL-I-08": {
+          "coverage": "enforced",
+          "how": "로컬 서버는 네트워크 없이 읽기 전용 파일시스템과 모든 권한 제거, 자원 상한으로 격리한 컨테이너에서 승인된 폴더만 연결해 실행하고 작업이 끝나면 컨테이너를 남기지 않습니다.",
+          "how_en": "A local server runs in a container with no network, a read-only file system, all privileges dropped and resource limits, with only approved folders attached, and no container remains after a job.",
+          "evidence": [
+            "endpoint-agent/local-runner.py:container_command",
+            "endpoint-agent/local-runner.py:PinnedMounts"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-09": {
+          "coverage": "enforced",
+          "how": "경로 인자는 호출을 보내기 전에 서버에 승인한 폴더 안에 있는지 대조해 밖이면 거절하고, 실행 컨테이너에는 승인 폴더만 연결해 링크로 밖으로 나가는 길도 막습니다.",
+          "how_en": "Path arguments are compared with the folders approved for the server before the call is sent and refused when outside, and the container gets only approved folders so links cannot lead out.",
+          "evidence": [
+            "full_stack_lab/gateway/app/file_scope.py:check",
+            "endpoint-agent/local-runner.py:PinnedMounts"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-R-18": {
+          "coverage": "enforced",
+          "how": "직원 PC의 로컬 서버는 내부 저장소에 가져온 지문 고정 이미지만 서명된 승인 설정대로 실행하며, 지문이 고정되지 않은 이미지는 거절합니다.",
+          "how_en": "A local server on an employee PC runs only an image imported to the internal mirror and pinned by digest, as the signed approved configuration says, and an image without a pinned digest is refused.",
+          "evidence": [
+            "endpoint-agent/local-runner.py:image_allowed",
+            "endpoint-agent/local-runner.py:verify_manifest"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-R-20": {
+          "coverage": "enforced",
+          "how": "시작 때 서명된 승인 설정의 해시와 도구 계약 지문을 대조하고 정책 세대와 계정이 작업과 같지 않으면 실행하지 않습니다.",
+          "how_en": "At start the hash of the signed approved configuration and the tool contract fingerprint are compared, and the job does not run if the policy generation or account differs.",
+          "evidence": [
+            "endpoint-agent/local-runner.py:verify_manifest",
+            "endpoint-agent/local-runner.py:check_control",
+            "endpoint-agent/local-runner.py:contract_matches"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-D-04": {
+          "coverage": "partial",
+          "how": "게이트웨이가 보낸 작업으로만 컨테이너를 띄워 상시 실행이나 자동 시작이 없고, 이용 중지나 폐기 때 실행 중인 컨테이너를 멈춰 종료 영수증을 받으며 철회된 서버는 장치에서 풀어냅니다.",
+          "how_en": "Containers start only for gateway-issued jobs, so there is no resident process or auto-start, running containers are stopped on suspension or retirement with a stop receipt, and withdrawn servers are released on the device.",
+          "evidence": [
+            "endpoint-agent/local-runner.py:release_withdrawn",
+            "full_stack_lab/gateway/app/local_jobs.py:quiesce"
+          ],
+          "outside": "직원이 제품 밖에서 직접 설치해 실행하거나 자동 시작으로 등록한 로컬 서버는 제품이 종료하지 못하므로 PC에서 직접 제거해야 합니다.",
+          "outside_en": "Local servers an employee installed and set to auto-start outside the product cannot be stopped by the product and must be removed on the PC."
+        }
+      }
+    },
+    {
+      "id": "change-watch",
+      "name": "정의·설정 변경 감시",
+      "name_en": "Definition and setting change watch",
+      "area": "변경 관리",
+      "where": "#/servers",
+      "summary": "승인 당시의 도구 설명, 입력 정의, 서버 판본, 연결 주소, 인증과 실행 설정이 달라지면 호출을 막고 관리자가 변경을 검토해 새 기준으로 채택하게 합니다.",
+      "summary_en": "When the tool descriptions, input definitions, server version, connection address, authentication or run settings differ from those at approval, calls are blocked until an administrator reviews the change and adopts it as the new baseline.",
+      "applies": "all",
+      "policies": {
+        "POL-O-01": {
+          "coverage": "enforced",
+          "how": "도구 설명, 입력 정의, 반환 형식의 해시와 서버 판본을 승인 값과 매 호출 대조해 다르면 정책 엔진이 호출을 차단하고, 관리자가 변경을 검토해 승인해야 다시 열립니다.",
+          "how_en": "Hashes of tool descriptions, input definitions and output format and the server version are compared with the approved values on every call, the policy engine blocks calls that differ, and they reopen only after an administrator reviews and approves the change.",
+          "evidence": [
+            "full_stack_lab/opa/policy.rego:MCP-CATALOG-001",
+            "full_stack_lab/gateway/app/core.py:_contract",
+            "full_stack_lab/gateway/app/selective.py:available"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-O-09": {
+          "coverage": "enforced",
+          "how": "서버 판본과 연결 주소, 인증 방식, 인증 범위, 인증서 검증, 실행 설정을 승인 때 기록한 기준과 호출마다 비교해 달라지면 차단하고 관리자가 검토한 뒤 새 기준으로 채택합니다.",
+          "how_en": "Server version, connection address, authentication method, authentication scope, certificate verification and run settings are compared with the baseline recorded at approval on every call, differences are blocked, and an administrator reviews and adopts the new baseline.",
+          "evidence": [
+            "full_stack_lab/gateway/app/baseline.py:diff",
+            "full_stack_lab/gateway/app/baseline.py:security_changes",
+            "full_stack_lab/gateway/app/core.py:adopt_revision"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-O-10": {
+          "coverage": "partial",
+          "how": "예전 판본으로 되돌리는 경우도 판본 변경으로 감지되어 호출이 막히고, 소스 도입은 검사와 위험 수용 절차를 거쳐 관리자가 승인해야 다시 쓸 수 있습니다.",
+          "how_en": "Rolling back to an earlier version is also detected as a version change and blocks calls, and a source adoption must pass the scan and risk acceptance steps and be approved by an administrator before reuse.",
+          "evidence": [
+            "full_stack_lab/gateway/app/baseline.py:version_change",
+            "full_stack_lab/gateway/app/review.py:intake_gate"
+          ],
+          "outside": "되돌릴 판본에 알려진 취약점이나 이전에 제거한 위험 설정이 있는지는 목록으로 대조하지 않으므로 담당자가 취약점 점검 결과로 확인해야 합니다.",
+          "outside_en": "Whether the version to roll back to has known vulnerabilities or risky settings removed earlier is not matched against a list and must be checked by an administrator against vulnerability results."
+        },
+        "POL-O-11": {
+          "coverage": "enforced",
+          "how": "서버의 연결 주소가 바뀌면 승인 기준과 달라진 것으로 감지되어 관리자가 새 주소를 검토해 승인하기 전에는 그 서버에 연결하지 않습니다.",
+          "how_en": "A changed server connection address is detected as differing from the approval baseline, and the server is not connected to until an administrator reviews and approves the new address.",
+          "evidence": [
+            "full_stack_lab/gateway/app/baseline.py:profile",
+            "full_stack_lab/opa/policy.rego:MCP-REGISTRY-001",
+            "full_stack_lab/gateway/app/core.py:_contract"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-O-13": {
+          "coverage": "partial",
+          "how": "업데이트로 서버 판본, 실행 명령, 마운트, 환경 변수, 인증 범위가 달라지면 변경으로 감지해 승인 전에는 호출을 막고 권한이 늘었는지 관리자가 변경 내용을 보고 판단합니다.",
+          "how_en": "A server version, command, mounts, environment variables or authentication scope that changes with an update is detected and calls are blocked until approval, and an administrator reads the change to judge whether permissions grew.",
+          "evidence": [
+            "full_stack_lab/gateway/app/baseline.py:profile",
+            "full_stack_lab/gateway/app/baseline.py:diff"
+          ],
+          "outside": "공급자 호스팅 서버가 내부에서 얻는 파일·실행·네트워크 권한은 제품이 볼 수 없으므로 공급자의 변경 고지로 확인해야 합니다.",
+          "outside_en": "File, execution and network permissions a provider-hosted server gains internally are not visible to the product and must be confirmed from the provider's change notice."
+        },
+        "POL-O-14": {
+          "coverage": "partial",
+          "how": "승인된 도구의 마지막 사용일을 원장으로 계산해 정해진 기간 쓰이지 않은 도구는 유예 뒤 자동으로 사용을 거둡니다.",
+          "how_en": "The last use of each approved tool is computed from the ledger, and a tool unused for the set period has its use withdrawn automatically after a grace period.",
+          "evidence": [
+            "full_stack_lab/gateway/app/tool_sunset.py:evaluate",
+            "full_stack_lab/gateway/app/tool_sunset.py:check"
+          ],
+          "outside": "서버가 쓰는 실행 권한과 인증 범위 자체가 업무에 아직 필요한지는 제품이 판단하지 않으므로 정기 권한 점검으로 담당자가 확인해야 합니다.",
+          "outside_en": "Whether the execution permissions and authentication scopes a server uses are still needed for the work is not judged by the product and must be checked by an administrator in periodic permission reviews."
+        },
+        "POL-O-15": {
+          "coverage": "partial",
+          "how": "인증 방식과 인증 범위, 도구 접근 범위가 승인 때보다 달라지면 변경으로 감지해 호출을 막고 재승인을 받게 합니다.",
+          "how_en": "A change in authentication method, authentication scope or tool access scope from approval is detected, calls are blocked, and re-approval is required.",
+          "evidence": [
+            "full_stack_lab/gateway/app/baseline.py:diff",
+            "full_stack_lab/opa/policy.rego:MCP-CATALOG-001"
+          ],
+          "outside": "하위 시스템에서 자격이 실제로 가지는 사용 범위가 제공자 쪽에서 넓어지는 것은 제품이 볼 수 없으므로 제공자 고지나 관리 화면으로 확인해야 합니다.",
+          "outside_en": "A widening of the scope a credential actually has in a downstream system happens at the provider and is not visible to the product, so it must be confirmed from provider notices or its console."
+        }
+      }
+    },
+    {
+      "id": "vuln-scan",
+      "name": "취약점 정기 점검",
+      "name_en": "Periodic vulnerability check",
+      "area": "변경 관리",
+      "where": "#/servers?t=supply",
+      "summary": "운영 중인 서버가 쓰는 패키지를 매일 공개 취약점 목록과 대조해 결과를 기록하고 치명적 발견은 호출 차단과 경보로 이어집니다.",
+      "summary_en": "Checks the packages operating servers use against public vulnerability lists every day, records the result, and turns critical findings into call blocks and alerts.",
+      "applies": "all",
+      "policies": {
+        "POL-O-07": {
+          "coverage": "enforced",
+          "how": "도입 때 저장한 구성 요소 목록을 매일 공개 취약점 데이터와 대조해 심각도, 악용 여부, 외부 노출, 영향 판본, 점검 시각을 기록하며 확인하지 못한 서버는 확인 안 됨으로 남깁니다.",
+          "how_en": "The component list stored at intake is checked every day against public vulnerability data, and severity, exploitation, external exposure, affected versions and check time are recorded, with servers that could not be checked left as unconfirmed.",
+          "evidence": [
+            "full_stack_lab/gateway/app/vuln_scan.py:run_scan",
+            "full_stack_lab/gateway/app/vuln_scan.py:watch"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-O-08": {
+          "coverage": "partial",
+          "how": "치명적 발견은 호출을 차단하고 기한이 있는 위험 수용으로만 풀 수 있으며 기한이 지나면 다시 막히고, 영향 있는 서버는 한꺼번에 중지할 수 있습니다.",
+          "how_en": "A critical finding blocks calls and can be released only by a time-limited risk acceptance that blocks again when it lapses, and affected servers can be stopped together.",
+          "evidence": [
+            "full_stack_lab/gateway/app/review.py:accept_risk",
+            "full_stack_lab/gateway/app/sbom_impact.py:stop_affected",
+            "full_stack_lab/opa/policy.rego:MCP-SUPPLY-001"
+          ],
+          "outside": "악용 여부와 외부 노출에 따른 48시간, 14일, 30일, 90일의 수정 기한을 기산하고 지키는지 확인하는 일은 제품이 하지 않으므로 담당자가 관리해야 합니다.",
+          "outside_en": "Counting and checking the 48-hour, 14-day, 30-day and 90-day fix deadlines by exploitation and exposure is not done by the product and must be managed by an administrator."
+        }
+      }
+    },
+    {
+      "id": "audit-ledger",
+      "name": "감사 원장",
+      "name_en": "Audit ledger",
+      "area": "기록·경보",
+      "where": "#/activity?t=audit",
+      "summary": "모든 호출 판정을 허용과 거부를 가리지 않고 값 없이 변경할 수 없는 연쇄 원장에 남기고 변경 여부를 검증하며 보존 기간을 지킵니다.",
+      "summary_en": "Records every call decision, allowed or refused, without values in a tamper-evident chained ledger, verifies it for changes, and keeps it for the retention period.",
+      "applies": "all",
+      "policies": {
+        "POL-E-25": {
+          "coverage": "partial",
+          "how": "허용, 거부, 실패, 예외를 포함한 모든 호출 판정이 호출자, 도구, 대상, 시각, 결과와 함께 원장에 남고, 호출 상태를 저장하는 저장소를 쓸 수 없으면 새 호출을 실행하지 않습니다.",
+          "how_en": "Every call decision, whether allowed, refused, failed or excepted, is written to the ledger with caller, tool, target, time and result, and new calls do not run when the store holding call state is unavailable.",
+          "evidence": [
+            "full_stack_lab/gateway/app/core.py:_record_decision",
+            "full_stack_lab/gateway/app/core.py:_reserve_call"
+          ],
+          "outside": "원장이 쌓이는 데이터베이스 자체의 가용성과 별도의 보호된 임시 저장소는 배포 환경에서 마련해야 하며, 이미 실행된 호출의 기록 실패는 복구 절차로 다뤄야 합니다.",
+          "outside_en": "Availability of the database holding the ledger and any separate protected temporary store must be provided by the deployment, and a recording failure for a call that already ran must be handled by a recovery procedure."
+        },
+        "POL-E-26": {
+          "coverage": "partial",
+          "how": "원장은 추가만 가능하도록 데이터베이스 규칙으로 막고 각 행을 앞 행의 해시에 이어 연쇄하며, 연쇄 검증으로 처음 어긋난 행을 지목하고 보존 처리는 서명된 봉인으로 남깁니다.",
+          "how_en": "The ledger is append-only by a database rule, each row is chained to the hash of the previous one, chain verification names the first row that does not follow, and retention processing is kept as a signed seal.",
+          "evidence": [
+            "full_stack_lab/gateway/app/core.py:verify_audit_chain",
+            "full_stack_lab/gateway/app/agent_tables.sql:decisions_append_only",
+            "full_stack_lab/gateway/app/retention.py:validate_seal"
+          ],
+          "outside": "데이터베이스 소유자 권한으로 추가 전용 규칙을 끌 수 있으므로 소유자 권한을 분리하고 쓰기 전용 역할과 백업을 배포에서 마련해야 합니다.",
+          "outside_en": "The append-only rule can be turned off with database owner rights, so the deployment must separate owner rights and provide a write-only role and backups."
+        },
+        "POL-E-27": {
+          "coverage": "enforced",
+          "how": "차단, 실패, 시간 초과, 관찰 모드의 예외 호출도 모든 판정 경로가 같은 기록 함수를 거쳐 판정 정책, 사유, 결과를 원장에 남깁니다.",
+          "how_en": "Blocked, failed, timed-out and monitor-mode calls all pass through the same recording function and leave the deciding policy, reason and outcome in the ledger.",
+          "evidence": [
+            "full_stack_lab/gateway/app/core.py:_decision_payload",
+            "full_stack_lab/gateway/app/core.py:_record_decision"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-28": {
+          "coverage": "enforced",
+          "how": "원장에는 인자 값, 토큰, 메일 주소 대신 인자 이름, 값 길이, 키가 있는 해시만 남기고 응답은 해시와 크기와 처리 결과만 남깁니다.",
+          "how_en": "The ledger keeps argument names, value lengths and a keyed hash instead of argument values, tokens and mail addresses, and for responses only a hash, size and handling result.",
+          "evidence": [
+            "full_stack_lab/gateway/app/audit_minimize.py:record",
+            "full_stack_lab/gateway/app/audit_minimize.py:arguments_digest"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-E-29": {
+          "coverage": "enforced",
+          "how": "상위 서버의 오류는 정해진 표준 사유로 바꾸어 돌려주고, 기록하는 오류 문구에 비밀 값이나 인증정보가 있으면 통째로 가립니다.",
+          "how_en": "An upstream server's error is replaced by a fixed standard reason before it is returned, and recorded error text is withheld entirely if it holds secrets or credentials.",
+          "evidence": [
+            "full_stack_lab/gateway/app/secret_scan.py:redact_error",
+            "full_stack_lab/gateway/app/core.py:_upstream_failure"
+          ],
+          "outside": "",
+          "outside_en": ""
+        },
+        "POL-O-16": {
+          "coverage": "partial",
+          "how": "허용, 거부, 실패 호출이 모두 원장에 남고 감사 조회와 내보내기, 연쇄 검증으로 기록 누락과 변조 여부를 확인할 수 있습니다.",
+          "how_en": "Allowed, refused and failed calls are all kept in the ledger, and audit search, export and chain verification show whether records are missing or altered.",
+          "evidence": [
+            "full_stack_lab/gateway/app/audit.py:export",
+            "full_stack_lab/gateway/app/core.py:verify_audit_chain"
+          ],
+          "outside": "로그 수집 설정을 바꾼 뒤 허용·거부·실패 시험 호출을 보내 기록과 대조하는 시험은 제품이 자동으로 하지 않으므로 담당자가 수행해야 합니다.",
+          "outside_en": "Sending allowed, refused and failed test calls after a log collection change and comparing them with the records is not done automatically and must be performed by an administrator."
+        },
+        "POL-D-08": {
+          "coverage": "partial",
+          "how": "원장은 폐기 전후 호출을 모두 보존하고 법역별 최소 보존 기간을 지키도록 보존 설정을 검증하며, 보존 처리된 구간은 서명된 봉인으로만 줄어듭니다.",
+          "how_en": "The ledger keeps calls before and after retirement and validates retention settings against minimum retention periods per jurisdiction, and a retained span shrinks only by a signed seal.",
+          "evidence": [
+            "full_stack_lab/gateway/app/retention.py:floor",
+            "full_stack_lab/gateway/app/retention.py:check",
+            "full_stack_lab/gateway/app/agent_tables.sql:decisions_append_only"
+          ],
+          "outside": "데이터베이스 관리자의 무단 삭제는 연쇄 검증으로 사후에 알 수 있을 뿐 권한으로 막지 못하므로 관리자 권한 분리와 백업 보관은 제품 밖에서 해야 합니다.",
+          "outside_en": "Unauthorized deletion by a database administrator can be detected afterwards by chain verification but is not prevented by permissions, so administrator separation and backup retention must be handled outside the product."
+        }
+      }
+    },
+    {
+      "id": "alerts",
+      "name": "경보 시험과 전달",
+      "name_en": "Alert test and delivery",
+      "area": "기록·경보",
+      "where": "#/activity?t=alerts",
+      "summary": "새 도구, 미승인 연결, 호출 급증, 반복 차단을 경보로 남기고 담당자에게 웹훅으로 전달해 응답이 없으면 상위 연락처로 올립니다.",
+      "summary_en": "Raises alerts for new tools, unapproved connections, call bursts and repeated blocks, delivers them to the contact by webhook, and escalates to the upper contact when nobody responds.",
+      "applies": "all",
+      "policies": {
+        "POL-O-17": {
+          "coverage": "partial",
+          "how": "정책이 바뀔 때 새 도구, 미승인 연결, 호출 급증, 반복 차단에 해당하는 합성 호출로 정책 엔진의 경보 판정을 시험하고 결과를 기록합니다.",
+          "how_en": "When the policy changes, synthetic calls for new tools, unapproved connections, call bursts and repeated blocks test the policy engine's alert decisions and the result is recorded.",
+          "evidence": [
+            "full_stack_lab/gateway/app/ops_response.py:self_test",
+            "full_stack_lab/gateway/app/ops_response.py:self_test_cases"
+          ],
+          "outside": "정기 재시험과 필수 경보가 발생하지 않을 때 규칙 사용을 멈추는 절차, 담당자가 실제로 알림을 받았는지의 확인은 제품이 하지 않으므로 담당자가 해야 합니다.",
+          "outside_en": "Periodic retesting, halting rule use when a required alert does not fire, and confirming that a contact actually received the notice are not done by the product and must be done by an administrator."
+        },
+        "POL-O-18": {
+          "coverage": "enforced",
+          "how": "경보를 위험 내용, 대상 서버와 도구, 조치 절차와 콘솔 경로와 함께 담당자 웹훅으로 보내고 실패하면 다시 시도하며 정해진 시간 안에 확인하지 않으면 상위 연락처로 올립니다.",
+          "how_en": "An alert is sent to the contact's webhook with the risk, target server and tool, response procedure and console path, retried on failure, and escalated to the upper contact if not acknowledged in time.",
+          "evidence": [
+            "full_stack_lab/gateway/app/alert_delivery.py:sweep",
+            "full_stack_lab/gateway/app/alert_delivery.py:send"
+          ],
+          "outside": "담당자의 웹훅과 상위 연락처를 설정해 두어야 전달되며, 설정하지 않으면 경보는 콘솔에만 표시됩니다.",
+          "outside_en": "Delivery requires the contact's webhook and upper contact to be configured, and without them alerts are shown only in the console."
+        }
+      }
+    },
+    {
+      "id": "emergency-stop",
+      "name": "긴급 중지",
+      "name_en": "Emergency stop",
+      "area": "종료·폐기",
+      "where": "#/servers",
+      "summary": "관리자가 서버나 도구, 사람별 서버 이용을 즉시 멈추고 반복 차단 같은 조건에서는 자동으로 멈추며 해제 전까지 호출을 차단합니다.",
+      "summary_en": "An administrator can stop a server, tool or one person's use of a server at once, conditions such as repeated blocks stop it automatically, and calls stay blocked until it is lifted.",
+      "applies": "all",
+      "policies": {
+        "POL-O-19": {
+          "coverage": "enforced",
+          "how": "관리자가 서버나 도구를 긴급 중지하면 즉시 모든 호출이 정책 엔진에서 차단되고 진행 중인 로컬 작업도 멈추며, 정해진 조건에서는 자동으로 중지하고 해제와 재개는 기록으로 남습니다.",
+          "how_en": "When an administrator makes an emergency stop on a server or tool, all calls are blocked at once by the policy engine and running local jobs are halted, certain conditions stop it automatically, and lifting and resuming are recorded.",
+          "evidence": [
+            "full_stack_lab/gateway/app/ops_response.py:suspend",
+            "full_stack_lab/gateway/app/automatic_suspend.py:suspend",
+            "full_stack_lab/gateway/app/user_suspend.py:suspend"
+          ],
+          "outside": "",
+          "outside_en": ""
+        }
+      }
+    },
+    {
+      "id": "decommission",
+      "name": "종료·폐기 절차",
+      "name_en": "Termination and retirement procedure",
+      "area": "종료·폐기",
+      "where": "#/servers?t=termination",
+      "summary": "서버 종료를 결정하면 호출을 즉시 막고 회수 대상을 모아 증거와 함께 판정해 기록하며, 폐기한 연결은 복원되어도 다시 열리지 않게 합니다.",
+      "summary_en": "On a decision to end a server, calls are blocked at once, revocation targets are gathered and judged with evidence on the record, and retired connections do not reopen even after a restore.",
+      "applies": "all",
+      "policies": {
+        "POL-D-01": {
+          "coverage": "partial",
+          "how": "종료를 시작하면 해당 서버로 가는 호출을 즉시 차단하고, 회수 대상마다 조치와 증거를 모아 종료, 부분 종료, 판단 불가로 판정해 기록합니다.",
+          "how_en": "Starting a termination blocks calls to the server at once, and for each revocation target the action and evidence are collected and judged as ended, partly ended or undeterminable, and recorded.",
+          "evidence": [
+            "full_stack_lab/gateway/app/decommission.py:open_case",
+            "full_stack_lab/gateway/app/decommission.py:assess",
+            "full_stack_lab/opa/policy.rego:MCP-DECOMM-001"
+          ],
+          "outside": "부분 종료나 판단 불가 상태에서도 담당자가 사유를 남기고 종결할 수 있으므로 모든 회수가 끝났는지의 최종 판단은 담당자가 해야 합니다.",
+          "outside_en": "An administrator can close a case with a reason even when it is only partly ended or undeterminable, so the final judgement that every revocation is complete rests with the administrator."
+        },
+        "POL-D-02": {
+          "coverage": "partial",
+          "how": "엔드포인트 점검이 보고한 설정에 남은 폐기 서버 항목을 회수 대상으로 올려 사라질 때까지 증거로 확인하고, 폐기한 서버를 다시 호출하면 차단되는 것을 확인합니다.",
+          "how_en": "Retired-server entries remaining in settings reported by endpoint inspection become revocation targets confirmed by evidence until they disappear, and a call to the retired server is confirmed to be blocked.",
+          "evidence": [
+            "full_stack_lab/gateway/app/decommission.py:seed_targets",
+            "full_stack_lab/gateway/app/decommission.py:verify_connected"
+          ],
+          "outside": "직원이 직접 만든 하네스 설정 파일의 항목은 제품이 지우지 못하므로 담당자가 PC에서 제거해야 합니다.",
+          "outside_en": "Entries in harness settings files an employee wrote themselves cannot be deleted by the product and must be removed on the PC by an administrator."
+        },
+        "POL-D-03": {
+          "coverage": "partial",
+          "how": "조직이 보관한 직원 연결 자격은 삭제한 뒤 다시 조회해 확인하고, 서버 보유 자격은 하위 시스템 조회로 사라졌는지 확인하며, 폐기한 토큰은 서명된 폐기 기록으로 재사용을 막습니다.",
+          "how_en": "Employee-connected credentials the organization holds are deleted and looked up again to confirm, server-held credentials are confirmed gone by querying the downstream system, and revoked tokens are kept from reuse by a signed revocation record.",
+          "evidence": [
+            "full_stack_lab/gateway/app/decommission.py:revoke_credential",
+            "full_stack_lab/gateway/app/disposal.py:reconcile"
+          ],
+          "outside": "제공자 쪽 토큰과 API 키의 무효화는 제공자 증명이나 고지가 있어야 확인되므로 제공자에게 폐기 증명을 받아야 합니다.",
+          "outside_en": "Invalidation of tokens and API keys at the provider can be confirmed only by the provider's attestation or notice, so a revocation attestation must be obtained from the provider."
+        },
+        "POL-D-05": {
+          "coverage": "partial",
+          "how": "서버가 쓰던 자격과 직원 연결 계정을 회수 대상으로 모아 사내 저장소 같은 확인 가능한 계정은 직접 조회해 회수를 확인하고, 제공자만 아는 부분은 공백으로 드러내 고지 요청서를 만듭니다.",
+          "how_en": "Credentials a server used and employee-connected accounts are gathered as targets, accounts that can be checked such as the internal repository are queried directly, and parts only the provider knows are shown as gaps with a disclosure request letter.",
+          "evidence": [
+            "full_stack_lab/gateway/app/decommission.py:seed_targets",
+            "full_stack_lab/gateway/app/decommission.py:disclosure_request"
+          ],
+          "outside": "서버가 쓰던 별도 계정과 문서 공유 권한 중 제공자 쪽에 있는 것은 제공자가 회수하고 증명해야 합니다.",
+          "outside_en": "Separate accounts and document sharing permissions a server used that live at the provider must be revoked and attested by the provider."
+        },
+        "POL-D-06": {
+          "coverage": "partial",
+          "how": "관리자가 등록한 서버의 주소는 폐기하면 허용 호스트에서 자동으로 빠지고 폐기된 서버로 가는 호출은 정책 엔진이 차단합니다.",
+          "how_en": "The address of a server registered by an administrator drops out of the allowed hosts when retired, and the policy engine blocks calls to a retired server.",
+          "evidence": [
+            "full_stack_lab/gateway/app/core.py:egress_allowed",
+            "full_stack_lab/opa/policy.rego:MCP-DECOMM-001"
+          ],
+          "outside": "서버를 위해 따로 열어 둔 방화벽 규칙과 프록시 경로는 제품이 목록으로 만들거나 지우지 못하므로 네트워크 장비에서 직접 제거해야 합니다.",
+          "outside_en": "Firewall rules and proxy paths opened specially for the server are not listed or removed by the product and must be removed directly on the network equipment."
+        },
+        "POL-D-07": {
+          "coverage": "recorded",
+          "how": "도입 때 합의한 종료 조건과 제공자의 폐기 증명을 증거로 받아 기록하고, 제공자만 아는 회수 항목이 남아 있으면 종료 판정에 공백으로 표시하며 고지 요청서를 만듭니다.",
+          "how_en": "Exit terms agreed at intake and the provider's attestation are received as evidence and recorded, and revocation items only the provider knows are shown as gaps in the judgement with a disclosure request letter.",
+          "evidence": [
+            "full_stack_lab/gateway/app/decommission.py:disclosure_request",
+            "full_stack_lab/gateway/app/decommission.py:add_evidence"
+          ],
+          "outside": "제공자가 전달받은 자료를 실제로 지웠거나 반환했다는 증명서는 제공자가 발급해야 하며 제품은 그 사실을 확인하지 못합니다.",
+          "outside_en": "The certificate that the provider actually deleted or returned the data it received must be issued by the provider and the product cannot confirm that fact."
+        },
+        "POL-D-09": {
+          "coverage": "enforced",
+          "how": "폐기한 서버, 토큰, 자격은 데이터베이스 밖에 서명해 둔 폐기 기록으로 남아 백업을 복원하면 다시 적용되고, 복원된 서버는 폐기 기록이 있으면 되살릴 수 없으며 없더라도 계약 재확인 전에는 대기 상태입니다.",
+          "how_en": "Retired servers, tokens and credentials are kept in a signed disposal record outside the database that is reapplied after a backup restore, a server with such a record cannot be revived, and any restored server waits for contract recheck.",
+          "evidence": [
+            "full_stack_lab/gateway/app/disposal.py:reconcile",
+            "full_stack_lab/gateway/app/disposal.py:blocked",
+            "full_stack_lab/gateway/app/decommission.py:restore_server"
+          ],
+          "outside": "",
+          "outside_en": ""
+        }
+      }
+    }
+  ]
+}

@@ -417,6 +417,23 @@ table.data.rows-32 tr.clickable:hover .chev{color:var(--brand)}
 .feed-panels .pager{padding:2px 12px}.feed-toolbar .feed-count{display:flex;gap:10px}
 .calls .col-tool{min-width:240px}.calls .col-policy{min-width:220px}.calls .col-next{min-width:260px}
 .calls .next-text{display:block;margin-bottom:4px}
+/* Policy basis: the policies a screen, a detail or a signal rests on. */
+.page-basis{margin:-6px 0 14px}
+.basis-line{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12.5px}
+.basis-label{color:var(--ink-3);margin-right:2px}
+.basis-chip,.policy-chip{display:inline-flex;align-items:center;padding:1px 7px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel);color:var(--ink-2);font:600 12px/18px var(--mono,ui-monospace,monospace);text-decoration:none;cursor:pointer}
+.basis-chip:hover,.policy-chip:hover{border-color:var(--brand);color:var(--brand)}
+.basis-more{color:var(--ink-3);font-size:12px}
+.policy-chips{display:flex;flex-wrap:wrap;gap:4px}
+.policy-chip.allow{background:var(--allow-bg);border-color:transparent;color:var(--allow)}
+.policy-chip.approval{background:var(--approval-bg);border-color:transparent;color:var(--approval)}
+.policy-chip.alert{background:var(--alert-bg);border-color:transparent;color:var(--alert)}
+.coverage-lead{margin:0 0 10px;font-size:14px;line-height:1.6}
+.coverage-table td:last-child{min-width:280px}
+.feature-card{border:1px solid var(--line);border-radius:var(--r-sm);padding:12px 14px}
+.feature-card h3{margin:0 0 6px;font-size:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.feature-card p{margin:0 0 8px}
+.json-view{max-height:50vh;overflow:auto;font-size:12px;white-space:pre}
 .revision-list{display:grid;gap:0;max-height:52vh;overflow:auto;margin:8px 0 12px;border-top:1px solid var(--line)}.revision-row{display:grid;grid-template-columns:minmax(0,1fr) 170px 110px;gap:10px;align-items:start;padding:10px 0;border-bottom:1px solid var(--line)}.revision-row .sub{display:block}.revision-row details summary{cursor:pointer;font-size:12px;color:var(--ink-3)}@media (max-width:640px){.revision-row{grid-template-columns:1fr}}
 /* Each call row in a log carries a light wash of its result colour, with a bar at the start, so the result reads at a glance. */
 table.data:not(.recent-blocks) tr.tone-allow td{background:color-mix(in srgb,var(--allow) 14%,var(--panel))}table.data:not(.recent-blocks) tr.tone-alert td{background:color-mix(in srgb,var(--alert) 14%,var(--panel))}table.data:not(.recent-blocks) tr.tone-restrict td{background:color-mix(in srgb,var(--restrict) 14%,var(--panel))}table.data:not(.recent-blocks) tr.tone-approval td{background:color-mix(in srgb,var(--approval) 14%,var(--panel))}table.data:not(.recent-blocks) tr.tone-block td{background:color-mix(in srgb,var(--block) 14%,var(--panel))}

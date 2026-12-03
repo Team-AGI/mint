@@ -399,6 +399,12 @@ async def refresh_catalog(server_id: str) -> dict:
         )
     if snapshot:
         await ops_response.catalog_alerts(server_id, findings, snapshot["id"])
+        spec_now = registry.server(server_id) or {}
+        if not exact_match and spec_now.get("intake_id") and any(f["type"] == "contract-drift" and f.get("enabled") for f in findings):
+            # A changed approved tool waits on a review; the notice is best-effort and never part of the refresh.
+            from . import alert_delivery
+            asyncio.create_task(alert_delivery.notify_review(
+                "change", spec_now.get("display_name") or server_id, "", f"#/servers/{server_id}"))
     # 계약이 바뀌면 심사한 코드와 지금 도는 코드가 갈라졌다는 뜻이므로 AI 코드
     # 감사도 다시 돌아야 한다. scan_jobs.trigger에 'drift' 값이 예약되어 있어도
     # 이 시각이 없으면 워커가 "마지막 감사 이후 드리프트가 있었는가"를
@@ -922,6 +928,8 @@ async def register_server(request: dict, actor: str) -> dict:
     }
     if evidence.get("provisional"):
         spec["provisional"] = {key: evidence["provisional"][key] for key in ("preapproval_id", "preapproved_by", "valid_until")}
+    if evidence.get("audience_departments"):
+        spec["allowed_departments"] = sorted(evidence["audience_departments"])
     if local:
         spec.update(local=local, deployment="local")
     contract = {"package": f"{package}@{version}", "server_name": found["advertised_name"],
@@ -1360,7 +1368,26 @@ async def set_tool_window_volume(server_id: str, tool: str, limit: int | None, m
     return {"server_id": server_id, "tool": tool, "window_document_limit": limit, "window_minutes": minutes}
 
 
-async def update_server_audience(server_id: str, audience: str, users: list[str], actor: str) -> dict:
+async def refresh_department_audiences() -> list[str]:
+    """Servers approved for departments follow the departments' current members (joiners, leavers, suspensions)."""
+    changed = []
+    async with REGISTER_LOCK:
+        doc = registry.runtime()
+        for server_id, spec in doc["servers"].items():
+            if not spec.get("allowed_departments"):
+                continue
+            tokens, _ = await review.department_principals(spec["allowed_departments"])
+            if tokens != spec.get("allowed_principals"):
+                spec["allowed_principals"] = tokens
+                changed.append(server_id)
+        if changed:
+            registry.save_runtime(doc)
+            await registry.sync()
+    return changed
+
+
+async def update_server_audience(server_id: str, audience: str, users: list[str], actor: str,
+                                 departments: list[str] | None = None) -> dict:
     """Widen or narrow who may use an approved server. The reviewed tools, actions and argument
     constraints stay as approved; only the people change. Narrowing takes effect on the next call."""
     async with REGISTER_LOCK:
@@ -1369,12 +1396,18 @@ async def update_server_audience(server_id: str, audience: str, users: list[str]
         if not spec or not spec.get("intake_id"):
             raise LookupError(server_id)
         intake = await db.fetch_one("SELECT submitted_by FROM mcp_intake_requests WHERE id=%s::uuid", (spec["intake_id"],))
+        named = None
         if audience == "all":
             principals = [registry.ALL_PRINCIPALS]
         elif audience == "requester":
             if not intake:
                 raise ValueError("도입 신청자를 확인할 수 없습니다.")
             principals = [intake["submitted_by"]]
+        elif audience == "departments":
+            principals, missing = await review.department_principals(departments or [])
+            if missing:
+                raise ValueError(f"활성 직원이 없는 부서: {', '.join(missing)}")
+            named = sorted({d.strip() for d in departments})
         else:
             wanted = sorted({u.strip() for u in users if u.strip()})
             rows = await db.fetch_all("SELECT token, user_id FROM principals WHERE status='active' AND user_id=ANY(%s::text[])",
@@ -1387,13 +1420,18 @@ async def update_server_audience(server_id: str, audience: str, users: list[str]
         at = datetime.now(UTC).isoformat(timespec="seconds")
         await review.record_event("server-audience", "approved", "server", server_id, actor,
                                   applicant=intake["submitted_by"] if intake else None,
-                                  scope={"audience": audience, "principals": principals, "previous": previous})
+                                  scope={"audience": audience, "principals": principals, "previous": previous,
+                                         **({"departments": named} if named else {})})
         spec["allowed_principals"] = principals
+        if named:
+            spec["allowed_departments"] = named
+        else:
+            spec.pop("allowed_departments", None)
         doc["history"].append({"type": "audience-changed", "server_id": server_id, "actor": actor, "at": at,
                                "principals": principals, "previous": previous})
         registry.save_runtime(doc)
         await registry.sync()
-    return {"server_id": server_id, "audience": audience, "principals": principals}
+    return {"server_id": server_id, "audience": audience, "principals": principals, **({"departments": named} if named else {})}
 
 
 async def review_server_residency(server_id: str, location: dict, actor: str) -> dict:
@@ -1628,6 +1666,10 @@ async def catalog_watch() -> None:
             await renew_approvals()  # after the refresh: renewal reads the contract it just checked
         except Exception:
             pass
+        try:
+            await refresh_department_audiences()
+        except Exception:
+            logging.getLogger(__name__).warning("department audience refresh failed", exc_info=True)
         try:
             await provisional.retry_pending()
         except Exception:
@@ -3162,6 +3204,10 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                         (new_approval_id, canonical_hash(stored), Jsonb(stored), user_token,
                          datetime.now(UTC) + timedelta(minutes=APPROVAL_TTL_MINUTES), Jsonb(explanation)),
                     )
+                if not waiting:
+                    from . import alert_delivery
+                    asyncio.create_task(alert_delivery.notify_review(
+                        "approval", f"{server_id}.{tool}", principal.get("display_name") or user_token, "#/overview?t=todo&f=approval"))
                 if explanation:
                     await review.record_event("call-request", "recorded", "approval", new_approval_id, user_token,
                         applicant=user_token, scope={"explanation": explanation, "request_fingerprint": canonical_hash(stored)},

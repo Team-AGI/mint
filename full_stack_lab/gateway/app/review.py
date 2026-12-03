@@ -314,6 +314,22 @@ def normalize_tool_reviews(tools: dict[str, str], reviews: dict | None, reviewer
     return normalized
 
 
+DEPARTMENT_NAME = re.compile(r"[^\x00-\x1f]{2,80}")
+
+
+async def department_principals(departments: list[str], *, connection=None) -> tuple[list[str], list[str]]:
+    """Active accounts of the named departments as principal tokens, and the names nobody active belongs to.
+
+    An approval for a department is kept as the department names; the tokens are worked out again whenever
+    the membership may have changed, so a person who joins or leaves follows the department."""
+    wanted = sorted({d.strip() for d in departments if d and d.strip()})
+    if not wanted or not all(DEPARTMENT_NAME.fullmatch(d) for d in wanted):
+        raise ValueError("사용 대상 부서를 한 곳 이상 지정하세요.")
+    rows = await db.fetch_all(
+        "SELECT token, department FROM principals WHERE status='active' AND department=ANY(%s::text[])", (wanted,), connection=connection)
+    return sorted(r["token"] for r in rows), sorted(set(wanted) - {r["department"] for r in rows})
+
+
 def scope_terms(item: dict) -> dict:
     """What a person agreed to for one tool, without who or when: a change re-opens consent and approvals."""
     return {key: value for key, value in item.items() if key not in ("reviewed_by", "reviewed_at")}

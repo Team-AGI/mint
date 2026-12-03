@@ -588,6 +588,51 @@ function canonicalRoute(at) {
   return { page: target[0], arg: at.page === "overview" ? "" : at.arg, query };
 }
 
+// Policy basis: which product feature satisfies which policy (policy_features.json), shown wherever a step happens.
+let featureLedger = null;
+const COVERAGE = { enforced: ["allow", "자동 집행"], recorded: ["approval", "기록·확인"], partial: ["alert", "일부 · 제품 밖 조치"] };
+const COVERAGE_RANK = { enforced: 0, recorded: 1, partial: 2 };
+async function loadFeatureLedger() {
+  if (featureLedger || !viewer.admin) return featureLedger;
+  const data = await gw("policy/features").catch(() => null);
+  if (!data) return null;
+  const byPolicy = new Map(), byWhere = new Map();
+  const add = (map, key, value) => { if (!map.has(key)) map.set(key, []); map.get(key).push(value); };
+  for (const f of data.features || []) {
+    for (const [pid, entry] of Object.entries(f.policies || {})) {
+      add(byPolicy, pid, { feature: f, entry });
+      add(byWhere, f.where, pid);
+      if (f.where.includes("?")) add(byWhere, f.where.split("?")[0], pid);
+    }
+  }
+  featureLedger = { ...data, byPolicy, byWhere };
+  return featureLedger;
+}
+const policyCoverage = (pid) => (featureLedger?.byPolicy.get(pid) || []).reduce((best, x) =>
+  best == null || COVERAGE_RANK[x.entry.coverage] < COVERAGE_RANK[best] ? x.entry.coverage : best, null);
+const policyHref = (id) => `#/policy?${new URLSearchParams({ detail_kind: "organization-policy", detail_id: id })}`;
+const policyTitle = (id) => { const p = featureLedger?.policies?.[id]; return p ? policyText(p, "title") || "" : ""; };
+const lx = (obj, key) => (lang() === "en" && obj?.[`${key}_en`]) || obj?.[key] || "";
+const basisLine = (ids, label = "근거 정책", limit = 8) => {
+  const list = [...new Set(ids)].sort();
+  if (!list.length) return "";
+  return html`<div class="basis-line"><span class="basis-label">${label}</span>${list.slice(0, limit).map((id) =>
+    html`<a class="basis-chip" href="${policyHref(id)}" title="${policyTitle(id)}">${id}</a>`)}${list.length > limit
+    ? html`<a class="basis-more" href="#/policy?t=coverage">외 ${list.length - limit}건</a>` : ""}</div>`;
+};
+// Signals carry the policy they come from in their tooltip; the visible basis line is on each page and detail.
+const SIGNAL_BASIS = { DRIFT: ["POL-O-01", "POL-O-09"], DISABLED: ["POL-O-19"], TERMINATING: ["POL-D-01"], RETIRED: ["POL-D-01", "POL-D-09"],
+  "new-tool": ["POL-O-01", "POL-O-17"], "call-burst": ["POL-E-17", "POL-O-17"], "unapproved-endpoint-mcp": ["POL-E-06"], "unapproved-connection": ["POL-R-01"],
+  "endpoint-quarantined": ["POL-E-06", "POL-R-18"], "endpoint-report-lost": ["POL-E-25", "POL-O-16"], "package-vulnerability": ["POL-O-07", "POL-O-08"],
+  "provisional-approval": ["POL-I-01", "POL-R-02"], "policy-exception": ["POL-R-02", "POL-R-03"], "incident-deadline": ["POL-O-18"], "policy-self-test-failed": ["POL-O-16"] };
+const signalTitle = (key) => (SIGNAL_BASIS[key] || []).map((id) => `${id} ${policyTitle(id)}`.trim()).join(" · ");
+function mountPageBasis(view, page, tab) {
+  if (!featureLedger || page === "policy") return;
+  const ids = featureLedger.byWhere.get(`#/${page}${tab ? `?t=${tab}` : ""}`) || featureLedger.byWhere.get(`#/${page}`) || [];
+  const at = view.querySelector(".page-head");
+  if (at && ids.length && !view.querySelector(".page-basis")) at.insertAdjacentHTML("afterend", String(html`<div class="page-basis">${basisLine(ids, "이 화면의 근거 정책")}</div>`));
+}
+
 async function route() {
   detailSeq += 1;
   if (matchMedia("(max-width: 900px)").matches) setNavCollapsed(true);
@@ -616,6 +661,8 @@ async function route() {
     if (seq !== routeSeq) return;
     view.innerHTML = String(out.html ?? out) + String(out.dock ?? "");
     applyWidths(view);
+    if (featureLedger) mountPageBasis(view, id, at.query.get("t") || "");
+    else loadFeatureLedger().then(() => { if (seq === routeSeq) mountPageBasis(view, id, at.query.get("t") || ""); });
     if (id === "intake") intakeRendered = String(out.html);
     charts.register(out.charts);
     charts.mountVisible(view);
@@ -750,15 +797,19 @@ const decisionTable = (rows, id = "") => html`<table class="data call-table"><th
   <th>도구</th><th>경로</th><th>도구 실행</th><th>업무 결과</th></tr></thead><tbody ${id ? raw(`id="${id}"`) : ""}>${rows.map(decisionRow)}</tbody></table>`;
 
 const VALIDITY = { 1: "1일", 30: "30일", 90: "90일", 180: "180일", 365: "1년" };
-const AUDIENCE = { all: "전체 직원", requester: "신청자만", selected: "지정 직원" };
-const audienceFields = (cur) => html`<label>사용 대상<select name="audience" data-audience>${Object.entries(AUDIENCE).map(([v, l]) =>
+const AUDIENCE = { all: "전체 직원", requester: "신청자만", selected: "지정 직원", departments: "지정 부서" };
+const audienceFields = (cur, departments = []) => html`<label>사용 대상<select name="audience" data-audience>${Object.entries(AUDIENCE).map(([v, l]) =>
   html`<option value="${v}" ${v === cur ? raw("selected") : ""}>${l}</option>`)}</select></label>
-  <label data-audience-users ${cur === "selected" ? "" : raw("hidden")}>지정 직원<input name="audience_users" maxlength="2000" placeholder="아이디, 아이디" /></label>`;
+  <label data-audience-users ${cur === "selected" ? "" : raw("hidden")}>지정 직원<input name="audience_users" maxlength="2000" placeholder="아이디, 아이디" /></label>
+  <label data-audience-departments ${cur === "departments" ? "" : raw("hidden")}>지정 부서<input name="audience_departments" maxlength="2000" placeholder="부서, 부서" value="${departments.join(", ")}" /></label>`;
 const audienceBody = (fd) => {
   const audience = String(fd.get("audience") || "all");
-  return { audience, audience_users: audience === "selected" ? String(fd.get("audience_users") || "").split(",").map((v) => v.trim()).filter(Boolean) : [] };
+  const list = (name) => String(fd.get(name) || "").split(",").map((v) => v.trim()).filter(Boolean);
+  return { audience, audience_users: audience === "selected" ? list("audience_users") : [],
+    audience_departments: audience === "departments" ? list("audience_departments") : [] };
 };
-const audienceText = (principals) => (principals || []).includes("*") ? AUDIENCE.all : (principals || []).join(", ") || NONE;
+const audienceText = (principals, departments = []) => departments?.length ? `부서 ${departments.join(", ")} · ${(principals || []).length}명`
+  : (principals || []).includes("*") ? AUDIENCE.all : (principals || []).join(", ") || NONE;
 function validityChip(registration) {
   const until = registration?.valid_until ? new Date(registration.valid_until).getTime() : NaN;
   if (!Number.isFinite(until)) return NONE;
@@ -1556,8 +1607,9 @@ async function showApproval(id) {
 
 let registry = null;
 const SERVER_TABS = ["servers", "termination", "supply"];
-const serverChips = (s) => html`${s.lifecycle && s.lifecycle !== "OPERATING" ? "" : chip(s.status === "READY" ? "allow" : s.status === "DISABLED" ? "outline" : "alert", SERVER_STATUS[s.status] || s.status)}
-  ${s.lifecycle && s.lifecycle !== "OPERATING" ? chip(s.lifecycle === "RETIRED" ? "block" : "alert", LIFECYCLE[s.lifecycle] || s.lifecycle) : ""}
+const basisChip = (tone, label, key) => SIGNAL_BASIS[key] ? html`<span class="chip ${tone}" title="${signalTitle(key)}">${label}</span>` : chip(tone, label);
+const serverChips = (s) => html`${s.lifecycle && s.lifecycle !== "OPERATING" ? "" : basisChip(s.status === "READY" ? "allow" : s.status === "DISABLED" ? "outline" : "alert", SERVER_STATUS[s.status] || s.status, s.status)}
+  ${s.lifecycle && s.lifecycle !== "OPERATING" ? basisChip(s.lifecycle === "RETIRED" ? "block" : "alert", LIFECYCLE[s.lifecycle] || s.lifecycle, s.lifecycle) : ""}
   ${s.registration?.risk_review?.state === "grace" ? chip("alert", "재평가 필요") : ""}
   ${s.litellm_sync && s.litellm_sync.label !== "동기화 완료" ? chip("alert", s.litellm_sync.label) : ""}`;
 const serverToolCounts = (s, tools, registration) => {
@@ -1646,9 +1698,10 @@ async function showServer(id) {
   const s = registry?.servers.find((row) => row.id === id);
   if (!s) return;
   const seq = routeSeq, detail = ++detailSeq;
-  const [calls, intakes] = await Promise.all([
+  const [calls, intakes, applied] = await Promise.all([
     gw(`activity?${new URLSearchParams({ event_kind: "tools/call", source: "business", server: id, limit: 10 })}`).catch(() => null),
-    api("/api/mcp-requests").catch(() => ({ requests: [] }))]);
+    api("/api/mcp-requests").catch(() => ({ requests: [] })), gw(`policy/applied?${new URLSearchParams({ server_id: id })}`).catch(() => null),
+    loadFeatureLedger()]);
   const intake = (intakes.requests || []).find((r) => r.registered_server_id === id);
   const history = intake ? await api(`/api/mcp-requests/${intake.id}/report`).catch(() => null) : null;
   if (seq !== routeSeq || detail !== detailSeq) return;
@@ -1684,7 +1737,7 @@ async function showServer(id) {
     ${kv([["제공자", s.supplier], ["주소", s.endpoint ? html`<code>${s.endpoint}</code>` : html`<code>/mcp/${s.id}/</code>`],
       ["종류", intake ? (intake.intake_kind === "remote-endpoint" ? "원격 MCP" : "소스 코드") : ""], ["데이터 등급", registration ? DATA_CLASS[registration.data_class] : ""],
       ["승인 기한", registration ? when(registration.valid_until) : ""], ["허용 도구", counts.total ? `${counts.allowed}/${counts.total}` : ""],
-      ["사용 대상", registration?.intake_id ? audienceText(registration.allowed_principals) : ""], ["통제 검증", s.plane ? statusPair(s.plane) : ""]])}
+      ["사용 대상", registration?.intake_id ? audienceText(registration.allowed_principals, registration.allowed_departments) : ""], ["통제 검증", s.plane ? statusPair(s.plane) : ""]])}
     ${s.status_reason ? html`<p class="note ${s.status !== "READY" ? "warn" : ""}">${s.status_reason}</p>` : ""}
     ${registration?.intake_id && s.lifecycle === "OPERATING" && s.status !== "DISABLED" ? html`<div data-rollout></div>` : ""}
     <details class="intake-options"><summary>자세히</summary>${kv([["ID", html`<code>${s.id}</code>`], ["게이트웨이 경로", html`<code>/mcp/${s.id}/</code>`],
@@ -1711,7 +1764,9 @@ async function showServer(id) {
         <td>${blocked ? chip("block", "차단") : !t.enabled ? (registration?.tools?.[t.name] ? chip("block", "범위 미심사") : chip("outline", "미승인")) : t.contract_ok ? chip("allow", "일치") : chip("alert", "불일치")}</td>
         <td>${lastUse}</td><td>${deadline}</td><td>${blocked ? chip("block", "사용 불가") : sunsetStatus}</td><td class="num">${registration?.intake_id && registration.tools?.[t.name] ? html`<div class="row-actions"><button class="btn sm ${blocked ? "" : "danger"}" type="button" data-act="tool-block" data-id="${s.id}" data-tool="${t.name}" data-blocked="${blocked ? "" : "1"}">${blocked ? "차단 해제" : "차단"}</button>${registration.tool_reviews?.[t.name] ? html`<button class="btn sm" type="button" data-act="tool-confirm" data-id="${s.id}" data-tool="${t.name}" data-confirm="${registration.tool_reviews[t.name].confirm ? "" : "1"}" title="호출마다 요청자 본인의 확인을 받습니다">${registration.tool_reviews[t.name].confirm ? "본인 확인 끄기" : "본인 확인 켜기"}</button>` : ""}${registration.tool_reviews?.[t.name] && t.action === "r" ? html`<button class="btn sm" type="button" data-act="tool-window" data-id="${s.id}" data-tool="${t.name}" data-limit="${registration.tool_reviews[t.name].window_document_limit ?? ""}" data-minutes="${registration.tool_reviews[t.name].window_minutes ?? ""}" title="한 사람이 정해진 시간 안에 이 도구로 받을 수 있는 문서 수">시간창 한도</button>` : ""}</div>` : registration?.intake_id && !blocked && s.lifecycle === "OPERATING" ? html`<div class="row-actions"><button class="btn sm" type="button" data-act="tool-approve" data-id="${s.id}" data-tool="${t.name}" data-action="${t.action}">승인</button></div>` : ""}</td></tr>`; })}</tbody></table>
       ${registration ? scopeTable(registration.tools, registration.tool_reviews, registration.data_class, registration.intake_id ? s.id : null, registration.address_tools || [], false) : ""}</div>` },
-    { key: "audience", label: "사용 대상", body: html`<div class="stack">${kv([["대상", registration?.intake_id ? audienceText(registration.allowed_principals) : "—"]])}
+    ...(featureLedger ? [{ key: "policies", label: "적용 정책", body: applicablePanel({ remote: s.deployment !== "local",
+      actions: Object.values(registration?.tools || {}).length ? Object.values(registration.tools) : tools.map((t) => t.action) }, applied) }] : []),
+    { key: "audience", label: "사용 대상", body: html`<div class="stack">${kv([["대상", registration?.intake_id ? audienceText(registration.allowed_principals, registration.allowed_departments) : "—"]])}
       ${registration?.intake_id && s.lifecycle === "OPERATING" ? html`<div class="row-actions"><button class="btn sm" type="button" data-act="server-audience" data-id="${s.id}">사용 대상 변경</button></div>` : ""}
       ${rels.length ? html`<h3>이용 관계</h3>${kv(rels.map((u) => [u.purpose, html`${u.organization} · ${(REL_STATUS[u.status] || [, u.status])[1]}
         <span class="sub">허용 자원 ${(u.allowed_resources || []).map(resourceName).join(", ") || "—"}</span>`]))}` : ""}
@@ -2704,7 +2759,7 @@ function intakeDock(out, id, formal = false) {
   const p = out.proposal, pending = out.pending, scope = pending?.scope;
   const need = p.risk.tier === "high" || p.risk.tier === "very_high" ? 2 : 1;
   return html`<div class="row-actions docked">
-    ${pending ? html`<span class="small muted">${pending.approvers.length} / ${need} · ${scope.valid_days}일 · ${AUDIENCE[scope.audience || "all"]}${scope.audience_users?.length ? ` · ${scope.audience_users.join(", ")}` : ""}</span>`
+    ${pending ? html`<span class="small muted">${pending.approvers.length} / ${need} · ${scope.valid_days}일 · ${AUDIENCE[scope.audience || "all"]}${scope.audience_users?.length ? ` · ${scope.audience_users.join(", ")}` : ""}${scope.audience_departments?.length ? ` · ${scope.audience_departments.join(", ")}` : ""}</span>`
       : p.blockers.length ? "" : html`<span class="small muted" data-intake-approval-scope>${AUDIENCE.all} · ${VALIDITY["90"]}</span>`}
     <button class="btn" type="button" data-act="intake-reject" data-id="${id}">거부</button>
     <button class="btn" type="button" data-act="intake-confirm" data-id="${id}" ${p.blockers.length ? raw("disabled") : ""}>${formal ? "정식 승인" : "승인"}</button></div>`;
@@ -2717,7 +2772,7 @@ const remoteContract = (r) => r.evidence?.intake_contract || r.evidence?.approva
 const LIGHT_TEXT = { allow: "통과", alert: "주의", block: "차단", outline: "미확인", na: "해당 없음" };
 const intakeLightsView = (r) => html`<span class="lights">${intakeLights(r).map(([key, label, tone]) => html`<span class="light ${tone}" title="${label} · ${LIGHT_TEXT[tone]}"><i aria-hidden="true"></i><span>${label}</span>${tone === "allow" ? "" : html`<b>${LIGHT_TEXT[tone]}</b>`}</span>`)}</span>`;
 async function intakeDetail(id, tab) {
-  const report = await api(`/api/mcp-requests/${id}/report`);
+  const [report] = await Promise.all([api(`/api/mcp-requests/${id}/report`), loadFeatureLedger()]);
   const r = report.request, evidence = r.evidence || {};
   const sourceApproved = Boolean(evidence.source_approval && evidence.source_approval.commit_sha === r.commit_sha);
   const sourceRelease = r.intake_kind === "repository" && !r.registered_server_id && (!evidence.local_run || sourceApproved);
@@ -2773,6 +2828,8 @@ async function intakeDetail(id, tab) {
     ${by.summary?.body || (out ? "" : by.contract.body)}</div>` },
     { key: "scope", label: "범위", body: scopeBody },
     { key: "risk", label: "위험", body: by.risk.body },
+    ...(featureLedger ? [{ key: "policies", label: "적용 정책", body: applicablePanel({ remote: r.intake_kind === "remote-endpoint",
+      actions: Object.values(proposed?.tools || {}).map((a) => (typeof a === "string" ? a : a?.action)).filter(Boolean) }) }] : []),
   ], [
     ...(by.findings || by.secrets || by.scanners ? [{ key: "scan", label: "검사", body: part(["scanners", "findings", "secrets"]) }] : []),
     { key: "reputation", label: "평판", body: by.reputation.body },
@@ -3380,7 +3437,7 @@ function recipientsPanel(recipients) {
   if (!recipients) return panel("경보 수신처", empty("", { failed: true }));
   const row = (tier) => {
     const r = recipients[tier];
-    return r ? html`${r.name}<span class="sub">${r.url}${r.last_test_at ? ` · 시험 ${r.last_test_ok ? "성공" : "실패"} ${ago(r.last_test_at)}` : ""}</span>` : "설정 안 됨";
+    return r ? html`${r.name} ${chip("outline", r.kind === "slack" ? "Slack" : "웹훅")}<span class="sub">${r.url}${r.last_test_at ? ` · 시험 ${r.last_test_ok ? "성공" : "실패"} ${ago(r.last_test_at)}` : ""}</span>` : "설정 안 됨";
   };
   return panel("경보 수신처", kv([["1차 담당자", row("primary")], ["상위 연락처", row("secondary")]]),
     { end: html`<button class="btn" type="button" data-act="alert-recipients" data-primary="${recipients.primary?.name || ""}" data-secondary="${recipients.secondary?.name || ""}">수신처 설정</button>
@@ -3394,6 +3451,9 @@ function auditTab(retention, incidentData) {
       ["검증 시각", when(lastVerify.at, { seconds: true })], ["검증 건수", lastVerify.checked ?? "—"]]) : empty("아직 검증하지 않음"),
       { end: html`<button class="btn" type="button" data-act="audit-verify">지금 검증</button>` })}
     ${settingLine("보존 기간", retention ? `${retention.days}일` : "조회 실패", "retention")}
+    ${panel("SIEM 전달", html`<p class="muted small">호출 판정은 API Activity(6003), 경보는 Detection Finding(2004), 승인·검토 기록은 Entity Management(3004) 형식의 OCSF 1.4 이벤트로 HTTPS 수신 주소에 보냅니다. 도구 인자와 결과 본문은 보내지 않습니다.</p>
+      ${basisLine(["POL-E-25", "POL-E-26", "POL-E-27", "POL-E-28", "POL-O-16"])}`,
+      { end: html`<button class="btn" type="button" data-act="siem-sample">OCSF 이벤트 보기</button>` })}
     ${panel("내보내기", html`<div class="filters">${input("since", "시작", "text", koInput(f.since))}${input("until", "종료", "text", koInput(f.until))}
       ${input("policy", "정책", "search", f.policy)}${auditTools()}</div>`)}
     ${incidentData === null || incidentData.incidents.length ? incidentsPanel(incidentData) : ""}</div>`;
@@ -3577,7 +3637,7 @@ ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
   const hours = 24, until = new Date(), since = new Date(until.getTime() - hours * 3600000);
   const soft = (promise) => promise.catch(() => null);
   const [{ enforcement }, ledger, activity, exceptionsActive, exceptionsEnded] = await Promise.all([gw("enforcement"), gw("policy/ledger"), soft(gw(`policy/activity?hours=${hours}`)),
-    soft(gw("policy/exceptions?state=active")), soft(gw("policy/exceptions?state=ended"))]);
+    soft(gw("policy/exceptions?state=active")), soft(gw("policy/exceptions?state=ended")), loadFeatureLedger()]);
   policyLedger = ledger.policies;
   policyEvidence = ledger;
   organizationPolicies = ledger.organization?.policies || [];
@@ -3611,13 +3671,13 @@ ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
   const table = ordered.map(([group, items]) => {
     const quiet = !filtering && !items.some((row) => row.p.mode === "manual" || row.state === "off" || row.counts.total > 0);
     return html`<tbody data-group="${group}" data-collapsed="${String(quiet)}" ${items.some((row) => policyMatches(rowData(row), f)) ? "" : raw("hidden")}>
-      <tr class="group-row"><th colspan="6" scope="colgroup"><button class="group-toggle" type="button" data-act="policy-group" aria-expanded="${String(!quiet)}"><span class="group-name">${byBehavior ? html`<b>${behaviorName[group]}</b>` : html`<b>${items[0].p.stage}</b> ${policyText(items[0].p, "group_title")}`}</span>
+      <tr class="group-row"><th colspan="7" scope="colgroup"><button class="group-toggle" type="button" data-act="policy-group" aria-expanded="${String(!quiet)}"><span class="group-name">${byBehavior ? html`<b>${behaviorName[group]}</b>` : html`<b>${items[0].p.stage}</b> ${policyText(items[0].p, "group_title")}`}</span>
         <span class="muted" data-count data-total="${items.length}">${policyGroupCount(items.filter((row) => policyMatches(rowData(row), f)).length, items.length, filtering)}</span></button></th></tr>
       ${items.map((row) => { const d = rowData(row), p = row.p;
         return html`<tr class="clickable" tabindex="0" data-act="organization-policy" data-id="${p.id}" data-policy data-group="${group}" data-stage="${d.stage}" data-mode="${d.mode}" data-state="${d.state}" data-total="${d.total}" data-text="${d.text}" data-behavior="${d.behavior}" data-applies="${d.applies}" data-exception="${d.exception}" ${policyMatches(d, f) && !quiet ? "" : raw("hidden")}>
           <td class="mono">${p.id}</td><td>${policyText(p, "title")}</td><td>${chip(POLICY_MODE_TONE[p.mode], POLICY_MODE[p.mode])}</td>
           <td>${row.state ? chip(row.state === "off" ? "outline" : row.state === "report" ? "alert" : "allow", POLICY_STATE[row.state]) : NONE}</td>
-          <td>${riskChip(p.risk)}</td><td>${basisTags(p)}</td></tr>`; })}</tbody>`;
+          <td>${coverageChip(p.id)}</td><td>${riskChip(p.risk)}</td><td>${basisTags(p)}</td></tr>`; })}</tbody>`;
   });
   const controls = html`<div class="policy-filters">
     ${behaviors.length ? html`<div class="seg" role="group" aria-label="묶음 기준">${Object.entries(POLICY_VIEWS).map(([k, text]) => html`<button class="seg-btn" type="button" data-act="policy-view" data-view="${k}" aria-pressed="${String(k === f.view)}">${text}</button>`)}</div>` : ""}
@@ -3629,7 +3689,7 @@ ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
   const behaviorChips = byBehavior ? filterChips([["all", "전체", total, "#/policy?view=behavior"],
     ...behaviors.map((b) => [b.id, b.name, organizationPolicies.filter((p) => p.behavior === b.id).length, `#/policy?${new URLSearchParams({ view: "behavior", behavior: b.id })}`])], f.behavior || "all") : "";
   const policyTab = html`${behaviorChips}
-    ${panel("정책", total ? html`<table class="data policy-table" id="organization-policy-list"><thead><tr><th>번호</th><th>정책 이름</th><th>집행 방식</th><th>현재 상태</th><th>위험도</th><th>근거</th></tr></thead>${table}</table>
+    ${panel("정책", total ? html`<table class="data policy-table" id="organization-policy-list"><thead><tr><th>번호</th><th>정책 이름</th><th>집행 방식</th><th>현재 상태</th><th>제품 충족</th><th>위험도</th><th>근거</th></tr></thead>${table}</table>
       <p class="empty" role="status" data-list-empty="organization-policy-list" hidden>조건에 맞는 결과 없음</p>`
       : empty(ledger.organization?.source_state === "available" ? "등록된 정책 없음" : "정책 원본 조회 실패"), { flush: true, tools: controls })}`;
   const tunedAny = tunables.some((item) => item.edit?.overridden);
@@ -3653,8 +3713,9 @@ ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
     html: page({
       head: head("정책", { status: ledger.deployment?.rules_match === true && ledger.deployment?.data_match === true ? "" : engineChip(ledger.deployment) }),
       kpis: policyBand(enforcement, offRules.length, activity, since, until),
-      active: ["ledger", "exceptions", "tunables"].includes(tab) ? tab : "organization",
+      active: ["ledger", "exceptions", "tunables", "coverage"].includes(tab) ? tab : "organization",
       tabs: [{ key: "organization", label: "정책", body: policyTab },
+        ...(featureLedger?.features?.length ? [{ key: "coverage", label: "충족 현황", body: coverageTab(organizationPolicies) }] : []),
         { key: "exceptions", label: "예외", n: exceptionsActive?.exceptions.length || null, body: exceptionsPanel(exceptionsActive, exceptionsEnded) },
         ...(tunables.length ? [{ key: "tunables", label: "조정 값", body: tunableTab }] : []),
         { key: "ledger", label: "집행 규칙", body: ledgerTab }],
@@ -3668,6 +3729,77 @@ const POLICY_ENFORCER = { rego: "정책 코드", "rego+sensor": "정책 코드·
 const POLICY_SOURCE = "MCP 보안 관리 정책 D3-1 · 2026-11-01";
 const policyLogs = (id) => `#/activity?${new URLSearchParams({ event_kind: "tools/call", policy: id, since: policyWindow.since.toISOString(), until: policyWindow.until.toISOString() })}`;
 const policyStateChip = (state) => (state ? chip(state === "off" ? "outline" : state === "report" ? "alert" : "allow", POLICY_STATE[state]) : "");
+
+const coverageChip = (pid) => { const c = policyCoverage(pid); return c ? chip(...COVERAGE[c]) : chip("outline", "기능 없음"); };
+const FEATURE_APPLIES = { all: "모든 MCP", remote: "원격 MCP", local: "로컬 MCP", "write-tools": "쓰기 도구가 있는 MCP", "exec-tools": "삭제·전송·실행 도구가 있는 MCP" };
+
+// The policies one MCP falls under: every feature that concerns it (by kind and tool classes), with the decisions
+// recorded for it per rule when it is registered. Shown at intake review and in the server detail.
+function applicablePolicies({ remote, actions = [] }) {
+  const has = (a) => actions.includes(a);
+  const fits = (f) => f.applies === "all" || (f.applies === "remote" && remote) || (f.applies === "local" && !remote)
+    || (f.applies === "write-tools" && (has("w") || has("x"))) || (f.applies === "exec-tools" && has("x"));
+  const out = new Map();
+  for (const f of featureLedger?.features || []) {
+    if (!fits(f)) continue;
+    for (const [pid, e] of Object.entries(f.policies || {})) {
+      const prev = out.get(pid);
+      if (!prev || COVERAGE_RANK[e.coverage] < COVERAGE_RANK[prev.entry.coverage]) out.set(pid, { feature: f, entry: e });
+    }
+  }
+  return [...out.entries()].sort(([a], [b]) => a.localeCompare(b));
+}
+function applicablePanel(target, applied = null) {
+  if (!featureLedger?.features?.length) return empty("정책 기능 대장을 불러오지 못했습니다.");
+  const rows = applicablePolicies(target);
+  const counts = Object.fromEntries(Object.keys(COVERAGE).map((c) => [c, rows.filter(([, x]) => x.entry.coverage === c).length]));
+  const hits = (pid) => {
+    const rules = [pid, ...(featureLedger.policies?.[pid]?.rules || [])];
+    return rules.reduce((sum, r) => { const a = applied?.rules?.[r]; return a ? { n: sum.n + a.n, blocked: sum.blocked + a.blocked } : sum; }, { n: 0, blocked: 0 });
+  };
+  const areas = [...new Set(rows.map(([, x]) => x.feature.area))];
+  return html`<div class="stack"><p class="coverage-lead">${`이 MCP에 적용되는 정책은 ${rows.length}개입니다. 자동 집행 ${counts.enforced}개, 기록·확인 ${counts.recorded}개, 제품 밖 조치가 함께 필요한 정책 ${counts.partial}개입니다.`}</p>
+    <table class="data applicable-table"><thead><tr><th>정책</th><th>충족 기능</th><th>방식</th>${applied ? html`<th class="num">최근 ${applied.days}일 판정</th>` : ""}</tr></thead>
+    ${areas.map((area) => html`<tbody><tr class="group-row"><th colspan="${applied ? 4 : 3}" scope="colgroup">${area}</th></tr>
+      ${rows.filter(([, x]) => x.feature.area === area).map(([pid, { feature: f, entry: e }]) => { const h = applied ? hits(pid) : null;
+        return html`<tr><td><a href="${policyHref(pid)}"><b>${pid}</b></a><span class="sub">${policyTitle(pid)}</span></td><td>${lx(f, "name")}<span class="sub">${lx(e, "how")}</span></td>
+          <td>${chip(...COVERAGE[e.coverage])}</td>${h ? html`<td class="num">${h.n ? html`${h.n}${h.blocked ? html`<span class="sub">차단 ${h.blocked}</span>` : ""}` : "—"}</td>` : ""}</tr>`; })}</tbody>`)}
+    </table></div>`;
+}
+
+function policyFeaturesTab(p) {
+  const list = featureLedger?.byPolicy.get(p.id) || [];
+  if (!list.length) return empty("이 정책을 충족하는 제품 기능이 정리되지 않았습니다.");
+  return html`<div class="stack">${list.map(({ feature: f, entry: e }) => html`<section class="feature-card">
+    <h3>${lx(f, "name")} ${chip(...COVERAGE[e.coverage])}</h3>
+    <p>${lx(e, "how")}</p>
+    ${e.outside ? html`<p class="note warn"><b>제품 밖에서 할 일</b> ${lx(e, "outside")}</p>` : ""}
+    ${kv([["영역", f.area], ["적용 대상", FEATURE_APPLIES[f.applies] || f.applies], ["확인하는 곳", html`<a href="${f.where}">${f.where.replace("#/", "")}</a>`],
+      ["구현 위치", html`${(e.evidence || []).map((x) => html`<code>${x}</code> `)}`]])}</section>`)}</div>`;
+}
+
+function coverageTab(policies) {
+  const ids = policies.map((p) => p.id);
+  const count = (c) => ids.filter((id) => policyCoverage(id) === c).length;
+  const none = ids.filter((id) => !policyCoverage(id)).length;
+  const enforced = count("enforced"), recorded = count("recorded"), partial = count("partial");
+  const outside = [];
+  for (const f of featureLedger.features) for (const [pid, e] of Object.entries(f.policies || {})) if (e.outside) outside.push({ pid, f, e });
+  outside.sort((a, b) => a.pid.localeCompare(b.pid));
+  return html`<div class="stack">
+    ${panel("정책 충족 현황", html`<p class="coverage-lead">${`조직 보안 정책 ${ids.length}개 중 ${enforced}개는 제품이 자동으로 집행하고, ${recorded}개는 제품에서 확인하고 기록하며, ${partial}개는 제품 밖 조치가 함께 필요합니다.`}</p>
+      ${none ? html`<p class="muted small">${`제품 기능이 정리되지 않은 정책은 ${none}개입니다.`}</p>` : ""}
+      ${stateBar("정책 충족", [{ label: "자동 집행", value: enforced, tone: "allow" }, { label: "기록·확인", value: recorded, tone: "approval" },
+        { label: "일부 · 제품 밖 조치", value: partial, tone: "alert" }, ...(none ? [{ label: "기능 없음", value: none, tone: "outline" }] : [])])}`)}
+    ${panel("기능별 충족 정책", html`<table class="data coverage-table"><thead><tr><th>기능</th><th>영역</th><th>적용 대상</th><th>충족 정책</th></tr></thead><tbody>
+      ${featureLedger.features.map((f) => html`<tr><td><b>${lx(f, "name")}</b><span class="sub">${lx(f, "summary")}</span></td><td class="nowrap">${f.area}</td><td class="small">${FEATURE_APPLIES[f.applies] || f.applies}</td>
+        <td><span class="policy-chips">${Object.entries(f.policies || {}).sort(([a], [b]) => a.localeCompare(b)).map(([pid, e]) =>
+          html`<button class="policy-chip ${COVERAGE[e.coverage][0]}" type="button" data-act="organization-policy" data-id="${pid}" title="${policyTitle(pid)} · ${COVERAGE[e.coverage][1]}">${pid}</button>`)}</span></td></tr>`)}
+      </tbody></table>`, { flush: true })}
+    ${outside.length ? panel("제품 밖에서 할 일", html`<table class="data"><thead><tr><th>정책</th><th>제품이 하는 일</th><th>제품 밖에서 할 일</th></tr></thead><tbody>
+      ${outside.map(({ pid, f, e }) => html`<tr class="clickable" tabindex="0" data-act="organization-policy" data-id="${pid}"><td><b>${pid}</b><span class="sub">${policyTitle(pid)}</span></td>
+        <td>${lx(f, "name")}<span class="sub">${lx(e, "how")}</span></td><td>${lx(e, "outside")}</td></tr>`)}</tbody></table>`, { flush: true }) : ""}</div>`;
+}
 
 function policyContentTab(p) {
   return kv([["한 줄 요약", policyText(p, "title")], ["정책 대상", POLICY_TARGET[p.name] || p.name], ["적용 단계", policyStage(p)],
@@ -4523,7 +4655,7 @@ const ACTIONS = {
     const result = await api(`/api/mcp-requests/${ctx.id}/approve-and-register`, { method: "POST", body: {
       proposal_sha256: out.proposal_sha256, tools: selected, valid_days: scope?.valid_days ?? Number(validDays),
       critical_reason: critical, risk_reason: accepted, supplier_assurance: assurance, actions, destinations,
-      ...(scope ? { audience: scope.audience || "all", audience_users: scope.audience_users || [] } : audienceBody(fd)) } });
+      ...(scope ? { audience: scope.audience || "all", audience_users: scope.audience_users || [], audience_departments: scope.audience_departments || [] } : audienceBody(fd)) } });
     toast(result.message);
     refreshBadges();
     if (result.pending) route(); else location.hash = `#/servers/${encodeURIComponent(out.proposal.server_id)}`;
@@ -4595,6 +4727,12 @@ const ACTIONS = {
     await gw("policy/tunables/reset", { method: "POST" });
     toast("조정 값을 기본 값으로 되돌렸습니다."); reload();
   },
+  async "siem-sample"() {
+    const out = await gw("audit/siem/sample");
+    if (!out.event) { toast("아직 호출 판정 기록이 없습니다."); return; }
+    await ask({ title: "OCSF 이벤트 · 최근 호출 판정", body: out.pseudonymized ? "사용자·서버·도구 식별자는 SHA-256 값으로 바꿔 보냅니다." : "SIEM 수신 주소에 이 형식으로 보냅니다.",
+      fields: html`<pre class="code-view json-view" tabindex="0">${JSON.stringify(out.event, null, 2)}</pre>`, confirm: "닫기" });
+  },
   async "revision-review"(el) {
     const view = await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/revision`);
     if (!view.changes.length) { toast("승인한 정의와 다른 도구가 없습니다."); return; }
@@ -4656,10 +4794,11 @@ const ACTIONS = {
   async "server-audience"(el) {
     const s = registry?.servers.find((row) => row.id === el.dataset.id);
     if (!s) return;
-    const fd = await ask({ title: `사용 대상 · ${s.display_name}`, fields: audienceFields((registry.registrations?.[el.dataset.id]?.allowed_principals || []).includes("*") ? "all" : "requester"), confirm: "변경" });
+    const current = registry.registrations?.[el.dataset.id];
+    const fd = await ask({ title: `사용 대상 · ${s.display_name}`, fields: audienceFields(current?.allowed_departments?.length ? "departments" : (current?.allowed_principals || []).includes("*") ? "all" : "requester", current?.allowed_departments || []), confirm: "변경" });
     if (!fd) return;
     await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/audience`, { method: "POST",
-      body: (({ audience, audience_users }) => ({ audience, users: audience_users }))(audienceBody(fd)) });
+      body: (({ audience, audience_users, audience_departments }) => ({ audience, users: audience_users, departments: audience_departments }))(audienceBody(fd)) });
     closeDrawer(); toast("사용 대상을 변경했습니다."); reload();
   },
   async "endpoint-request-close"(el) {
@@ -4773,6 +4912,7 @@ const ACTIONS = {
       { key: "basis", label: "근거", body: policyBasisTab(p, rules) },
       { key: "code", label: "코드", body: policyCodeTab(p) },
       { key: "operations", label: "운영", body: policyOpsTab(p, rules, counts, state) },
+      ...(featureLedger ? [{ key: "features", label: "충족 기능", body: policyFeaturesTab(p) }] : []),
     ]);
   },
   async "code-copy"(el) {
@@ -5191,6 +5331,8 @@ document.addEventListener("change", (event) => {
     const users = event.target.form.querySelector("[data-audience-users]");
     users.hidden = event.target.value !== "selected";
     if (users.hidden) users.querySelector("input").value = "";
+    const departments = event.target.form.querySelector("[data-audience-departments]");
+    if (departments) departments.hidden = event.target.value !== "departments";
   }
   if (event.target.form?.id === "intake-approve") {
     const { name, value, form } = event.target;

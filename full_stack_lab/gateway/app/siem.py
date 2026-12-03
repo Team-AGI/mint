@@ -1,4 +1,4 @@
-"""OCSF Base Events over HTTPS, with a PostgreSQL outbox independent of MCP dispatch."""
+"""OCSF 1.4 events (API Activity, Detection Finding, Entity Management) over HTTPS, with a PostgreSQL outbox independent of MCP dispatch."""
 from __future__ import annotations
 
 import asyncio
@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 LOG = logging.getLogger(__name__)
 SOURCE_COLUMNS = {
-    "decisions": "id,created_at,request_id,trace_id,user_token,server_id,tool_name,decision,policy_id,upstream_attempted,upstream_executed,prev_sha256,entry_sha256",
+    "decisions": "id,created_at,request_id,trace_id,user_token,server_id,tool_name,action,decision,policy_id,upstream_attempted,upstream_executed,prev_sha256,entry_sha256",
     "approval_events": "id,created_at,kind,outcome,target_kind,target_id,actor",
     "ops_alerts": "id,created_at,kind,origin,origin_id,synthetic",
 }
@@ -23,6 +23,23 @@ SOURCE_COLUMNS = {
 
 def reference(value):
     return hashlib.sha256(str(value).encode()).hexdigest() if value is not None else None
+
+
+SLUG = re.compile(r"[a-z][a-z0-9-]{0,79}")
+ACTIVITY = {"r": (2, "Read"), "w": (3, "Update")}
+# decision -> (action_id, disposition_id, disposition, status_id, severity_id); OCSF 1.4 disposition enum.
+DECISIONS = {"Allow": (1, 1, "Allowed", 1, 1), "Alert": (1, 19, "Alert", 1, 3), "Restrict": (1, 99, "Restricted", 1, 1),
+             "Approval": (2, 99, "Pending approval", 2, 1), "Block": (2, 2, "Blocked", 2, 3)}
+OUTCOME_STATUS = {"recorded": 1, "approved": 1, "rejected": 2, "refused": 2}
+
+
+def _ident(value):
+    """Identifier for the SIEM: SHA-256 reference when SIEM_PSEUDONYMIZE=1, else the plain value if it is plain text."""
+    if value is None:
+        return None
+    if os.environ.get("SIEM_PSEUDONYMIZE") == "1":
+        return reference(value)
+    return str(value) if re.fullmatch(r"[\w.@:/+=-]{1,256}", str(value)) else None
 
 
 def event(source, row):
@@ -36,38 +53,57 @@ def event(source, row):
         raise ValueError("Invalid SIEM chain hash")
     # Retries must identify the ledger event, independent of DB session timezone or worker lifetime.
     uid = f"mint:{source}:{row['id']}:{chain_hash or reference(timestamp.astimezone(timezone.utc).isoformat())}"
-    data = {"source": source, "source_id": row["id"]}
+    metadata = {"version": "1.4.0", "product": {"vendor_name": "MINT", "name": "MINT"}, "uid": uid, "log_name": source}
+    base = {"time": int(timestamp.timestamp() * 1000)}
     if source == "decisions":
         decision = row["decision"]
-        if decision not in {"Allow", "Alert", "Restrict", "Approval", "Block"}:
+        if decision not in DECISIONS:
             raise ValueError("Unsupported decision")
-        data.update(decision=decision, policy_id=row["policy_id"] if re.fullmatch(r"[A-Z][A-Z0-9-]{0,99}", row["policy_id"]) else None,
-                    upstream_attempted=bool(row["upstream_attempted"]), upstream_executed=bool(row["upstream_executed"]))
-        for key in ("request_id", "trace_id", "user_token", "server_id", "tool_name"):
-            data[key + "_ref"] = reference(row.get(key))
+        action_id, disposition_id, disposition, status_id, severity = DECISIONS[decision]
+        activity_id, activity_name = ACTIVITY.get(row.get("action"), (99, "Other"))
+        policy = row.get("policy_id") or ""
+        correlation = _ident(row.get("trace_id") or row.get("request_id"))
+        if correlation:
+            metadata["correlation_uid"] = correlation
+        unmapped = {"mint_decision": decision, "upstream_attempted": bool(row.get("upstream_attempted")),
+                    "upstream_executed": bool(row.get("upstream_executed"))}
         for key in ("prev_sha256", "entry_sha256"):
             value = row.get(key) or ""
-            data[key] = value if re.fullmatch(r"[0-9a-f]{64}", value) else None
-        severity = 3 if decision in {"Block", "Alert"} else 1
-    elif source == "approval_events":
-        for key in ("kind", "outcome", "target_kind"):
-            value = row.get(key) or ""
-            data[key] = value if re.fullmatch(r"[a-z][a-z0-9-]{0,79}", value) else None
-        data.update(target_ref=reference(row.get("target_id")), actor_ref=reference(row.get("actor")))
-        severity = 1
-    else:
-        if row.get("synthetic") is not False:
-            raise ValueError("Synthetic alerts cannot be forwarded")
-        value = row.get("kind") or ""
-        data.update(kind=value if re.fullmatch(r"[a-z][a-z0-9-]{0,79}", value) else None,
-                    origin_ref=reference(row.get("origin_id")), synthetic=False)
-        severity = 3
-    # Base Event avoids inventing endpoints or claiming that every audit record is a detection.
-    return {"category_uid": 0, "class_uid": 0, "activity_id": 99, "activity_name": "MINT Audit",
-            "type_uid": 99, "severity_id": severity, "time": int(timestamp.timestamp() * 1000),
-            "metadata": {"version": "1.4.0", "product": {"vendor_name": "MINT", "name": "MINT"},
-                         "uid": uid},
-            "unmapped": data}
+            unmapped[key] = value if re.fullmatch(r"[0-9a-f]{64}", value) else None
+        server = _ident(row.get("server_id"))
+        return {**base, "category_uid": 6, "category_name": "Application Activity", "class_uid": 6003, "class_name": "API Activity",
+                "activity_id": activity_id, "activity_name": activity_name, "type_uid": 6003 * 100 + activity_id,
+                "severity_id": severity, "status_id": status_id, "action_id": action_id,
+                "disposition_id": disposition_id, "disposition": disposition,
+                "actor": {"user": {"uid": _ident(row.get("user_token"))}},
+                "api": {"operation": _ident(row.get("tool_name")), "service": {"name": server}},
+                "resources": [{"uid": server, "type": "MCP server"}],
+                "policy": {"uid": policy if re.fullmatch(r"[A-Z][A-Z0-9-]{0,99}", policy) else None},
+                "metadata": metadata, "unmapped": unmapped}
+    if source == "approval_events":
+        kind, outcome, target_kind = (row.get(k) or "" for k in ("kind", "outcome", "target_kind"))
+        kind, outcome, target_kind = (v if SLUG.fullmatch(v) else None for v in (kind, outcome, target_kind))
+        return {**base, "category_uid": 3, "category_name": "Identity & Access Management", "class_uid": 3004,
+                "class_name": "Entity Management", "activity_id": 99, "activity_name": kind or "Other",
+                "type_uid": 3004 * 100 + 99, "severity_id": 1, "status_id": OUTCOME_STATUS.get(outcome, 99), "status": outcome,
+                "actor": {"user": {"uid": _ident(row.get("actor"))}},
+                "entity": {"uid": _ident(row.get("target_id")), "type": target_kind},
+                "metadata": metadata}
+    if row.get("synthetic") is not False:
+        raise ValueError("Synthetic alerts cannot be forwarded")
+    kind = row.get("kind") or ""
+    kind = kind if SLUG.fullmatch(kind) else None
+    return {**base, "category_uid": 2, "category_name": "Findings", "class_uid": 2004, "class_name": "Detection Finding",
+            "activity_id": 1, "activity_name": "Create", "type_uid": 200401, "severity_id": 3, "status_id": 1,
+            "finding_info": {"uid": f"mint-alert-{row['id']}", "title": kind, "types": [kind] if kind else []},
+            "metadata": metadata, "unmapped": {"origin_ref": reference(row.get("origin_id"))}}
+
+
+async def sample():
+    """The OCSF form of the latest decision, for a console preview. Nothing is sent."""
+    from . import db
+    row = await db.fetch_one(f"SELECT {SOURCE_COLUMNS['decisions']} FROM decisions ORDER BY id DESC LIMIT 1")
+    return event("decisions", row) if row else None
 
 
 def settings(environ=None):
