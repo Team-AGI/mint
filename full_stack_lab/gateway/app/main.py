@@ -844,7 +844,8 @@ async def policy_tunables() -> list[dict]:
 async def policy_features(user: dict = Depends(admin_caller)) -> dict:
     """Which product feature satisfies which policy; the titles let any screen name the policy behind a signal."""
     policies = organization_policy.catalog().get("policies") or []
-    return {"features": organization_policy.features(),
+    return {"features": organization_policy.features(), "rule_basis": organization_policy.rule_basis(),
+            "event_basis": organization_policy.EVENT_BASIS,
             "policies": {p["id"]: {"title": p.get("title"), "title_en": p.get("title_en"), "stage": p.get("stage"),
                                    "rules": p.get("runtime_rule_ids") or []} for p in policies}}
 

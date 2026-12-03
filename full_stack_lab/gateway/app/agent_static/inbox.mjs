@@ -110,7 +110,7 @@ const row = (c, item) => {
   const open = item.href ? c.html`data-act="goto" data-href="${item.href}"` : c.html`data-act="inbox-open" data-key="${item.key}"`;
   return c.html`<tr class="clickable" tabindex="0" ${c.raw(String(open))}>
     <td class="nowrap">${c.chip("outline", KIND_LABEL[item.type])}</td>
-    <td class="cut"><b>${item.summary}</b>${item.sub ? c.html` <span class="muted">${c.short(item.sub, 60)}</span>` : ""}${item.count > 1 ? c.html`<span class="sub">발생 ${item.count}건</span>` : ""}</td>
+    <td class="cut"><b>${item.summary}</b>${item.sub ? c.html` <span class="muted">${c.short(item.sub, 60)}</span>` : ""}${item.count > 1 ? c.html`<span class="sub">발생 ${item.count}건</span>` : ""}${c.basisMini ? c.basisMini(c.INBOX_BASIS?.[item.type]) : ""}</td>
     <td class="cut">${targetCell(c, item)}</td>
     ${waitCell(c, item)}
     <td class="num nowrap">${item.expires ? c.when(item.expires) : "—"}</td>

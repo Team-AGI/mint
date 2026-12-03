@@ -17,6 +17,60 @@ def behaviors() -> dict:
         return {"behaviors": [], "tunables": [], "policies": {}}
 
 
+# Runtime rules the team catalogue does not list under any policy, mapped to the policy each one carries out.
+RULE_BASIS = {
+    "P-X-APPROVAL-001": ["POL-I-10", "POL-E-20"], "P-X-RESTRICT-001": ["POL-E-07", "POL-E-08"], "P-IMPORTANT-ALERT-001": ["POL-E-17"],
+    "P-CONTROL-INPUT-001": ["POL-E-02"], "P-CONTROL-DEFAULT-001": ["POL-E-01"], "P-CONTROL-LEDGER-001": ["POL-E-02"],
+    "P-INPUT-001": ["POL-E-03"], "P-MONITOR-001": ["POL-E-25"], "MCP-UPSTREAM-001": ["POL-E-27", "POL-E-24"],
+    "P-UNTRUSTED-CONTENT-002": ["POL-E-04"], "P-X-ALERT-001": ["POL-E-08"], "P-CHAIN-001": ["POL-E-11"],
+    "P-DATA-INSPECTION-001": ["POL-E-05"], "MCP-REGISTRY-003": ["POL-R-15", "POL-E-01"], "PAC-02": ["POL-O-09"],
+    "PAC-05": ["POL-E-01"], "PAC-05-DELEGATION-UNSUPPORTED": ["POL-E-01"], "PAC-07": ["POL-R-11"], "PAC-14": ["POL-O-19", "POL-D-01"],
+    "INPUT_CONTRACT": ["POL-E-02"], "POLICY_BUNDLE": ["POL-E-02"], "ENDPOINT-MANAGED-001": ["POL-E-06"],
+}
+# Recorded decisions and actions (approval_events kinds) and the policy each one carries out.
+EVENT_BASIS = {
+    "user-consent": ["POL-R-21", "POL-R-22"], "self-confirm": ["POL-E-20", "POL-E-21"], "self-confirm-use": ["POL-E-20", "POL-E-21"],
+    "self-confirm-mismatch": ["POL-E-21"], "intake-approve": ["POL-I-01", "POL-I-03", "POL-R-03"],
+    "intake-one-click": ["POL-I-01", "POL-I-03", "POL-R-03"], "intake-cosign": ["POL-I-01", "POL-R-03"],
+    "intake-source-approve": ["POL-I-01", "POL-O-06", "POL-R-03"], "intake-source-publish": ["POL-O-06"],
+    "contract-review": ["POL-I-04", "POL-R-03"], "risk-accept": ["POL-O-08", "POL-R-02"], "risk-lapse": ["POL-R-02", "POL-O-08"],
+    "intake-reject": ["POL-I-01"], "intake-hold": ["POL-I-01", "POL-O-07"], "provenance-mismatch": ["POL-I-01", "POL-O-06"],
+    "server-register": ["POL-R-01", "POL-R-03", "POL-R-04"], "server-deregister": ["POL-D-01"],
+    "tool-scope-review": ["POL-I-02", "POL-I-03"], "tool-approve": ["POL-I-02", "POL-I-03", "POL-I-10"],
+    "tool-block": ["POL-O-19"], "tool-unblock": ["POL-O-19"], "tool-confirm-on": ["POL-I-10", "POL-E-20"], "tool-confirm-off": ["POL-I-10", "POL-E-20"],
+    "tool-window-volume": ["POL-E-17"], "residency-review": ["POL-I-09"], "risk-input": ["POL-I-02", "POL-I-11"],
+    "intake-preapproval": ["POL-I-01", "POL-R-02"], "provisional-settings": ["POL-I-01", "POL-R-02"],
+    "tool-sunset": ["POL-O-14"], "tool-sunset-extension": ["POL-O-14"], "tool-sunset-review": ["POL-O-14"], "tool-sunset-check": ["POL-O-14"],
+    "policy-exception": ["POL-R-02", "POL-R-03"], "tool-approval-extension": ["POL-R-02"],
+    "auto-suspend-count-failed": ["POL-O-19"], "automatic-suspension": ["POL-O-19", "POL-E-17"], "automatic-suspension-resume": ["POL-O-19"],
+    "alert-ack": ["POL-O-18"], "baseline-adopted": ["POL-O-09"], "baseline-reapprove": ["POL-O-09"], "contract-reapprove": ["POL-O-01", "POL-O-09"],
+    "revision-adopt": ["POL-O-01", "POL-O-13", "POL-O-15"], "mcp-source-download": ["POL-R-20", "POL-O-06"], "local-source-download": ["POL-R-20", "POL-O-06"],
+    "runtime-start": ["POL-I-08", "POL-R-20"], "runtime-stop": ["POL-O-19"], "runtime-built": ["POL-R-20"], "runtime-active": ["POL-I-08"],
+    "runtime-rollback": ["POL-O-10"], "runtime-rollback-queued": ["POL-O-10"], "runtime-rollback-refused": ["POL-O-10"],
+    "runtime-rollback-request-refused": ["POL-O-10"], "runtime-failed": ["POL-E-27"], "runtime-stopped": ["POL-O-19"],
+    "runtime-egress": ["POL-E-07", "POL-E-14"], "runtime-image-scan": ["POL-O-07"], "solo-mode": ["POL-R-03"],
+    "ledger-retention": ["POL-D-08", "POL-E-25"], "audit-annotate": ["POL-E-26"], "addon-result": ["POL-E-25"], "litellm-sync": ["POL-E-25"],
+    "user-server-suspend": ["POL-O-19"], "user-server-resume": ["POL-O-19"], "account-restore": ["POL-R-15"], "account-status": ["POL-R-15"],
+    "server-audience": ["POL-R-15", "POL-E-01"], "account-kit-mode": ["POL-E-06"],
+    "upstream-credential-connect": ["POL-R-13", "POL-R-14"], "upstream-credential-disconnect": ["POL-R-13", "POL-D-03"],
+    "call-request": ["POL-I-10", "POL-E-20"], "call-explanation-view": ["POL-E-20"], "call-approve": ["POL-E-20", "POL-E-21"],
+    "call-reject": ["POL-E-20"], "call-revoke": ["POL-E-21"], "incident-created": ["POL-O-18"], "incident-supplement": ["POL-O-18"],
+    "incident-report": ["POL-O-18"], "disposal-reconciled": ["POL-D-09"], "disposal-integrity-failure": ["POL-D-09"],
+    "tunable-change": ["POL-E-16", "POL-E-17", "POL-E-23"], "tunable-reset": ["POL-E-16", "POL-E-17", "POL-E-23"],
+}
+
+
+def rule_basis() -> dict[str, list[str]]:
+    """Every runtime rule id -> the team policies it carries out (catalogue first, then RULE_BASIS)."""
+    out: dict[str, list[str]] = {}
+    for policy in catalog().get("policies") or []:
+        for rule in policy.get("runtime_rule_ids") or []:
+            out.setdefault(rule, []).append(policy["id"])
+    for rule, ids in RULE_BASIS.items():
+        out.setdefault(rule, ids)
+    return out
+
+
 def features() -> list[dict]:
     """The feature ledger: which product feature satisfies which policy, and how. Display only."""
     try:

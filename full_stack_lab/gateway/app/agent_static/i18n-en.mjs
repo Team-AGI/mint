@@ -3253,6 +3253,8 @@ export const EN = {
   "기한 14일 이내": "Due within 14 days",
   "긴급 중지": "Emergency stop",
   "긴급 중지 · {}": "Emergency stop · {1}",
+  "집행 규칙 {} ({})": "Enforcement rule {1} ({2})",
+  "근거 규정": "Governing policy",
   "{}: 관리형 엔드포인트 미등록": "{1}: no managed endpoint enrolled",
   "{}: 관리자 계정 · 관리형 엔드포인트 대상 아님": "{1}: administrator account · not subject to a managed endpoint",
   "{}: 간편 모드 엔드포인트 · PC의 직접 연결은 막지 않음": "{1}: simple-mode endpoint · direct connections from the PC are not blocked",
