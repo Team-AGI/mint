@@ -3777,7 +3777,7 @@ function policyFeaturesTab(p) {
     <h3>${lx(f, "name")} ${chip(...COVERAGE[e.coverage])}</h3>
     <p>${lx(e, "how")}</p>
     ${e.outside ? html`<p class="note warn"><b>제품 밖에서 할 일</b> ${lx(e, "outside")}</p>` : ""}
-    ${kv([["영역", f.area], ["적용 대상", FEATURE_APPLIES[f.applies] || f.applies], ["확인하는 곳", html`<a href="${f.where}">${f.where.replace("#/", "")}</a>`],
+    ${kv([["영역", f.area], ["적용 대상", FEATURE_APPLIES[f.applies] || f.applies], ["확인하는 곳", html`<a href="${f.where}">${PAGES.find((pg) => pg.id === f.where.slice(2).split("?")[0])?.label || f.where}</a>`],
       ["구현 위치", html`${(e.evidence || []).map((x) => html`<code>${x}</code> `)}`]])}</section>`)}</div>`;
 }
 
