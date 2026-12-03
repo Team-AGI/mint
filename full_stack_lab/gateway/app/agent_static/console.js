@@ -677,12 +677,12 @@ async function route() {
   if (moved && ["servers", "endpoints", "connections"].includes(id)) resetCoveragePaging();
   view.dataset.at = `${id}/${at.arg}`;
   try {
+    await loadFeatureLedger();
     const out = await ROUTES[id](at.arg, at.query.get("t") || "", at.query);
     if (seq !== routeSeq) return;
     view.innerHTML = String(out.html ?? out) + String(out.dock ?? "");
     applyWidths(view);
-    if (featureLedger) mountPageBasis(view, id, at.query.get("t") || "");
-    else loadFeatureLedger().then(() => { if (seq === routeSeq) mountPageBasis(view, id, at.query.get("t") || ""); });
+    mountPageBasis(view, id, at.query.get("t") || "");
     if (id === "intake") intakeRendered = String(out.html);
     charts.register(out.charts);
     charts.mountVisible(view);
