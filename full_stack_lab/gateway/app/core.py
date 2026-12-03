@@ -644,7 +644,14 @@ REGISTER_LOCK = asyncio.Lock()
 READ_VERBS = {"get", "list", "search", "read", "query", "find", "fetch", "describe", "show", "count", "lookup",
               "resolve", "view", "browse", "check", "inspect", "summarize", "summarise",
               # Local analysis that returns a view of the input without changing it (reverse engineering, diffing).
-              "decompile", "disassemble", "analyze", "analyse", "compare", "diff", "explain", "validate", "verify"}
+              "decompile", "disassemble", "analyze", "analyse", "compare", "diff", "explain", "validate", "verify",
+              # A question to a documentation or knowledge server returns an answer and changes nothing there.
+              "ask"}
+# Noun-first names that end in a view of something (directory_tree, project_metadata) read it, when no word
+# in the name writes.
+VIEW_NOUNS = {"tree", "info", "metadata", "status", "stats", "details", "summary", "schema", "structure", "contents", "overview"}
+WRITE_WORDS = {"create", "update", "set", "add", "write", "edit", "move", "rename", "put", "post", "send", "upload", "save",
+               "insert", "patch", "modify", "change", "replace", "import", "publish", "share", "invite", "grant", "run", "execute"}
 # Names that remove or destroy state rank with external send and execution when the server declares nothing.
 DELETE_VERBS = {"delete", "remove", "drop", "destroy", "purge", "erase", "wipe", "truncate"}
 
@@ -659,6 +666,8 @@ def suggested_action(annotations: dict | None, name: str = "") -> str:
             return "r"
         if first in DELETE_VERBS:
             return "x"
+        if len(words) > 1 and words[-1] in VIEW_NOUNS and not set(words) & (WRITE_WORDS | DELETE_VERBS):
+            return "r"
     return "r" if hints.get("readonlyhint") else "x" if hints.get("destructivehint") or hints.get("openworldhint") else "w"
 
 

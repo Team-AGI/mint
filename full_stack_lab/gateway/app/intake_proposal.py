@@ -79,6 +79,21 @@ def action(tool: dict) -> str:
     return suggested_action(tool.get("annotations"), tool.get("name") or "")
 
 
+SEND_WORDS = {"send", "post", "upload", "publish", "email", "mail", "webhook", "notify", "share", "tweet", "message", "sms"}
+
+
+def reaches_outside(tool: dict) -> bool:
+    """Whether a local tool can carry data off the PC: it says so (openWorldHint), it takes an address, or its name
+    sends. A tool that declares nothing is not assumed to; a local binary analyser is not an external transfer."""
+    hints = tool.get("annotations") or {}
+    world = hints.get("openWorldHint", hints.get("open_world_hint"))
+    if world is not None:
+        return bool(world)
+    from . import review  # review imports this module
+    words = {w.lower() for w in re.split(r"[_\-\s.]|(?<=[a-z])(?=[A-Z])", str(tool.get("name") or "")) if w}
+    return review.has_address_argument(tool.get("input_schema")) or bool(words & SEND_WORDS)
+
+
 def risk_input(row: dict, tools: list[dict]) -> dict:
     stated = row.get("risk_input") or {}
     text = json.dumps(tools, ensure_ascii=False).lower()
@@ -86,9 +101,7 @@ def risk_input(row: dict, tools: list[dict]) -> dict:
         "unique_id" if re.search(r"passport|ssn|주민등록|여권", text) else (
             "general" if re.search(r"email|phone|customer|person|이메일|고객|개인", text) else "none"))
     return {"data_class": stated.get("data_class", "important"), "personal_data": personal,
-            "external_transfer": row.get("intake_kind") == "remote-endpoint" or any(
-                (t.get("annotations") or {}).get("openWorldHint", (t.get("annotations") or {}).get("open_world_hint", True))
-                is not False for t in tools),
+            "external_transfer": row.get("intake_kind") == "remote-endpoint" or any(reaches_outside(t) for t in tools),
             "permission": max((action(t) for t in tools), key=lambda a: "rwx".index(a), default="x"),
             "users": 1, "autonomy": "autonomous"}
 

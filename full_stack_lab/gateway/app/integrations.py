@@ -84,6 +84,10 @@ def platform_of(device: dict, host: dict | None = None) -> str:
     return "linux" if "linux" in text else "other"
 
 
+# Local accounts a harness creates for its own sandbox (Codex on Windows), not people who could use MCP around the kit.
+HARNESS_SANDBOX_ACCOUNTS = {"CodexSandboxOffline", "CodexSandboxOnline"}
+
+
 def device_state(device: dict, now: datetime) -> dict:
     """The managed account's path, and every other path the same device leaves open."""
     host = host_report(device, now)
@@ -92,6 +96,8 @@ def device_state(device: dict, now: datetime) -> dict:
     age = (now - device["heartbeat_at"]).total_seconds() if device.get("heartbeat_at") else None
     bypass, unmanaged = [], []
     for account in (host or {}).get("other_accounts") or []:
+        if account.get("name") in HARNESS_SANDBOX_ACCOUNTS:
+            continue  # the managed user's own Codex runs its sandboxed commands as these; not another person's path
         groups = [str(g) for g in account.get("privileged_groups") or []]
         unmanaged.append({"name": account["name"], "uid": account.get("uid"), "privileged_groups": groups, "scope": "out_of_scope"})
         bypass.append(f"{account['name']}({','.join(groups)}) 통제 범위 밖" if groups else f"{account['name']} 통제 범위 밖")
@@ -170,6 +176,17 @@ def harness_item_state(device: dict | None, approved: bool, active: bool, status
     return state, f"하네스에서 비활성 · {evidence}", bypass
 
 
+def holder_gap(person: dict | None, has_device: bool) -> str:
+    """Why a person who may use a server is not confined to the gateway on their PC, in the person's actual terms."""
+    if person and person.get("ai_gateway_only"):
+        return "키트 없이 게이트웨이만 사용 · PC의 직접 연결은 막지 않음"
+    if has_device:
+        return "간편 모드 엔드포인트 · PC의 직접 연결은 막지 않음"
+    if person and person.get("role") == "admin":
+        return "관리자 계정 · 관리형 엔드포인트 대상 아님"
+    return "관리형 엔드포인트 미등록"
+
+
 async def snapshot() -> dict:
     now = datetime.now(UTC)
     raw_devices = await db.fetch_all(
@@ -177,7 +194,10 @@ async def snapshot() -> dict:
                             AND e.observed_at > now() - interval '24 hours') AS kernel_denials
              FROM endpoint_agents a WHERE a.agent_version<>'unregistered' OR a.device_epoch IS NOT NULL""")
     devices = {d["endpoint_id"]: device_state(d, now) for d in raw_devices}
-    people = await db.fetch_all("SELECT token, role, status, managed_required FROM principals WHERE status='active'")
+    people = await db.fetch_all("""SELECT token, user_id, display_name, role, status, managed_required, ai_gateway_only
+                                     FROM principals WHERE status='active'""")
+    name_of = {p["token"]: p["display_name"] or p["user_id"] or p["token"] for p in people}
+    person_of = {p["token"]: p for p in people}
     # The managed account is confined even when its device has other open accounts; those
     # accounts are listed as their own bypass reasons, not as "no managed device".
     enforced_owners = {d["owner"] for d in devices.values() if d["account_state"] == "endpoint_enforced"}
@@ -206,14 +226,15 @@ async def snapshot() -> dict:
         holders = sorted({p["token"] for p in people} if allowed is None or registry.ALL_PRINCIPALS in allowed else allowed)
         operating = server["status"] == "READY" and server["lifecycle"] == "OPERATING"
         # A server the Gateway refuses has no holders; direct use of the SaaS is `residual`.
-        bypass = [f"{p}: 관리형 엔드포인트 없음" for p in holders if p not in enforced_owners] if operating else []
-        bypass += sorted({f"{d['owner']}@{d['hostname']}: {b}" for d in devices.values()
+        bypass = [f"{name_of.get(p, p)}: {holder_gap(person_of.get(p), p in owners_with_device)}"
+                  for p in holders if p not in enforced_owners] if operating else []
+        bypass += sorted({f"{name_of.get(d['owner'], d['owner'])}@{d['hostname']}: {b}" for d in devices.values()
                           if operating and d["owner"] in holders for b in d["bypass"]})
         seen = traversal.get(server["id"]) or {}
         items.append({
             "class": "gateway_backend_connector" if provider else "gateway_mcp",
             "key": f"gateway:{server['id']}", "name": server["display_name"] or server["id"], "target": server["endpoint"],
-            "harness": None, "owner": ", ".join(holders) or "—", "device": None,
+            "harness": None, "owner": ", ".join(name_of.get(p, p) for p in holders) or "—", "device": None,
             "discovered_from": "서버 등록", "discovered_at": spec.get("registered_at"),
             "source": spec.get("source_url") or (f"도입 신청 {spec['intake_id']}" if spec.get("intake_id") else "검토 카탈로그"),
             "managed_by": "gateway", "enforced": True,

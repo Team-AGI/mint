@@ -265,7 +265,9 @@ async def self_test(opa_url):
         digest = canonical_hash({"policy_info_error": type(exc).__name__})
         results.append({"synthetic": True, "passed": False, "error": type(exc).__name__})
     previous = await db.fetch_one("SELECT passed FROM alert_self_tests WHERE policy_hash=%s ORDER BY id DESC LIMIT 1", (digest,))
+    last = await db.fetch_one("SELECT passed FROM alert_self_tests ORDER BY id DESC LIMIT 1")
     if previous and previous["passed"] and info and info["matches"]:
+        await _resolve_self_test_alerts()
         return
     try:
         if not info or not info["matches"]:
@@ -300,9 +302,17 @@ async def self_test(opa_url):
     passed = bool(results) and all(r["passed"] for r in results)
     await db.execute("INSERT INTO alert_self_tests(policy_hash,passed,results) VALUES (%s,%s,%s)",
                      (digest, passed, Jsonb(results)))
-    if not passed:
+    if passed:
+        await _resolve_self_test_alerts()
+    elif last is not None and not last["passed"]:
+        # Two failures in a row: one alone is the policy engine still loading a new bundle after an install or upgrade.
         await emit_alert("policy-self-test-failed", "self-test", digest,
                          {"policy_hash": digest, "results": results}, True)
+
+
+async def _resolve_self_test_alerts():
+    await db.execute("""UPDATE ops_alerts SET resolved_at=now(), resolved_reason='self-test-passed'
+                         WHERE kind='policy-self-test-failed' AND resolved_at IS NULL""")
 
 
 async def tick(opa_url):

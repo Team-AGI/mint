@@ -1745,14 +1745,17 @@ async function showServer(id) {
     ${s.status_reason ? html`<p class="note ${s.status !== "READY" ? "warn" : ""}">${s.status_reason}</p>` : ""}
     ${registration?.intake_id && s.lifecycle === "OPERATING" && s.status !== "DISABLED" ? html`<div data-rollout></div>` : ""}
     <details class="intake-options"><summary>자세히</summary>${kv([["ID", html`<code>${s.id}</code>`], ["게이트웨이 경로", html`<code>/mcp/${s.id}/</code>`],
-      ["패키지", html`<code>${s.source_ref || `${s.package}@${s.version}`}</code>`], ["원격 주소", html`<code>${s.endpoint}</code>`],
+      ["패키지", html`<code>${s.source_ref || `${s.package}@${s.version}`}</code>`],
+      String(s.endpoint || "").startsWith("local:") ? ["실행 위치", "직원 PC(로컬 실행)"] : ["원격 주소", html`<code>${s.endpoint}</code>`],
       ["공급자", s.supplier], ["라이선스", s.license], ["하위 시스템", downstreamText(s.downstream)],
       ...(intake?.internal_repo_url ? [["사내 저장소", html`<a href="${sameSite(intake.internal_repo_url)}" target="_blank" rel="noopener noreferrer">열기 ↗</a>`]] : []),
       ...(registration?.supplier_assurance ? assuranceRows(registration.supplier_assurance) : []),
-      ...(registration?.risk_assessment ? [["위험 등급", chip(...RISK_TIER[registration.risk_assessment.tier])],
+      ...(registration?.risk_assessment ? [["위험 등급", registration.risk_current?.tier && registration.risk_current.tier !== registration.risk_assessment.tier
+          ? html`${chip(...RISK_TIER[registration.risk_current.tier])}<span class="sub">${`승인한 도구 기준 · 도입 심사 때는 「${RISK_TIER[registration.risk_assessment.tier]?.[1] || registration.risk_assessment.tier}」(제안된 도구 전체 기준)`}</span>`
+          : chip(...RISK_TIER[registration.risk_assessment.tier])],
         ["처리 개인정보", RISK_CHOICES.personal_data[registration.risk_assessment.input.personal_data]],
-        ["외부 전송", registration.risk_assessment.input.external_transfer ? "있음" : "없음"],
-        ["실행 권한", RISK_CHOICES.permission[registration.risk_assessment.input.permission]],
+        ["외부 전송", approvedProfile(s, registration).external ? "있음" : "없음"],
+        ["실행 권한", RISK_CHOICES.permission[approvedProfile(s, registration).permission]],
         ["예상 사용자 수", `${registration.risk_assessment.input.users}명`],
         ["자율성", RISK_CHOICES.autonomy[registration.risk_assessment.input.autonomy]],
         ["승인자", (registration.risk_assessment.approvers || []).join(", ")],
@@ -1767,7 +1770,7 @@ async function showServer(id) {
         return html`<tr><td><code>${breakName(t.name)}</code>${registration?.tool_reviews?.[t.name]?.confirm ? html`<span class="sub">호출마다 본인 확인</span>` : ""}${registration?.tool_reviews?.[t.name]?.window_document_limit || registration?.tool_reviews?.[t.name]?.window_minutes ? html`<span class="sub">시간창 한도 ${registration.tool_reviews[t.name].window_document_limit ?? "기본"}건 / ${registration.tool_reviews[t.name].window_minutes ?? "기본"}분</span>` : ""}</td><td>${chip({ r: "allow", w: "alert", x: "block" }[t.action] || "", ACTION[t.action] || t.action)}</td>
         <td>${blocked ? chip("block", "차단") : !t.enabled ? (registration?.tools?.[t.name] ? chip("block", "범위 미심사") : chip("outline", "미승인")) : t.contract_ok ? chip("allow", "일치") : chip("alert", "불일치")}</td>
         <td>${lastUse}</td><td>${deadline}</td><td>${blocked ? chip("block", "사용 불가") : sunsetStatus}</td><td class="num">${registration?.intake_id && registration.tools?.[t.name] ? html`<div class="row-actions"><button class="btn sm ${blocked ? "" : "danger"}" type="button" data-act="tool-block" data-id="${s.id}" data-tool="${t.name}" data-blocked="${blocked ? "" : "1"}">${blocked ? "차단 해제" : "차단"}</button>${registration.tool_reviews?.[t.name] ? html`<button class="btn sm" type="button" data-act="tool-confirm" data-id="${s.id}" data-tool="${t.name}" data-confirm="${registration.tool_reviews[t.name].confirm ? "" : "1"}" title="호출마다 요청자 본인의 확인을 받습니다">${registration.tool_reviews[t.name].confirm ? "본인 확인 끄기" : "본인 확인 켜기"}</button>` : ""}${registration.tool_reviews?.[t.name] && t.action === "r" ? html`<button class="btn sm" type="button" data-act="tool-window" data-id="${s.id}" data-tool="${t.name}" data-limit="${registration.tool_reviews[t.name].window_document_limit ?? ""}" data-minutes="${registration.tool_reviews[t.name].window_minutes ?? ""}" title="한 사람이 정해진 시간 안에 이 도구로 받을 수 있는 문서 수">시간창 한도</button>` : ""}</div>` : registration?.intake_id && !blocked && s.lifecycle === "OPERATING" ? html`<div class="row-actions"><button class="btn sm" type="button" data-act="tool-approve" data-id="${s.id}" data-tool="${t.name}" data-action="${t.action}">승인</button></div>` : ""}</td></tr>`; })}</tbody></table>
-      ${registration ? scopeTable(registration.tools, registration.tool_reviews, registration.data_class, registration.intake_id ? s.id : null, registration.address_tools || [], false) : ""}</div>` },
+      ${registration ? scopeTable(registration.tools, registration.tool_reviews, registration.data_class, registration.intake_id ? s.id : null, registration.address_tools || [], false, !String(s.endpoint || "").startsWith("local:")) : ""}</div>` },
     ...(applied ? [{ key: "policies", label: "정책 점검표", body: scorecardPanel(applied) }] : featureLedger ? [{ key: "policies", label: "적용 정책", body: applicablePanel({ remote: s.deployment !== "local",
       actions: Object.values(registration?.tools || {}).length ? Object.values(registration.tools) : tools.map((t) => t.action) }) }] : []),
     { key: "audience", label: "사용 대상", body: html`<div class="stack">${kv([["대상", registration?.intake_id ? audienceText(registration.allowed_principals, registration.allowed_departments) : "—"]])}
@@ -2946,21 +2949,29 @@ function reviewRecords(events, r) {
   </div>`;
 }
 const destinationText = (list) => ((list || []).length ? list.join(", ") : "없음");
-function scopeTerms(item) {
+// What the approved tools can actually do, not what the whole proposal could: a server whose read tools alone were
+// approved has read permission, and only a remote server or a tool with an address can send outside.
+function approvedProfile(s, registration) {
+  const actions = Object.values(registration?.tools || {});
+  const permission = actions.includes("x") ? "x" : actions.includes("w") ? "w" : actions.length ? "r" : registration?.risk_assessment?.input?.permission;
+  const addressed = Object.values(registration?.tool_reviews || {}).some((r) => r?.destinations?.length || r?.open_addresses);
+  return { permission, external: (s.deployment === "provider" && !String(s.endpoint || "").startsWith("local:")) || addressed };
+}
+function scopeTerms(item, remote = true) {
   const terms = [item.inputs && `입력 ${item.inputs.join(", ") || "없음"}`, item.mask && "입력 민감정보 가림",
-    item.grade === "nonimportant" && `외부 전송 ${DATA_CLASS.nonimportant} 등급까지`,
+    item.grade === "nonimportant" && (remote || item.destinations?.length || item.open_addresses) && `외부 전송 ${DATA_CLASS.nonimportant} 등급까지`,
     item.accepts_from?.length && `중요정보 수신 ${item.accepts_from.join(", ")}`, item.consent && "사용자 동의", item.confirm && "호출마다 본인 확인",
     item.high_impact && `중대 영향 · ${(item.impact_domains || []).map((d) => IMPACT_DOMAIN[d] || "—").join(" · ")}`].filter(Boolean);
   return terms.length ? html`<div class="pill-list">${terms.map((t) => chip("plain", t))}</div>` : NONE;
 }
-function scopeTable(tools, reviews, dataClass, serverId = null, addressTools = [], showClass = true) {
+function scopeTable(tools, reviews, dataClass, serverId = null, addressTools = [], showClass = true, remote = true) {
   const names = Object.keys(tools || {});
   if (!names.length) return empty("범위 없음");
   return html`${dataClass && showClass ? kv([["데이터 등급", DATA_CLASS[dataClass] || dataClass]]) : ""}
     <table class="data"><thead><tr><th>도구</th><th>행위</th><th>목적</th><th>자산</th><th>외부 목적지</th><th>조건</th></tr></thead><tbody>
     ${names.map((name) => { const item = reviews?.[name]; return html`<tr><td><code>${breakName(name)}</code></td>
       <td>${chip({ r: "allow", w: "alert", x: "block" }[tools[name]] || "", ACTION[tools[name]] || tools[name])}</td>
-      ${item ? html`<td>${item.purpose}</td><td>${item.asset}</td><td>${destinationText(item.destinations)}</td><td>${scopeTerms(item)}
+      ${item ? html`<td>${item.purpose}</td><td>${item.asset}</td><td>${destinationText(item.destinations)}</td><td>${scopeTerms(item, remote)}
         ${serverId ? html`<button class="btn sm" data-act="impact-scope" data-id="${serverId}" data-tool="${name}">중대 영향 심사</button>` : ""}
         ${serverId && addressTools.includes(name) ? html`<button class="btn sm" data-act="destination-scope" data-id="${serverId}" data-tool="${name}">허용 주소</button>` : ""}</td>`
         : html`<td colspan="4">${chip("block", "범위 미심사")}</td>`}</tr>`; })}</tbody></table>

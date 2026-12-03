@@ -557,6 +557,7 @@ async def registry_view(user: dict = Depends(admin_caller)) -> dict:
                                   | {"address_tools": sorted(name for name, constraint in (spec.get("parameter_constraints") or {}).items()
                                                              if review.pinned_addresses(constraint))}
                                   | {"risk_review": risk_tier.legacy_review(spec, doc.get("risk_tier_grace_started_at"))}
+                                  | {"risk_current": approved_risk(spec)}
                               for sid, spec in console.items() if sid not in registry.reviewed_servers()}}
 
 
@@ -846,6 +847,22 @@ async def policy_features(user: dict = Depends(admin_caller)) -> dict:
     return {"features": organization_policy.features(),
             "policies": {p["id"]: {"title": p.get("title"), "title_en": p.get("title_en"), "stage": p.get("stage"),
                                    "rules": p.get("runtime_rule_ids") or []} for p in policies}}
+
+
+def approved_risk(spec: dict) -> dict | None:
+    """The risk tier of what was actually approved. The stored assessment rated every proposed tool and stays as
+    the approval record; a server whose read tools alone were approved has read permission, and only a remote
+    server or a tool with an address can send data outside."""
+    stated = (spec.get("risk_assessment") or {}).get("input")
+    actions = set((spec.get("tools") or {}).values())
+    if not isinstance(stated, dict) or not actions:
+        return None
+    remote = not spec.get("local") and str(spec.get("endpoint") or "").startswith("https://")
+    addressed = any((r or {}).get("destinations") or (r or {}).get("open_addresses") for r in (spec.get("tool_reviews") or {}).values())
+    current = {**stated, "permission": "x" if "x" in actions else "w" if "w" in actions else "r",
+               "external_transfer": bool(remote or addressed)}
+    assessed = risk_tier.assess(current)
+    return {"input": current, "tier": assessed.get("tier"), "status": assessed.get("status")}
 
 
 @app.get("/api/policy/scorecards")
