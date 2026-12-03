@@ -596,16 +596,16 @@ async function loadFeatureLedger() {
   if (featureLedger || !viewer.admin) return featureLedger;
   const data = await gw("policy/features").catch(() => null);
   if (!data) return null;
-  const byPolicy = new Map(), byWhere = new Map();
+  const byPolicy = new Map(), byWhere = new Map(), byPage = new Map();
   const add = (map, key, value) => { if (!map.has(key)) map.set(key, []); map.get(key).push(value); };
   for (const f of data.features || []) {
     for (const [pid, entry] of Object.entries(f.policies || {})) {
       add(byPolicy, pid, { feature: f, entry });
       add(byWhere, f.where, pid);
-      if (f.where.includes("?")) add(byWhere, f.where.split("?")[0], pid);
+      add(byPage, f.where.split("?")[0], pid);
     }
   }
-  featureLedger = { ...data, byPolicy, byWhere };
+  featureLedger = { ...data, byPolicy, byWhere, byPage };
   return featureLedger;
 }
 const policyCoverage = (pid) => (featureLedger?.byPolicy.get(pid) || []).reduce((best, x) =>
@@ -613,8 +613,10 @@ const policyCoverage = (pid) => (featureLedger?.byPolicy.get(pid) || []).reduce(
 const policyHref = (id) => `#/policy?${new URLSearchParams({ detail_kind: "organization-policy", detail_id: id })}`;
 const policyTitle = (id) => { const p = featureLedger?.policies?.[id]; return p ? policyText(p, "title") || "" : ""; };
 const lx = (obj, key) => (lang() === "en" && obj?.[`${key}_en`]) || obj?.[key] || "";
+const STAGE_RANK = { I: 0, R: 1, E: 2, O: 3, D: 4 };
+const byPolicyId = (a, b) => (STAGE_RANK[a[4]] ?? 9) - (STAGE_RANK[b[4]] ?? 9) || a.localeCompare(b);
 const basisLine = (ids, label = "근거 정책", limit = 8) => {
-  const list = [...new Set(ids)].sort();
+  const list = [...new Set(ids)].sort(byPolicyId);
   if (!list.length) return "";
   return html`<div class="basis-line"><span class="basis-label">${label}</span>${list.slice(0, limit).map((id) =>
     html`<a class="basis-chip" href="${policyHref(id)}" title="${policyTitle(id)}">${id}</a>`)}${list.length > limit
@@ -628,7 +630,7 @@ const SIGNAL_BASIS = { DRIFT: ["POL-O-01", "POL-O-09"], DISABLED: ["POL-O-19"], 
 const signalTitle = (key) => (SIGNAL_BASIS[key] || []).map((id) => `${id} ${policyTitle(id)}`.trim()).join(" · ");
 function mountPageBasis(view, page, tab) {
   if (!featureLedger || page === "policy") return;
-  const ids = featureLedger.byWhere.get(`#/${page}${tab ? `?t=${tab}` : ""}`) || featureLedger.byWhere.get(`#/${page}`) || [];
+  const ids = featureLedger.byWhere.get(`#/${page}${tab ? `?t=${tab}` : ""}`) || featureLedger.byWhere.get(`#/${page}`) || featureLedger.byPage.get(`#/${page}`) || [];
   const at = view.querySelector(".page-head");
   if (at && ids.length && !view.querySelector(".page-basis")) at.insertAdjacentHTML("afterend", String(html`<div class="page-basis">${basisLine(ids, "이 화면의 근거 정책")}</div>`));
 }
@@ -3747,7 +3749,7 @@ function applicablePolicies({ remote, actions = [] }) {
       if (!prev || COVERAGE_RANK[e.coverage] < COVERAGE_RANK[prev.entry.coverage]) out.set(pid, { feature: f, entry: e });
     }
   }
-  return [...out.entries()].sort(([a], [b]) => a.localeCompare(b));
+  return [...out.entries()].sort(([a], [b]) => byPolicyId(a, b));
 }
 function applicablePanel(target, applied = null) {
   if (!featureLedger?.features?.length) return empty("정책 기능 대장을 불러오지 못했습니다.");
@@ -3757,7 +3759,8 @@ function applicablePanel(target, applied = null) {
     const rules = [pid, ...(featureLedger.policies?.[pid]?.rules || [])];
     return rules.reduce((sum, r) => { const a = applied?.rules?.[r]; return a ? { n: sum.n + a.n, blocked: sum.blocked + a.blocked } : sum; }, { n: 0, blocked: 0 });
   };
-  const areas = [...new Set(rows.map(([, x]) => x.feature.area))];
+  const order = ["도입 심사", "등록·연결", "호출 통제", "변경 관리", "기록·경보", "종료·폐기"];
+  const areas = [...new Set(rows.map(([, x]) => x.feature.area))].sort((a, b) => (order.indexOf(a) + 99) % 99 - (order.indexOf(b) + 99) % 99);
   return html`<div class="stack"><p class="coverage-lead">${`이 MCP에 적용되는 정책은 ${rows.length}개입니다. 자동 집행 ${counts.enforced}개, 기록·확인 ${counts.recorded}개, 제품 밖 조치가 함께 필요한 정책 ${counts.partial}개입니다.`}</p>
     <table class="data applicable-table"><thead><tr><th>정책</th><th>충족 기능</th><th>방식</th>${applied ? html`<th class="num">최근 ${applied.days}일 판정</th>` : ""}</tr></thead>
     ${areas.map((area) => html`<tbody><tr class="group-row"><th colspan="${applied ? 4 : 3}" scope="colgroup">${area}</th></tr>
@@ -3785,7 +3788,7 @@ function coverageTab(policies) {
   const enforced = count("enforced"), recorded = count("recorded"), partial = count("partial");
   const outside = [];
   for (const f of featureLedger.features) for (const [pid, e] of Object.entries(f.policies || {})) if (e.outside) outside.push({ pid, f, e });
-  outside.sort((a, b) => a.pid.localeCompare(b.pid));
+  outside.sort((a, b) => byPolicyId(a.pid, b.pid));
   return html`<div class="stack">
     ${panel("정책 충족 현황", html`<p class="coverage-lead">${`조직 보안 정책 ${ids.length}개 중 ${enforced}개는 제품이 자동으로 집행하고, ${recorded}개는 제품에서 확인하고 기록하며, ${partial}개는 제품 밖 조치가 함께 필요합니다.`}</p>
       ${none ? html`<p class="muted small">${`제품 기능이 정리되지 않은 정책은 ${none}개입니다.`}</p>` : ""}
@@ -3793,7 +3796,7 @@ function coverageTab(policies) {
         { label: "일부 · 제품 밖 조치", value: partial, tone: "alert" }, ...(none ? [{ label: "기능 없음", value: none, tone: "outline" }] : [])])}`)}
     ${panel("기능별 충족 정책", html`<table class="data coverage-table"><thead><tr><th>기능</th><th>영역</th><th>적용 대상</th><th>충족 정책</th></tr></thead><tbody>
       ${featureLedger.features.map((f) => html`<tr><td><b>${lx(f, "name")}</b><span class="sub">${lx(f, "summary")}</span></td><td class="nowrap">${f.area}</td><td class="small">${FEATURE_APPLIES[f.applies] || f.applies}</td>
-        <td><span class="policy-chips">${Object.entries(f.policies || {}).sort(([a], [b]) => a.localeCompare(b)).map(([pid, e]) =>
+        <td><span class="policy-chips">${Object.entries(f.policies || {}).sort(([a], [b]) => byPolicyId(a, b)).map(([pid, e]) =>
           html`<button class="policy-chip ${COVERAGE[e.coverage][0]}" type="button" data-act="organization-policy" data-id="${pid}" title="${policyTitle(pid)} · ${COVERAGE[e.coverage][1]}">${pid}</button>`)}</span></td></tr>`)}
       </tbody></table>`, { flush: true })}
     ${outside.length ? panel("제품 밖에서 할 일", html`<table class="data"><thead><tr><th>정책</th><th>제품이 하는 일</th><th>제품 밖에서 할 일</th></tr></thead><tbody>
