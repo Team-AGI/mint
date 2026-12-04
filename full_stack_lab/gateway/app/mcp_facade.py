@@ -37,9 +37,10 @@ from .core import execute_call, response_disposition
 SEPARATOR = "__"
 logger = logging.getLogger(__name__)
 STDIO_PRINCIPAL = os.getenv("GATEWAY_STDIO_PRINCIPAL", "")
-# A call that needs an administrator stays open this long; approved in time, it runs and answers in place.
-# The managed Codex config gives gateway tools 300 s, Claude Code waits longer; 0 turns the hold off.
-APPROVAL_HOLD_SECONDS = float(os.getenv("APPROVAL_HOLD_SECONDS", "120"))
+# A call that needs an administrator answers at once with the approval id; the agent asks again once approved.
+# A positive value keeps the call open that long and runs it in place when approved in time. Set it only below every
+# harness's tool timeout: a hold as long as the client's read timeout ends the call with no answer at all (L7).
+APPROVAL_HOLD_SECONDS = float(os.getenv("APPROVAL_HOLD_SECONDS", "0"))
 
 
 async def _await_approval(approval_id: str, seconds: float) -> str | None:
