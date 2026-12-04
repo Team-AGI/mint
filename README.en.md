@@ -8,23 +8,28 @@ MCP Governance Gateway
 
 [한국어](README.md) · English
 
-![Version](https://img.shields.io/badge/version-1.0.11-1f4287)
+![Version](https://img.shields.io/badge/version-1.1.0-1f4287)
 ![MCP](https://img.shields.io/badge/MCP-2025--11--25-1f4287)
 ![Docker](https://img.shields.io/badge/install-Docker%20Compose-2496ED?logo=docker&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-1f4287)
 
 </div>
 
-MINT is a governance solution that manages MCP servers for AI agents within a company, from onboarding to disposal.
-After reviewing and approving the MCP servers employees request, it applies them to the connection settings on employee PCs, and decides on and records every tool call before it runs.
-When use ends, MINT blocks the connection and keeps the credential revocation results together with their evidence.
+MINT is a governance gateway that manages the MCP servers used by a company's AI agents, from onboarding to disposal.
+It scans and approves the MCP servers employees request, deploys them to the AI agent settings on employee PCs, and decides on and records every tool call against the organization's security policies before it runs.
 
-Security teams can see in the console who uses which MCP server for what purpose, and employees can use approved MCP servers right away without extra setup.
-MINT currently supports only Claude Code and Codex CLI.
+Every decision and record carries the number and title of the security policy behind it.
+Because MINT keeps a ledger of which policies each feature fulfils, security teams can tell which of the organization's 90 policies the product enforces on its own and which need measures outside the product.
+For each MCP server, a checklist and a score show how the applicable policies are being met.
+
+MINT supports the Claude Code and Codex CLI AI coding agents.
 
 <p align="center">
-  <img src="assets/architecture.png" alt="MINT overall architecture" width="100%">
+  <img src="assets/architecture.png" alt="MINT standalone architecture" width="100%">
 </p>
+
+In the diagram, white tiles are open-source components bundled with MINT, black line icons are MINT features, orange boxes are data and settings, and logo-only items are external products and services.
+Blue lines are MCP calls, black lines are management and reporting, grey dashed lines are direct AI service connections, and purple dashed lines are model requests. The diagram labels are in Korean.
 
 ## Contents
 
@@ -38,170 +43,186 @@ MINT currently supports only Claude Code and Codex CLI.
 
 ## Key features
 
-MINT supports MCP servers in the order they are used, from the onboarding request through deployment, tool use, call records, and termination and disposal.
+MINT follows an MCP server through its life: onboarding request, verification, approval and deployment, call decisions, records, and termination and disposal.
 
-### 1. MCP onboarding request and approval
+### 1. Onboarding request and verification
 
-Employees request the MCP server they need on the Onboarding screen of the console, stating the purpose and the data classification involved.
-In the case of a remote MCP server, MINT summarizes the tools it provides and their terms of use in a report. In the case of an MCP server delivered as source code, the report contains the supply-chain check results for a pinned version.
+Employees request the MCP server they need, with its purpose, from My MCP › New request in the console or with the `mint request` command in a terminal.
+For a remote MCP server, MINT collects the tools it offers and its terms of use. For an MCP server installed from source, it scans the supply chain of a pinned commit.
 
-Administrators review the report and approve it, setting which tools may be used, by whom, and until when.
-By default, an administrator who is not the requester approves, so no single person both requests and approves.
+| Check | What it does |
+| --- | --- |
+| Supply chain scan | Syft (components), Trivy (vulnerabilities), Semgrep (code patterns), Gitleaks (secrets) |
+| Package reputation and malware check | GuardDog malware detection, OSV malicious package records, deps.dev reputation (first release, deprecation, attestations, OpenSSF Scorecard) |
+| Supplier reputation | Checks the official MCP registry listing and publisher, the TLS certificate, the domain registration date and the GitHub publisher, and rates the supplier high, medium, low or unknown |
+| Onboarding checklist | Shows, for each organization policy that applies to the request, whether it is met, needs review or is not met |
+
+A remote MCP server that an administrator has pre-approved can be used right away under provisional approval only when its supplier reputation is high and its tool descriptions pass inspection. It then goes through regular review.
+
+### 2. Approval and deployment
+
+In Intake review, the administrator checks the scan results and approves the request with the tools to allow, who may use them (everyone, departments or employees) and an expiry date.
+By default an administrator other than the requester approves, so no one person both requests and approves.
+When a department is the audience, joiners, leavers and suspended accounts are reflected automatically.
+
+Approved MCP servers reach the managed settings of Claude Code and Codex CLI through the MINT kit installed on employee PCs.
+Employees never enter MCP server addresses or credentials; the gateway keeps the credentials needed to use each MCP server.
+The kit runs approved local MCP servers on the employee PC and blocks local MCP servers that were not approved.
+
+### 3. Call decisions and response protection
+
+Before a tool call that passes through the gateway runs, MINT checks the user, the tool's action (read, write, or delete/send/execute), the input, organization policies and usage consent, and decides `Allow`, `Alert`, `Restricted run`, `Pending approval` or `Block`.
+A call pending approval gets its approval request number at once; once an administrator approves, the same request sent again goes through every check again and runs.
+
+When the tool definitions of a remote MCP server change materially from what was approved, the affected tools are blocked until an administrator reviews the new definitions and re-approves them tool by tool.
+Personal or secret information found in a response is masked before it is returned, and responses that cannot be returned safely are withheld.
+
+### 4. Records and policy basis
+
+Every decision and result is appended to the audit ledger in order. The ledger blocks ordinary edits and deletion, and changes to it can be detected.
+A call's detail view opens with the organization policies behind the decision and the enforcement rule that applied; selecting a policy number shows the policy's content, rationale and code.
 
 <p align="center">
-  <img src="assets/screenshots/onboarding-light.jpg" alt="MCP onboarding request screen" width="90%">
+  <img src="assets/screenshots/call-detail-light.jpg" alt="Call detail with the policy basis at the top" width="62%">
 </p>
 
-### 2. Deployment to employee PCs
+Alerts gather in Home › To do and in the Alerts tab of Calls & audit, and are delivered to the configured recipient.
+When the recipient is a Slack incoming webhook, MINT also sends review requests for onboarding requests, call approvals and definition changes.
+Decision, approval and alert events go to your SIEM in OCSF 1.4 format, with optional pseudonymization of user and device identifiers.
 
-Approved MCP servers are applied to the managed settings of Claude Code and Codex CLI through the MINT kit installed on employee PCs.
-Employees do not need to enter MCP server addresses or credentials themselves. The gateway keeps the credentials needed for each MCP server separately and does not hand them to employees.
+### 5. Policy coverage and checklists
 
-Administrators can change who may use each MCP server, or suspend it immediately, on the AI connection management screen.
-On Windows and Linux, employees can use the `mint` command in a terminal to check the connection status, the MCP servers available to them, and their own call records, and to request a new MCP server.
-
-### 3. Tool usage consent
-
-For tools that require consent, employees review the purpose, the information they will enter, and the external destinations that information goes to before first use, and then decide whether to consent.
-Consents and their expiry dates can be reviewed and changed on the Tool usage consent screen.
-
-### 4. Call decisions and response protection
-
-Every tool call that passes through the gateway is checked before it runs against the user, the tool type, the input, organization policy, and usage consent, and is decided as `allow`, `alert`, `restrict`, `pending approval`, or `block`.
-For calls pending approval, an administrator reviews the details on the Dashboard and decides whether to run them.
-
-When personal or secret information is found in a response, that part is masked before the response is returned. Responses that cannot be returned are withheld.
-If the checks before execution cannot be completed, the call is blocked. If the response check after execution cannot be completed, the response is withheld.
-
-### 5. Call records and security monitoring
-
-Every decision and execution result is recorded in order in the audit record. The audit record prevents ordinary edits and deletions, and changes to it can be detected.
-Employees can search their own calls and administrators can search all calls in the organization, viewing the decision result, the tool actually executed, and the response handling separately. Administrators can export the results as audit evidence.
-Administrators can select the trace ID in a call's details to see each processing step the call went through in the gateway and how long each step took.
-
-The Security monitoring screen shows alerts, incident report evidence, and the status of the SIEM integration.
-When an unapproved MCP setting is found on an employee PC, an alert is raised, and the alert details link straight to the related screen.
+Policy › Coverage shows how the organization's 90 security policies split into those the product enforces automatically (48), those it checks and records (3), and those that also need measures outside the product (39), and calculates coverage for standards such as the OWASP MCP Top 10, ISMS-P and the MCP specification.
 
 <p align="center">
-  <img src="assets/screenshots/call-records-light.jpg" alt="Call logs screen" width="90%">
+  <img src="assets/screenshots/policy-coverage-light.jpg" alt="Policy coverage" width="90%">
+</p>
+
+The MCP server list shows each server's policy score and risk level, and the policy checklist in the server detail shows the status of each policy and its daily trend.
+
+<p align="center">
+  <img src="assets/screenshots/servers-light.jpg" alt="MCP server list with policy scores" width="90%">
 </p>
 
 ### 6. Termination and disposal
 
-To stop using an MCP server, the Termination and disposal screen blocks calls to that MCP server and lists the credentials and settings to revoke.
-After completing revocation and collecting evidence, the administrator records the termination verdict and checks any remaining follow-up actions.
+To end the use of an MCP server, the administrator blocks its calls from the Termination & disposal tab of MCP servers and reviews the credentials and settings to revoke.
+After the revocation and evidence collection, the administrator records the termination result, and the disposed server stays on a signed disposal list.
 
-See [Console screenshots (Korean)](docs/user-guide/screenshots.md) for the actual console screens.
+The console screens are shown in [Screen tour](docs/user-guide/screenshots.md).
 
 ## Supported environments
 
-| AI coding agent | Status |
+| AI coding agent | Support |
 | --- | --- |
 | Claude Code | Supported |
-| Codex CLI | Supported |
+| Codex CLI | Supported (the Codex desktop app follows the same managed settings) |
+| Claude desktop app | Gateway servers are not provided. On Windows, local MCP servers added directly and desktop extensions are blocked |
 
-| Employee PC operating system | Installation | Status |
+| Employee PC OS | Installation | Support |
 | --- | --- | --- |
 | Windows 11 (x64) | Run the installer, approve User Account Control (UAC) once | Supported |
 | Linux (Ubuntu 20.04 or later, x86-64, Python 3.8 or later) | Run the executable, enter the administrator password once | Supported |
 | macOS | Run one command, enter the administrator password once | In testing |
 
-| Gateway host | Requirements |
+| Gateway host | Requirement |
 | --- | --- |
-| Operating system | Linux x86_64 |
+| OS | Linux x86_64 |
 | Software | Docker Engine 24 or later, Docker Compose v2, git, openssl, python3 |
-| Docker | MINT needs its own Docker environment. Do not share the same Docker with MCP runtimes of other services. |
-| Recommended resources | 4 vCPU, 16 GB memory, 40 GB disk |
-| Network | One internal IPv4 address reachable from employee PCs, and internet access for installation and onboarding checks |
-| Ports | 443 (console, MCP connections, sign-in), 3128 (model API connections from AI coding agents) |
+| Docker | MINT needs its own Docker environment. Do not share it with MCP runtimes of other services. |
+| Recommended | 4 vCPU, 16 GB memory, 40 GB disk |
+| Network | One internal IPv4 address reachable from employee PCs, and internet access for installation and onboarding scans |
+| Ports | 443 (console, MCP connections, sign-in), 3128 (model API connections of AI coding agents) |
 
 ## Getting started
 
 ### 1. Install the gateway
 
-Run the following on the Linux machine that will serve as the gateway.
+Run the following on the Linux host that will act as the gateway.
 
 ```bash
-git clone --branch v1.0.11 https://github.com/MCP-governance/mint.git
+git clone --branch v1.1.0 https://github.com/Team-AGI/mint.git
 cd mint/deploy
 ./install.sh --bind <internal IPv4>
 ```
 
-When installation finishes, the required settings and keys are created automatically, and the root certificate for console access is saved to `deploy/ca/root.crt`.
-For installation options such as a DNS name or a trusted certificate, see [Gateway installation and operations (Korean)](deploy/README.md).
+Installation creates the required settings and keys, and saves the root certificate for console access to `deploy/ca/root.crt`.
+For options such as a domain name or a public certificate, see [Gateway installation and operations](deploy/README.md).
 
-### 2. Sign in to the console
+### 2. Open the console
 
-1. Register the root certificate `deploy/ca/root.crt` on the administrator PC. Before registering, obtain the fingerprint in `deploy/ca/root.sha256` through a separate channel and confirm it matches.
-2. Open `https://<internal IPv4>/` in a browser and sign in as the administrator `root`.
-3. The initial password is in `deploy/initial-admin-password`. After signing in, change it right away with Change password at the top of the console.
-4. On the User management screen, add the administrator accounts that will share approvals, and the employee accounts.
+1. Register the root certificate `deploy/ca/root.crt` on the administrator PC. Before registering it, obtain the fingerprint in `deploy/ca/root.sha256` through a separate channel and check that it matches.
+2. Open `https://<internal IPv4>/` in a browser and sign in as `root`.
+3. The initial password is in `deploy/initial-admin-password`. Change it right after signing in, from Change password at the top of the console.
+4. In User, add the administrator accounts that will share approvals and the employee accounts.
 
 ### 3. Connect employee PCs
 
-Employees sign in to the console, download the installer for their operating system from the PC connection setup screen, run it, and sign in with their MINT account.
-The gateway address and certificate information are built into the installer, so nothing needs to be entered. Claude Code or Codex CLI and a model account are prepared separately, and the MINT sign-in and the model sign-in are done separately.
+Employees sign in to the console, download the installer for their OS from PC connection setup, run it and sign in with their MINT account.
+The gateway address and certificate are built into the installer. Claude Code or Codex CLI and a model account are prepared separately, and employees sign in to MINT and to the model separately.
 
-| Operating system | Installer | How to run |
+| OS | Installer | How to run |
 | --- | --- | --- |
-| Windows | `mcp-managed-setup-windows.exe` | Run the file and approve User Account Control once. If Windows shows an "Unknown publisher" warning, choose Run once more. |
+| Windows | `mcp-managed-setup-windows.exe` | Run it and approve User Account Control once. If an "Unknown publisher" warning appears, choose to run it once more. |
 | Linux | `mcp-managed-setup-linux` | Paste the command shown in the console into a terminal and enter the administrator password once. |
-| macOS | `mcp-connect-macos.command` | Run the command shown in the console in a terminal and enter the administrator password once. Run it within 5 minutes of downloading. If it expires or fails, download a new file from the console. |
+| macOS | `mcp-connect-macos.command` | Run the command shown in the console in a terminal and enter the administrator password once. Run it within 5 minutes of downloading; if it has expired or fails, download a new file from the console. |
 
-Windows and Linux install in simple mode by default, and once the installation check passes the PC can be used right away, depending on organization settings.
-If stronger control is needed, choose isolated account mode in PC connection setup. PCs installed in isolated account mode and macOS PCs can be used after an administrator activates them on the Endpoint management screen.
-For what gets installed and how to remove it, see the [Employee PC kit guide (Korean)](endpoint-agent/README.md).
+Windows and Linux install in simple mode by default, and the PC can be used as soon as the installation check passes, depending on organization settings.
+For stronger control, choose isolated account mode in PC connection setup. PCs installed in isolated account mode, and macOS PCs, can be used after an administrator activates them from Home › To do or Endpoint.
+Employees use the `mint` command in a terminal to check their connection, approved MCP servers and their own call records, and to request new MCP servers. Common commands are in [Quick use](docs/user-guide/quick-use.md).
 
 ## Operations
 
-Administrators handle most operations in the web console.
+Administrators handle most operations in the web console. The console menu is grouped into Home, Record, MCP, People & endpoints, Control and Manage.
 
-| What you want to do | Console menu |
+| Task | Console menu |
 | --- | --- |
-| Check to-do items and decision status, approve pending calls | Dashboard |
-| Review and approve MCP onboarding requests | Adoption management (employees use Onboarding) |
-| Set who may use each MCP server and suspend it, control built-in features and connectors | AI connection management |
-| Search calls and export audit evidence | Call logs |
-| See a call's processing steps and timing | Trace ID in Call logs (trace screen) |
-| Check alerts, incident reports, SIEM integration | Security monitoring |
-| Review the security policies in effect | Security management policies |
-| Add accounts, suspend use, handle sign-up requests, reset passwords | User management |
-| Activate employee PCs and check their status | Endpoint management |
-| End usage relationships and review revocation evidence | Termination and disposal |
-| Download employee PC installers | PC connection setup |
+| To-do items (onboarding requests, call approvals, definition changes, sign-up requests, alerts) and status | Home |
+| Search calls, review alerts, export audit evidence and OCSF events | Record › Calls & audit |
+| Review and approve onboarding requests, manage the provisional approval list | MCP › Intake review |
+| Per-server audience and tools, policy checklist, definition change review, emergency stop, termination and disposal | MCP › MCP servers |
+| Add accounts, suspend use, set gateway-only use without the kit | People & endpoints › User |
+| Activate or isolate employee PCs and check their status | People & endpoints › Endpoint |
+| Policy content, rationale and code, coverage, exceptions, adjustable values | Control › Policy |
+| Unregistered MCP, built-in features and connectors, stored credentials | Control › Connection control |
+| Enforcement mode, provisional approval, alert recipients, retention, system status, SSO | Manage › Settings |
 
-Gateway status checks, backup and restore, upgrades, and the LiteLLM integration are handled with the `deploy/mint.sh` command on the gateway host.
-If the console cannot be reached, run `./mint.sh status` in `deploy/` to check status and `./mint.sh logs gateway` to check logs. The administrator password can be reset with `./mint.sh set-password root`.
-The full command list is in [Gateway installation and operations (Korean)](deploy/README.md).
+Employees use My MCP for requests and usage consent, My calls for their own call records, and PC connection setup for installers.
+
+Gateway status, backup and restore, upgrades and the LiteLLM integration are handled with `deploy/mint.sh` on the gateway host.
+If the console is unreachable, run `./mint.sh status` and `./mint.sh logs gateway` in `deploy/`, and reset the administrator password with `./mint.sh set-password root`.
+The full command list is in [Gateway installation and operations](deploy/README.md).
 
 ## Before you adopt MINT
 
-| Topic | Details |
+| Item | Details |
 | --- | --- |
-| Scope of control | MINT manages calls that pass through the gateway. PCs without the kit, unmanaged accounts, and built-in connectors of AI services are shown in the console with their control status, and must be controlled together with PC, network, and AI service settings. |
-| Simple mode | It installs in the employee account and is easy to use, but it does not stop other programs on the PC from connecting outside without going through the gateway. If there is no PC security solution such as EDR or DLP, isolated account mode is recommended. |
-| Approval | By default, an administrator other than the requester approves. An organization with only one administrator can set `ROOT_SOLO_APPROVAL` to `1` in `deploy/.env` so that the top-level administrator root can approve its own requests. Such approvals are marked separately in the audit record. |
-| Trace screen | Trace data is a temporary record for investigating performance and failures, and is cleared when the gateway restarts. The audit record is the official record. Organizations with their own trace collector can change where traces are sent in the settings. |
-| Termination verdict | The termination result is judged from the evidence collected and submitted. MINT does not directly verify that the MCP service provider actually revoked the credentials. |
+| Scope | MINT governs calls that pass through the gateway. PCs without the kit, unmanaged accounts and built-in AI service connectors are shown in the console with their control status; actual control also depends on PC, network and AI service settings. |
+| Policy coverage | 39 of the 90 organization policies also need measures outside the product (training, contracts, network settings and so on). Policy › Coverage lists what each policy needs. |
+| Simple mode | Installed in the employee's own account for ease of use, but it does not stop other programs on the PC from connecting out without the gateway. If there is no EDR or DLP on PCs, isolated account mode is recommended. |
+| Gateway only | Employees set to use the gateway without the kit do not get kit controls such as blocking unregistered MCP servers and managed settings. The console shows which controls are missing. |
+| Approvals | By default, an administrator other than the requester approves. An organization with a single administrator can set `ROOT_SOLO_APPROVAL` to `1` in `deploy/.env` so that root can approve its own requests; such approvals are marked separately in the audit ledger. |
+| Call approvals | A call that needs administrator approval returns its approval request number at once. To keep the call open and run it as soon as it is approved, set `APPROVAL_HOLD_SECONDS` to a number of seconds shorter than every AI agent's tool timeout. |
+| Tracing | Trace data is a temporary record for performance and troubleshooting and is cleared when the gateway restarts. The audit ledger is the official record. |
+| Termination results | Termination results are judged from the evidence collected and submitted. MINT does not directly verify that the MCP service provider has actually revoked credentials. |
 
 ## Documentation
-
-The guides below are written in Korean.
 
 | Document | Contents |
 | --- | --- |
 | [User guide](docs/user-guide/README.md) | Getting started, how to use each feature, and troubleshooting for employees and administrators |
-| [Console screenshots](docs/user-guide/screenshots.md) | Actual console screens |
-| [Gateway installation and operations](deploy/README.md) | Installation options, console certificate, operation commands, backup and upgrade |
-| [Employee PC kit guide](endpoint-agent/README.md) | Installation and removal by operating system, using the `mint` command |
-| [LiteLLM integration](addons/litellm/README.md) | Integration for organizations that also use LiteLLM |
-| [Security policy](policy/README.md) | How the security policies included in MINT are organized |
+| [Quick use](docs/user-guide/quick-use.md) | Checking, requesting and downloading sources with the `mint` command on employee PCs |
+| [Screen tour](docs/user-guide/screenshots.md) | Console screens |
+| [Gateway installation and operations](deploy/README.md) | Installation options, console certificate, operating commands, backup and upgrade |
+| [Employee PC kit](endpoint-agent/README.md) | Installation and removal by OS, and the `mint` command |
+| [LiteLLM integration](addons/litellm/README.md) | How organizations that use LiteLLM connect it |
+| [Security policies](policy/README.md) | The security policies and policy code included in MINT |
 | [Changelog](CHANGELOG.md) | Changes by version |
-| [Versions and tags](docs/RELEASING.md) | How solution versions are distinguished from documentation history |
+| [Versions and tags](docs/RELEASING.md) | How product versions and documentation history are kept apart |
 
 The MCP specification is available at [modelcontextprotocol.io](https://modelcontextprotocol.io).
 
 ## License
 
-MINT is provided under the [MIT License](LICENSE). Anyone may use, copy, modify, and distribute it. The software is provided as is, without warranty of any kind, and the authors accept no liability arising from its use.
-Third-party components included in MINT (OPA, Presidio, Caddy, Gitea, Jaeger, PostgreSQL, and others) are subject to their own licenses.
+MINT is provided under the [MIT License](LICENSE). Anyone may use, copy, modify and distribute it; the software is provided as is, without warranty or liability of any kind.
+Third-party components included in MINT (OPA, Presidio, Caddy, Gitea, Jaeger, PostgreSQL, Syft, Trivy, Semgrep, Gitleaks, GuardDog and others) follow their own licenses.
