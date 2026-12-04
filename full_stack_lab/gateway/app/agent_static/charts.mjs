@@ -12,19 +12,19 @@ const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 function base() {
   return {
     animation: !calm(),
-    textStyle: { fontFamily: css("--sans"), fontSize: 12.5, color: css("--ink-2") },
+    textStyle: { fontFamily: css("--sans"), fontSize: 13.5, color: css("--ink-2") },
     tooltip: {
       renderMode: "richText", backgroundColor: css("--panel"), borderColor: css("--line-2"), borderWidth: 1,
-      textStyle: { color: css("--ink"), fontSize: 12.5 }, confine: true,
+      textStyle: { color: css("--ink"), fontSize: 13.5 }, confine: true,
     },
     legend: { type: "scroll", pageIconColor: css("--ink-2"), pageTextStyle: { color: css("--ink-2") }, top: 0, left: 0, icon: "circle", itemWidth: 10, itemHeight: 10, itemGap: 18,
-      textStyle: { color: css("--ink-2"), fontSize: 12.5 } },
+      textStyle: { color: css("--ink-2"), fontSize: 13.5 } },
     grid: { left: 4, right: 20, top: 36, bottom: 4, containLabel: true },
   };
 }
 const axis = (extra = {}) => ({
   axisLine: { lineStyle: { color: css("--line-2") } }, axisTick: { show: false },
-  axisLabel: { color: css("--ink-3"), fontSize: 12.5 }, splitLine: { lineStyle: { color: css("--line") } }, ...extra,
+  axisLabel: { color: css("--ink-3"), fontSize: 13.5 }, splitLine: { lineStyle: { color: css("--line") } }, ...extra,
 });
 
 const live = new Map();
@@ -97,7 +97,7 @@ export function redrawAll() {
 
 export function stacked(categories, series, { horizontal = false, onClick, grouped = false, unit = "" } = {}) {
   const cat = axis({ type: "category", data: categories,
-    axisLabel: { color: css("--ink-2"), fontSize: 12.5, ...(horizontal ? { width: 160, overflow: "truncate", interval: 0 } : {}) } });
+    axisLabel: { color: css("--ink-2"), fontSize: 13.5, ...(horizontal ? { width: 160, overflow: "truncate", interval: 0 } : {}) } });
   const val = axis({ type: "value", minInterval: 1 });
   const valueFormatter = unit ? (v) => (v == null ? "—" : `${Math.round(v * 10) / 10} ${unit}`) : undefined;
   return {
@@ -122,7 +122,7 @@ export function donut(items, { total = true, onClick } = {}) {
     legend: { ...base().legend, type: "scroll", top: undefined, bottom: 0, left: "center", orient: "horizontal",
       textStyle: { ...base().legend.textStyle, width: 120, overflow: "truncate" } },
     title: total ? { text: String(sum), subtext: "건", left: "center", top: "33%",
-      textStyle: { fontSize: 28, fontWeight: 700, color: css("--ink") }, subtextStyle: { color: css("--ink-3"), fontSize: 12.5 } } : undefined,
+      textStyle: { fontSize: 28, fontWeight: 700, color: css("--ink") }, subtextStyle: { color: css("--ink-3"), fontSize: 13.5 } } : undefined,
     series: [{
       type: "pie", radius: ["48%", "72%"], center: ["50%", "44%"], avoidLabelOverlap: true,
       label: { show: false }, itemStyle: { borderColor: css("--panel"), borderWidth: 2 },
@@ -138,7 +138,7 @@ export function bars(items, { unit = "건", tone = "--s-brand", onClick, labelWi
     grid: { ...base().grid, top: 8, left: 12, right: 44 },
     xAxis: axis({ type: "value", minInterval: 1 }),
     yAxis: axis({ type: "category", data: items.map((i) => i.name), inverse: true,
-      axisLabel: { color: css("--ink-2"), fontSize: 12.5, width: labelWidth, overflow: wrap ? "break" : "truncate", interval: 0 } }),
+      axisLabel: { color: css("--ink-2"), fontSize: 13.5, width: labelWidth, overflow: wrap ? "break" : "truncate", interval: 0 } }),
     series: [{ type: "bar", barMaxWidth: 20, data: items.map((i) => ({ value: i.value, itemStyle: { color: i.color || css(tone), borderRadius: [0, 3, 3, 0] } })),
       label: { show: true, position: "right", color: css("--ink-2"), formatter: `{c}${unit}` } }],
     onClick,
@@ -147,7 +147,7 @@ export function bars(items, { unit = "건", tone = "--s-brand", onClick, labelWi
 export function lines(categories, series, { onClick, unit = "건" } = {}) {
   return {
     tooltip: { ...base().tooltip, trigger: "axis", valueFormatter: (v) => (v == null ? "—" : `${v}${unit}`) },
-    xAxis: axis({ type: "category", data: categories, boundaryGap: false, axisLabel: { color: css("--ink-3"), fontSize: 12.5, alignMinLabel: "left", alignMaxLabel: "right" } }),
+    xAxis: axis({ type: "category", data: categories, boundaryGap: false, axisLabel: { color: css("--ink-3"), fontSize: 13.5, alignMinLabel: "left", alignMaxLabel: "right" } }),
     yAxis: axis({ type: "value", minInterval: 1 }),
     series: series.map((x) => ({ name: x.name, type: "line", showSymbol: !x.dashed && categories.length < 32, symbolSize: 6, smooth: false, data: x.data,
       itemStyle: { color: x.color }, lineStyle: { color: x.color, width: x.dashed ? 1.5 : 2, type: x.dashed ? "dashed" : "solid" },
@@ -171,7 +171,7 @@ export function sankey({ nodes, links }) {
     series: [{
       type: "sankey", left: 8, right: 110, top: 8, bottom: 8, nodeWidth: 14, nodeGap: 12, draggable: false, nodeAlign: "left",
       emphasis: { focus: "adjacency" },
-      label: { color: css("--ink"), fontSize: 12.5 },
+      label: { color: css("--ink"), fontSize: 13.5 },
       lineStyle: { color: "gradient", opacity: 0.35, curveness: 0.5 },
       data: nodes.map((n) => ({ name: n.name, itemStyle: { color: decisionColor[n.name] || layerColor[n.layer] || css("--ink-3") } })),
       links,

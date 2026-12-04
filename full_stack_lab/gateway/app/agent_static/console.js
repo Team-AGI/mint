@@ -639,6 +639,13 @@ const basisMini = (ids) => {
   const [first, ...rest] = list;
   return html`<span class="basis-mini"><span class="basis-label">근거</span><a href="${policyHref(first)}" title="${policyTitle(first)}">${first}</a><span class="basis-title">${policyTitle(first)}</span>${rest.map((id) => html`<a href="${policyHref(id)}" title="${policyTitle(id)}">${id}</a>`)}</span>`;
 };
+const basisPanel = (ids, { tone = "", rule = "" } = {}) => {
+  const list = [...new Set(ids || [])].sort(byPolicyId);
+  const ruleText = rule && !/^POL-/.test(rule) ? `집행 규칙 ${policyLabel(rule) || rule} (${rule})` : "";
+  if (!list.length && !ruleText) return "";
+  return html`<section class="basis-panel ${tone ? `tone-${tone}` : ""}" aria-label="근거 정책"><div class="basis-panel-head"><b>근거 정책</b>${ruleText ? html`<span>${ruleText}</span>` : ""}</div>
+    ${list.length ? html`<ul>${list.map((id) => html`<li><a href="${policyHref(id)}"><code>${id}</code><span>${policyTitle(id) || "—"}</span></a></li>`)}</ul>` : ""}</section>`;
+};
 
 // Signals carry the policy they come from in their tooltip; the visible basis line is on each page and detail.
 const SIGNAL_BASIS = { DRIFT: ["POL-O-01", "POL-O-09"], DISABLED: ["POL-O-19"], TERMINATING: ["POL-D-01"], RETIRED: ["POL-D-01", "POL-D-09"],
@@ -1496,10 +1503,7 @@ function decisionAction(r) {
   const serverHref = viewer.admin && r.server_name ? `#/servers/${encodeURIComponent(r.server)}` : "";
   const grantable = viewer.admin && !r.invalid && r.decision === "Block" && r.policy_id === "POL-E-17" && r.user_id && r.server && r.tool;
   const personHref = viewer.admin && r.user_id && r.principal !== viewer.principal ? `#/people?${new URLSearchParams({ t: "accounts", detail_kind: "person", detail_id: r.user_id })}` : "";
-  const basisIds = ruleBasis(r.policy_id);
   return kv([["사유", r.reason || policyLabel(r.policy_id) || "—"],
-    ["근거 규정", basisIds.length ? html`<div class="basis-list">${[...new Set(basisIds)].sort(byPolicyId).map((id) => html`<a href="${policyHref(id)}"><b>${id}</b> ${policyTitle(id)}</a>`)}</div>
-      ${r.policy_id && !/^POL-/.test(r.policy_id) ? html`<span class="sub">${`집행 규칙 ${policyLabel(r.policy_id) || r.policy_id} (${r.policy_id})`}</span>` : ""}` : r.policy_id || "—"],
     ["실행", r.outcome_axes?.execution || (r.executed ? "실행됨" : r.attempted ? "실행 미확인" : "실행 안 함")],
     ["조치", href || stop || serverHref || grantable || personHref ? html`<div class="row-actions">
       ${grantable ? html`<button class="btn sm" data-act="exception-grant" data-user="${r.user_id}" data-who="${r.who}" data-server="${r.server}" data-tool="${r.tool}">시한부 예외</button>` : ""}
@@ -1523,8 +1527,9 @@ async function showDecision(id) {
     r.device_id ? planes().then((p) => p?.devices.find((d) => d.endpoint_id === r.device_id)).catch(() => null) : null]) : [null, null];
   const conflictChip = (c) => chip((DECISION[c.decision] || [""])[0], `${(DECISION[c.decision] || [, c.decision])[1]} ${c.policy_id}`);
   if (seq !== routeSeq || detail !== detailSeq) return;
-  openDrawer(`호출 #${r.id}`, html`${decisionAction(r)}${outcomeChips(r.outcome_axes)}<div class="drawer-summary"><span class="tool">${r.server_name || r.server} · ${r.tool}</span>
-    ${decisionChip(r.decision)}${r.invalid ? chip("outline", "무효 처리") : ""}<span class="muted small">${koStamp(r.at, { seconds: true, full: true })}</span>${viewer.admin ? html`<button class="btn" data-act="audit-event" data-id="${r.id}">감사 증빙</button>` : ""}</div>`, [
+  openDrawer(`호출 #${r.id}`, html`<div class="drawer-summary"><span class="tool">${r.server_name || r.server} · ${r.tool}</span>
+    ${decisionChip(r.decision)}${r.invalid ? chip("outline", "무효 처리") : ""}<span class="muted small">${koStamp(r.at, { seconds: true, full: true })}</span>${viewer.admin ? html`<button class="btn" data-act="audit-event" data-id="${r.id}">감사 증빙</button>` : ""}</div>
+    ${basisPanel(ruleBasis(r.policy_id), { tone: (DECISION[r.decision] || [""])[0], rule: r.policy_id })}${decisionAction(r)}${outcomeChips(r.outcome_axes)}`, [
     { key: "flow", label: "요약", body: pipeline(r, device) },
     { key: "policy", label: "판정", body: html`
       <div class="decision-reason"><span>판정 사유</span><p>${r.reason || "—"}</p>${String(r.policy_id || "").startsWith("MCP-SHADOW-")
@@ -4036,12 +4041,12 @@ const ACTIONS = {
     const [target, href] = alertTarget(a);
     if (seq !== routeSeq || detail !== detailSeq) return;
     rememberDetail(a.id, "alert-detail");
-    openDrawer("경보", kv([["사유", alertDetail(a) || ALERT_KIND[a.kind] || "—"], ["근거 규정", basisMini(SIGNAL_BASIS[a.kind]) || "—"],
+    openDrawer("경보", html`${basisPanel(SIGNAL_BASIS[a.kind], { tone: "alert" })}${kv([["사유", alertDetail(a) || ALERT_KIND[a.kind] || "—"],
       ["실행", a.execution || "미확인"], ["조치", href || alertCallsHref(a) ? html`${href ? html`<a class="btn sm" href="${href}">${a.kind === "unapproved-endpoint-mcp" || (a.evidence?.policy_id || "").startsWith("MCP-SHADOW-") ? "미등록 MCP 보기" : "대상 보기"}</a>` : ""}${a.kind === "package-vulnerability" && /^\d+\.\d+\.\d+$/.test(a.evidence?.version || "") ? html`<a class="btn sm" href="#/servers?t=supply&package=${encodeURIComponent(a.evidence.package)}&range=${encodeURIComponent(`=${a.evidence.version}`)}">영향 서버 조회</a>` : ""}${alertCallsHref(a) ? html`<a class="btn sm" href="${alertCallsHref(a)}">관련 호출</a>` : ""}` : "—"],
       ["전달", deliveryList(a)],
       ...(a.resolved_at ? [["해소", RESOLVED_REASON[a.resolved_reason] || "해소됨"], ["해소 시각", when(a.resolved_at)]] : []),
       ["확인", a.acked_at ? `${a.acked_by} · ${when(a.acked_at)}` : html`<button class="btn sm" type="button" data-act="alert-ack" data-ids="${(alertGroups(loadedAlerts).find((g) => g.rows.some((r) => r.id === a.id))?.rows || [a]).filter((r) => !r.acked_at).map((r) => r.id).join(",")}">확인</button>`],
-      ["종류", ALERT_KIND[a.kind] || "—"], ["대상", target], ["엔드포인트 식별자", a.evidence?.endpoint_id || "—"], ["시각", when(a.created_at)]]));
+      ["종류", ALERT_KIND[a.kind] || "—"], ["대상", target], ["엔드포인트 식별자", a.evidence?.endpoint_id || "—"], ["시각", when(a.created_at)]])}`);
   },
   async "audit-event"(el) {
     const seq = routeSeq, detail = ++detailSeq;
