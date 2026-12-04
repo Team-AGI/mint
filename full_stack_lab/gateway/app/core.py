@@ -810,6 +810,8 @@ async def register_server(request: dict, actor: str) -> dict:
     if server_id in registry.reviewed_servers():
         raise ValueError(f"검토된 카탈로그(catalog.toml)에 같은 id가 있습니다: {server_id}")
     # One approval is one registration, and it never replaces a server another approval runs.
+    if evidence.get("deregistered"):
+        raise ValueError("등록을 해제한 서버의 도입 승인은 다시 쓸 수 없습니다. 새 도입 신청으로 심사를 받으세요.")
     if intake.get("registered_server_id") not in (None, "", server_id):
         raise ValueError(f"이 도입 승인은 이미 {intake['registered_server_id']}로 등록했습니다. 새 서버는 새 신청이 필요합니다.")
     active = registry.runtime()["servers"].get(server_id)
@@ -1027,6 +1029,14 @@ async def deregister_server(server_id: str, actor: str, reason: str | None = Non
         if server_id not in doc["servers"]:
             raise LookupError(server_id)
         endpoint = doc["servers"][server_id]["endpoint"]
+        if intake_id := doc["servers"][server_id].get("intake_id"):
+            # The approval ends with the registration: its proposal must not register the server again (L12 replay).
+            # Coming back takes a new request and review. A registration that never linked the request leaves it as is.
+            await db.execute(
+                """UPDATE mcp_intake_requests SET evidence=jsonb_set(evidence, '{deregistered}', %s), updated_at=now()
+                   WHERE id=%s::uuid AND registered_server_id=%s""",
+                (Jsonb({"server_id": server_id, "by": actor, "at": datetime.now(UTC).isoformat(timespec="seconds")}),
+                 intake_id, server_id))
         del doc["servers"][server_id]
         doc["contracts"].pop(server_id, None)
         doc["usage_relationships"] = [r for r in doc["usage_relationships"] if r["server"] != server_id]
