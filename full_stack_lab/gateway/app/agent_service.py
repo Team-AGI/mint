@@ -2471,6 +2471,11 @@ async def approval_row(request_id: UUID, user: dict, *, connection=None) -> dict
            LEFT JOIN principals p ON p.token=r.submitted_by WHERE r.id=%s""", (request_id,), connection=connection)
     if not row or row["status"] not in {"HOLD", "VALIDATED", "REMOTE_REVIEWED", "APPROVED"}:
         raise HTTPException(409, "검증이 끝난 신청만 검토할 수 있습니다. 검사 상태를 확인하세요.")
+    # A request whose server was deregistered or went through termination keeps its old proposal on record only.
+    if (row.get("evidence") or {}).get("deregistered") or (row.get("registered_server_id") and await db.fetch_one(
+            "SELECT 1 FROM mcp_servers WHERE id=%s AND lifecycle IN ('TERMINATING','RETIRED')",
+            (row["registered_server_id"],), connection=connection)):
+        raise HTTPException(409, "등록을 해제한 서버의 도입 승인은 다시 쓸 수 없습니다. 새 도입 신청으로 심사를 받으세요.")
     try:
         await review.require_independent("intake-one-click", "intake", request_id, user["principal"], row["submitted_by"],
                                          actor_user=user.get("user_id"), applicant_user=row.get("submitter_user_id"), connection=connection)
