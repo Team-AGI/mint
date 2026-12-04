@@ -51,9 +51,21 @@ findings contains lib.finding("POL-R-01", "DENY", "미승인·만료·신원 불
 }
 
 server_approved if {
-	reg.state == "active"
+	server_current
 	lib.text(reg.identity)
 	reg.identity == conn.identity
+}
+
+# 로컬 서버 시작과 OAuth도 연결과 같은 승인 기간·운영 상태를 본다. 연결 뒤 승인이 끝나면 새 시작·인증을 막는다.
+# 신원(identity)은 연결 단계의 입력이라 여기서는 보지 않는다.
+findings contains lib.finding("POL-R-01", "DENY", "미승인·만료 서버") if {
+	stage in {"launch", "oauth"}
+	not server_current
+}
+
+# 승인 기간·승인자는 승인 서버 목록(POL-R-01)의 기준으로 본다. 복원(POL-D-09)도 같은 기준이다.
+server_current if {
+	reg.state == "active"
 	lib.approved_entry(reg.approval, "POL-R-01")
 }
 
@@ -369,18 +381,12 @@ findings contains lib.finding("POL-D-01", "DENY", "폐기된 서버") if {
 #   checkpoint: Agent·Gateway 설정의 백업 복원 직후 및 연결·Tool 호출 전
 findings contains lib.finding("POL-D-09", "DENY", "폐기·만료·미승인 연결의 복원") if {
 	stage == "restore"
-	not restored_server_current
+	not server_current
 }
 
 findings contains lib.finding("POL-D-09", "DENY", "복원 설정이 현재 승인과 다르거나 확인 불가") if {
 	stage == "restore"
 	not restored_config_matches
-}
-
-# 승인 기간·승인자는 승인 서버 목록(POL-R-01)의 기준으로 본다.
-restored_server_current if {
-	reg.state == "active"
-	lib.approved_entry(reg.approval, "POL-R-01")
 }
 
 restored_config_matches if {
