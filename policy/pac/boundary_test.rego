@@ -207,6 +207,14 @@ test_x36_block_backslash_parent_path if {
 	blocked(run_call(object.union(read_req, {"target": {"path": p}}), object.union(base_facts, {"path": {"resolved": p}})), "POL-E-09")
 }
 
+test_x38_pass_same_server_source if run_call(read_req, base_facts).effect == "ALLOW"
+
+test_x38_block_missing_source_server if blocked(run_call(json.remove(read_req, ["source_server"]), base_facts), "INPUT_CONTRACT")
+
+test_x38_pass_missing_source_server_outside_request if {
+	not "INPUT_CONTRACT" in run_call(json.remove(response_req("srv", "search"), ["source_server"]), base_facts).all_policy_ids
+}
+
 test_x41_block_sensitive_as_string if {
 	d := object.union(pol_data, {"servers": {"srv": {"tools": {"search": {"sensitive": "true"}}}}})
 	blocked(run_call_with(read_req, base_facts, d), "POL-I-10")

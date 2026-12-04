@@ -54,9 +54,16 @@ contract_ok if {
 		req[k] != ""
 	}
 	operation_known
+	source_declared
 }
 
 operation_known if req.stage == "list"
+
+# 호출 전달(request)에는 자료의 출처 서버를 항상 적는다. 같은 서버 자료면 server_id와 같은 값이다.
+# 항목이 없으면 서버 간 전달(POL-E-11)인지 판정할 수 없다.
+source_declared if req.stage != "request"
+
+source_declared if lib.text(req.source_server)
 
 operation_known if req.operation in known_operations
 
