@@ -100,8 +100,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 48,
-          "end": 57,
+          "start": 59,
+          "end": 68,
           "code": "# METADATA\n# title: 제공자·공식 배포 주소 승인 목록 대조\n# description: 제공자와 공식 배포 주소가 승인 목록 항목과 모두 일치해야 다음 심사로 간다. 새 제공자·배포 주소는 보안 관리자가 대상·범위·종료일을 정해 목록에 올린다(그 전에는 차단 — 실행 중 면제 없음).\n# custom:\n#   pol_id: POL-I-01\n#   risk_id: RSK-I-01\n#   checkpoint: 서버·설치 파일 등록 전\nfindings contains lib.finding(\"POL-I-01\", \"DENY\", \"미승인·만료 제공자 또는 배포 주소\") if {\n\tnot provider_approved\n}"
         }
       ],
@@ -212,8 +212,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 65,
-          "end": 75,
+          "start": 76,
+          "end": 86,
           "code": "# METADATA\n# title: Tool 기능·자료·권한 분류와 승인 업무 범위\n# description: 각 Tool의 기능(작업 유형)·자료 유형·요청 권한이 분류돼 있고 승인된 업무 범위에 모두 들어야 한다. 분류 체계(data.pol.data_types) 밖의 자료 유형은 미분류로 본다.\n# custom:\n#   pol_id: POL-I-02\n#   risk_id: RSK-I-02\n#   checkpoint: Tool 도입·기능 변경 심사\nfindings contains lib.finding(\"POL-I-02\", \"DENY\", sprintf(\"미분류이거나 승인 업무 범위 밖: %s\", [t.name])) if {\n\tsome t in tools\n\tnot tool_in_business_scope(t)\n}"
         }
       ],
@@ -347,8 +347,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 71,
-          "end": 81,
+          "start": 82,
+          "end": 92,
           "code": "# METADATA\n# title: Tool별 자료·작업 권한표\n# description: 사용자·서버·Tool·자료 유형·작업 조합이 자료 소유 부서가 승인한 권한표에 있어야 한다. 권한표를 확인할 수 없으면 차단.\n# custom:\n#   pol_id: POL-I-03\n#   risk_id: RSK-I-03\n#   checkpoint: Tool 등록·권한 변경 및 호출 시\nfindings contains lib.finding(\"POL-I-03\", \"DENY\", \"권한표 밖의 자료·작업 조합\") if {\n\tstage == \"request\"\n\tnot permission_granted\n}"
         }
       ],
@@ -445,36 +445,36 @@
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 90,
-          "end": 100,
+          "start": 101,
+          "end": 111,
           "code": "# METADATA\n# title: Tool 설명의 위험 문구\n# description: 검사가 끝나지 않았거나 판정이 알 수 없는 값이면 차단, 금지 문구는 도입 거부, 불분명하면 보안 관리자 판단(MANUAL). 이 검사만으로 최종 승인하지 않는다.\n# custom:\n#   pol_id: POL-I-04\n#   risk_id: RSK-I-04\n#   checkpoint: 신규 MCP 서버 도입 승인 전\nfindings contains lib.finding(\"POL-I-04\", \"DENY\", sprintf(\"설명 검사 미완료: %s\", [t.name])) if {\n\tsome t in tools\n\tnot t.description_scan.status == \"completed\"\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 102,
-          "end": 105,
+          "start": 113,
+          "end": 116,
           "code": "findings contains lib.finding(\"POL-I-04\", \"DENY\", sprintf(\"설명 검사 결과 목록 없음: %s\", [t.name])) if {\n\tsome t in tools\n\tnot scan_findings_listed(t)\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 110,
-          "end": 114,
+          "start": 121,
+          "end": 125,
           "code": "findings contains lib.finding(\"POL-I-04\", \"DENY\", sprintf(\"금지 문구: %s\", [t.name])) if {\n\tsome t in tools\n\tsome f in t.description_scan.findings\n\tf.level == \"forbidden\"\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 116,
-          "end": 120,
+          "start": 127,
+          "end": 131,
           "code": "findings contains lib.finding(\"POL-I-04\", \"DENY\", sprintf(\"알 수 없는 설명 검사 판정: %s\", [t.name])) if {\n\tsome t in tools\n\tsome f in t.description_scan.findings\n\tnot object.get(f, \"level\", null) in {\"forbidden\", \"unclear\"}\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 122,
-          "end": 126,
+          "start": 133,
+          "end": 137,
           "code": "findings contains lib.finding(\"POL-I-04\", \"MANUAL\", sprintf(\"위험 문구 불분명 — 보안 관리자 판단: %s\", [t.name])) if {\n\tsome t in tools\n\tsome f in t.description_scan.findings\n\tf.level == \"unclear\"\n}"
         }
       ],
@@ -542,36 +542,36 @@
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 128,
-          "end": 138,
+          "start": 139,
+          "end": 149,
           "code": "# METADATA\n# title: 예상 출력 형식·반환 자료 범위\n# description: 출력 정의(반환 항목 목록·자료 범위)가 있어야 하고, 시험 결과의 항목·자료 범위가 정의 밖이거나 민감정보가 나오면 차단한다.\n# custom:\n#   pol_id: POL-I-05\n#   risk_id: RSK-I-05\n#   checkpoint: 신규 MCP 서버 도입 승인 전\nfindings contains lib.finding(\"POL-I-05\", \"DENY\", sprintf(\"출력 정의 없음: %s\", [t.name])) if {\n\tsome t in tools\n\tnot output_contract_defined(t)\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 172,
-          "end": 176,
+          "start": 183,
+          "end": 187,
           "code": "findings contains lib.finding(\"POL-I-05\", \"DENY\", sprintf(\"시험 결과의 자료 범위가 정의와 다름: %s\", [t.name])) if {\n\tsome t in tools\n\tsome r in lib.array_or_empty(object.get(t, \"trial_results\", []))\n\tnot trial_scope_matches(t, r)\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 184,
-          "end": 189,
+          "start": 195,
+          "end": 200,
           "code": "findings contains lib.finding(\"POL-I-05\", \"DENY\", sprintf(\"시험 결과에 정의 밖 항목: %s\", [t.name])) if {\n\tsome t in tools\n\tsome r in lib.array_or_empty(object.get(t, \"trial_results\", []))\n\tsome field in lib.array_or_empty(r.observed_fields)\n\tnot field in lib.array_or_empty(object.get(object.get(t, \"output_contract\", {}), \"fields\", []))\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 191,
-          "end": 195,
+          "start": 202,
+          "end": 206,
           "code": "findings contains lib.finding(\"POL-I-05\", \"DENY\", sprintf(\"시험 결과의 반환 항목 확인 불가: %s\", [t.name])) if {\n\tsome t in tools\n\tsome r in lib.array_or_empty(object.get(t, \"trial_results\", []))\n\tnot is_array(object.get(r, \"observed_fields\", null))\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 197,
-          "end": 201,
+          "start": 208,
+          "end": 212,
           "code": "findings contains lib.finding(\"POL-I-05\", \"DENY\", sprintf(\"시험 결과에 민감정보: %s\", [t.name])) if {\n\tsome t in tools\n\tsome r in lib.array_or_empty(object.get(t, \"trial_results\", []))\n\tnot r.sensitive_found == false\n}"
         }
       ],
@@ -639,15 +639,15 @@
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 203,
-          "end": 213,
+          "start": 214,
+          "end": 224,
           "code": "# METADATA\n# title: 도입 전 시험 호출과 실제 동작\n# description: 필수 시험 호출이 한 번 이상 있어야 하고, 관측한 조회·변경·전송이 선언한 기능과 같아야 한다. 예외 없음 — 불일치면 정의를 고쳐 재시험한다.\n# custom:\n#   pol_id: POL-I-06\n#   risk_id: RSK-I-05\n#   checkpoint: 신규 MCP 서버 도입 승인 전\nfindings contains lib.finding(\"POL-I-06\", \"DENY\", sprintf(\"시험 호출 없음: %s\", [t.name])) if {\n\tsome t in tools\n\tcount(lib.array_or_empty(object.get(t, \"trial_results\", []))) == 0\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 215,
-          "end": 219,
+          "start": 226,
+          "end": 230,
           "code": "findings contains lib.finding(\"POL-I-06\", \"DENY\", sprintf(\"선언과 다른 실제 동작: %s\", [t.name])) if {\n\tsome t in tools\n\tsome r in lib.array_or_empty(object.get(t, \"trial_results\", []))\n\tnot r.observed_effect == t.declared_effect\n}"
         }
       ],
@@ -823,15 +823,15 @@
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 253,
-          "end": 264,
+          "start": 265,
+          "end": 276,
           "code": "# METADATA\n# title: 로컬 서버의 실제 권한과 격리\n# description: 실제 권한이 승인 범위 안이면 허용. 권한을 확인할 수 없거나 넘어도 승인 격리 환경이 공개자료 조회만 강제하면 제한 허용, 아니면 실행 차단.\n# custom:\n#   pol_id: POL-I-08\n#   risk_id: RSK-I-07\n#   checkpoint: 로컬 서버 시작 및 Tool 호출 전\nfindings contains lib.finding(\"POL-I-08\", \"RESTRICT\", \"권한 초과·미확인 — 격리 환경에서 공개자료 조회만\") if {\n\tstage == \"launch\"\n\tnot permissions_within_approval\n\tisolation_enforced\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 266,
-          "end": 270,
+          "start": 278,
+          "end": 282,
           "code": "findings contains lib.finding(\"POL-I-08\", \"DENY\", \"과도한 권한이고 격리를 강제할 수 없음\") if {\n\tstage == \"launch\"\n\tnot permissions_within_approval\n\tnot isolation_enforced\n}"
         }
       ],
@@ -929,22 +929,22 @@
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 221,
-          "end": 232,
+          "start": 232,
+          "end": 243,
           "code": "# METADATA\n# title: 외부 서버 제공자의 자료 처리 조건\n# description: 조건이 확인되고 금지 기준에 해당하지 않으면 통과, 금지 기준이면 차단. 조건 미확인이면 게이트웨이가 내부자료·개인정보·인증정보를 막고 공개자료 조회만 강제할 수 있을 때만 제한 허용한다.\n# custom:\n#   pol_id: POL-I-09\n#   risk_id: RSK-I-08\n#   checkpoint: 외부 서버 도입 전·처리 조건 변경 시\nfindings contains lib.finding(\"POL-I-09\", \"DENY\", \"제공자 처리 조건이 금지 기준\") if {\n\tapp.hosting == \"external\"\n\tapp.provider_terms.status == \"verified\"\n\tnot app.provider_terms.prohibited == false\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 234,
-          "end": 239,
+          "start": 245,
+          "end": 250,
           "code": "# 새 제공자 처리 기준은 보안 관리자가 승인해 provider_terms에 반영한다. 예외로 제한을 건너뛰지 않는다.\nfindings contains lib.finding(\"POL-I-09\", \"RESTRICT\", \"제공자 조건 미확인 — 공개자료 조회만 허용\") if {\n\tapp.hosting == \"external\"\n\tnot app.provider_terms.status == \"verified\"\n\tgateway_limits_enforced\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 241,
-          "end": 245,
+          "start": 252,
+          "end": 256,
           "code": "findings contains lib.finding(\"POL-I-09\", \"DENY\", \"제공자 조건 미확인이고 내부자료 전달을 막을 수 없음\") if {\n\tapp.hosting == \"external\"\n\tnot app.provider_terms.status == \"verified\"\n\tnot gateway_limits_enforced\n}"
         }
       ],
@@ -1025,10 +1025,10 @@
           "rule": "P-HIGH-IMPACT-001",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2220,
-          "end": 2225,
+          "start": 2230,
+          "end": 2235,
           "refs": [
-            2225
+            2235
           ],
           "code": "    if impact.get(\"high_impact\") or pac_payload.get(\"impact_scope_sha256\"):\n        approved = await db.fetch_one(\"SELECT * FROM approvals WHERE id=%s\", (approval_id,)) if approval_id else None\n        if not (high_impact.bound(approved, pac_payload, impact, canonical_hash)\n                and high_impact.live(approved, datetime.now(UTC))):\n            raise DispatchRejected(\"Human approval required\", local_verdict(\n                \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 개별 승인이 없습니다.\"))"
         },
@@ -1037,10 +1037,10 @@
           "rule": "P-HIGH-IMPACT-001",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2332,
-          "end": 2385,
+          "start": 2342,
+          "end": 2395,
           "refs": [
-            2365
+            2375
           ],
           "code": "            if problem is None:\n                stage = \"intent\"\n                # The last transaction before the send: past this line a cutover or a\n                # revocation no longer stops this call, so it is on record that it may have gone out.\n                async def recheck(connection):\n                    return await _dispatch_flow_recheck(connection, principal, server_id,\n                                                        dispatch_state[\"policy_input\"], pac_payload[\"arguments\"])\n                try:\n                    refused = await dispatch.record(dispatch_state[\"request_id\"], dispatch_state[\"action\"], approval_id,\n                                                     recheck=recheck,\n                                                     idempotency_key=pac_payload.get(\"idempotency_key\"))\n                except Exception:\n                    refused = \"control\"\n                if refused == \"control\":\n                    problem, blocked_verdict = \"Final dispatch checks unavailable\", local_verdict(\n                        \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"전송 직전 확인을 완료하지 못해 실행을 차단했습니다.\")\n                elif refused == \"terminated\":\n                    problem, blocked_verdict = \"Server entered termination before dispatch\", local_verdict(\n                        \"MCP-DECOMM-001\", \"Block\", \"종료·폐기 절차에 들어간 이용 관계입니다. 실행하지 않습니다.\")\n                elif refused == \"principal\":\n                    problem, blocked_verdict = \"Principal was revoked before dispatch\", local_verdict(\n                        \"P-INPUT-001\", \"Block\", \"활성 상태의 등록 계정이 아닙니다.\")\n                elif refused == \"suspended\":\n                    problem, blocked_verdict = \"Server suspended before dispatch\", local_verdict(\n                        \"MCP-REGISTRY-002\", \"Block\", \"자동 중지된 서버입니다.\")\n                elif refused == \"user-suspended\":\n                    problem, blocked_verdict = \"Use suspended before dispatch\", local_verdict(\n                        \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\")\n                elif refused == \"contract\":\n                    problem, blocked_verdict = \"Tool restricted before dispatch\", local_verdict(\n                        \"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")\n                elif refused == \"impact\":\n                    problem, blocked_verdict = \"Human approval changed before dispatch\", local_verdict(\n                        \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 승인 또는 심사 범위가 유효하지 않습니다.\")\n                elif refused == \"consent\":\n                    problem, blocked_verdict = \"Consent changed before dispatch\", local_verdict(\n                        \"P-CONSENT-001\", \"Block\", \"이 도구의 데이터 이용에 유효한 사용자 동의가 없습니다.\")\n                elif refused == \"flow\":\n                    problem, blocked_verdict = \"Flow sources changed before dispatch\", local_verdict(\n                        \"P-FLOW-001\", \"Block\", \"중요정보 열람 이력이 변경되어 다시 판정해야 합니다.\")\n                elif refused == \"approval\":\n                    problem = \"Approval expired or was withdrawn before execution\"\n                elif refused == \"key-conflict\":\n                    problem, blocked_verdict = \"Idempotency key conflict at dispatch\", local_verdict(\n                        \"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON)\n                elif refused in {\"duplicate\", \"duplicate-uncertain\", \"duplicate-completed\"}:\n                    reason = {\"duplicate\": dispatch.IN_PROGRESS_REASON,\n                              \"duplicate-uncertain\": dispatch.UNCERTAIN_REASON,\n                              \"duplicate-completed\": dispatch.COMPLETED_REASON}[refused]\n                    problem, blocked_verdict = \"Duplicate write at dispatch\", local_verdict(\n                        \"P-RATE-003\", \"Block\", reason)\n                elif refused:\n                    problem = \"call reservation expired before dispatch\"\n                laps.lap(\"intent\")"
         },
@@ -1049,10 +1049,10 @@
           "rule": "P-HIGH-IMPACT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3162,
-          "end": 3170,
+          "start": 3172,
+          "end": 3180,
           "refs": [
-            3166
+            3176
           ],
           "code": "        if (tool_review.get(\"high_impact\") or payload.get(\"impact_scope_sha256\")) and result[\"decision\"] != \"Block\":\n            approved = await db.fetch_one(\"SELECT * FROM approvals WHERE id=%s\", (approval_id,)) if approval_id else None\n            if not (high_impact.bound(approved, payload, tool_review, canonical_hash)\n                    and high_impact.live(approved, datetime.now(UTC))):\n                result = local_verdict(\"P-HIGH-IMPACT-001\", \"Approval\", \"중대 영향 호출은 개별 사람 승인이 필요합니다.\",\n                                       conflicts=[policy_basis])\n                base_event.update(result)\n                span.set_attribute(\"mcp.decision\", result[\"decision\"])\n                span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -1119,22 +1119,22 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 602,
-          "end": 613,
+          "start": 616,
+          "end": 627,
           "code": "# METADATA\n# title: 민감 기능의 사용자 확인 대상 분류(실행 단계)\n# description: 삭제·공유·외부 전송 호출인데 Tool이 사용자 확인 대상으로 분류돼 있지 않으면 차단하고, 분류돼 있어도 이번 호출의 확인이 없으면 사용자 확인을 받는다(확인값의 검증은 POL-E-20·POL-E-21).\n# custom:\n#   pol_id: POL-I-10\n#   risk_id: RSK-I-09\n#   checkpoint: 삭제·공유·외부 전송 Tool 호출 시\nfindings contains lib.finding(\"POL-I-10\", \"DENY\", \"민감 기능이 사용자 확인 대상으로 분류되지 않음\") if {\n\tstage == \"request\"\n\tis_sensitive\n\tnot tool.requires_confirmation == true\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 615,
-          "end": 619,
+          "start": 629,
+          "end": 633,
           "code": "findings contains lib.finding(\"POL-I-10\", \"CONFIRM\", \"실행 시 유효한 사용자 확인 필요\") if {\n\tstage == \"request\"\n\tis_sensitive\n\tnot is_object(object.get(facts, \"confirmation\", null))\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 255,
-          "end": 266,
+          "start": 266,
+          "end": 277,
           "code": "# METADATA\n# title: 삭제·공유·외부 전송 기능의 사용자 확인 대상 분류(등록 단계)\n# description: 선언한 기능이든 시험에서 관측한 기능이든 삭제·공유·외부 전송이면 사용자 확인 대상으로 분류돼야 등록한다. 실행 단계의 확인은 call 패키지의 POL-I-10·POL-E-20·POL-E-21이 본다.\n# custom:\n#   pol_id: POL-I-10\n#   risk_id: RSK-I-09\n#   checkpoint: 삭제·공유·외부 전송 Tool 등록 시\nfindings contains lib.finding(\"POL-I-10\", \"DENY\", sprintf(\"민감 기능이 사용자 확인 대상으로 분류되지 않음: %s\", [t.name])) if {\n\tsome t in tools\n\ttool_is_sensitive(t)\n\tnot t.requires_confirmation == true\n}"
         }
       ],
@@ -1198,15 +1198,15 @@
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 275,
-          "end": 285,
+          "start": 286,
+          "end": 296,
           "code": "# METADATA\n# title: 요구사항 문서 필수 항목\n# description: 기능·처리 가능 자료·필요 권한·승인 기준 네 항목이 모두 글로 기록돼 있어야 하고(false·0은 기록이 아님), Tool이 하나도 없는 신청은 다른 Tool 검사를 비켜 가므로 차단한다.\n# custom:\n#   pol_id: POL-I-11\n#   risk_id: RSK-I-02\n#   checkpoint: 신규 MCP 서버 도입 승인 전\nfindings contains lib.finding(\"POL-I-11\", \"DENY\", concat(\", \", sort(gaps))) if {\n\tgaps := lib.unwritten(object.get(app, \"requirements\", {}), [\"functions\", \"data_types\", \"permissions\", \"acceptance_criteria\"])\n\tcount(gaps) > 0\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 287,
-          "end": 287,
+          "start": 298,
+          "end": 298,
           "code": "findings contains lib.finding(\"POL-I-11\", \"DENY\", \"Tool 목록 없음\") if count(tools) == 0"
         }
       ],
@@ -1295,10 +1295,31 @@
         },
         {
           "kind": "definition",
+          "file": "policy/pac/call.rego",
+          "start": 785,
+          "end": 795,
+          "code": "# METADATA\n# title: 등록부에 없는 서버의 결과·목록 반환\n# description: 호출 전달(request)은 POL-R-04가 승인 목록으로 막는다. 결과 반환과 Tool 목록도 등록부에 있는 서버일 때만 돌려준다.\n# custom:\n#   pol_id: POL-R-01\n#   risk_id: RSK-R-01\n#   checkpoint: Gateway 서버 연결 요청 시\nfindings contains lib.finding(\"POL-R-01\", \"DENY\", \"등록부에 없는 서버\") if {\n\tstage in {\"response\", \"list\"}\n\tnot registered\n}"
+        },
+        {
+          "kind": "definition",
           "file": "policy/pac/connect.rego",
           "start": 41,
           "end": 51,
           "code": "# METADATA\n# title: 승인 서버 목록·상태·신원·기간\n# description: 등록부에 있고 운영 상태이며 신원과 승인 기간이 맞을 때만 연결한다. 미승인·만료·신원 불일치는 차단.\n# custom:\n#   pol_id: POL-R-01\n#   risk_id: RSK-R-01\n#   checkpoint: Gateway 서버 연결 요청 시\nfindings contains lib.finding(\"POL-R-01\", \"DENY\", \"미승인·만료·신원 불일치 서버\") if {\n\tstage == \"connect\"\n\tnot server_approved\n}"
+        },
+        {
+          "kind": "definition",
+          "file": "policy/pac/connect.rego",
+          "start": 59,
+          "end": 64,
+          "code": "# 로컬 서버 시작과 OAuth도 연결과 같은 승인 기간·운영 상태를 본다. 연결 뒤 승인이 끝나면 새 시작·인증을 막는다.\n# 신원(identity)은 연결 단계의 입력이라 여기서는 보지 않는다.\nfindings contains lib.finding(\"POL-R-01\", \"DENY\", \"미승인·만료 서버\") if {\n\tstage in {\"launch\", \"oauth\"}\n\tnot server_current\n}"
+        },
+        {
+          "kind": "definition",
+          "file": "policy/pac/resource.rego",
+          "start": 138,
+          "end": 145,
+          "code": "# METADATA\n# title: 등록부에 없는 서버\n# description: Prompt·Resource도 등록부에 있는 서버의 것만 쓴다. 등록 서버의 운영 상태는 아래 POL-O-19·POL-D-01이 본다.\n# custom:\n#   pol_id: POL-R-01\n#   risk_id: RSK-R-01\n#   checkpoint: Gateway 서버 연결 요청 시\nfindings contains lib.finding(\"POL-R-01\", \"DENY\", \"등록부에 없는 서버\") if not registered"
         }
       ],
       "title_en": "Connect only servers on the approved list",
@@ -1416,29 +1437,29 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 159,
-          "end": 169,
+          "start": 170,
+          "end": 180,
           "code": "# METADATA\n# title: 예외 승인에 근거한 Tool 실행의 만료\n# custom:\n#   pol_id: POL-R-02\n#   risk_id: RSK-R-01\n#   checkpoint: 예외 승인 만료 판정 및 연결·Tool 실행 전\nfindings contains lib.finding(\"POL-R-02\", \"DENY\", \"예외 승인 만료·확인 불가·범위 불일치\") if {\n\tstage == \"request\"\n\tfacts.approval.basis == \"exception\"\n\tnot lib.exception_for(\"POL-R-02\", req.server_id, req.tool)\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 171,
-          "end": 174,
+          "start": 182,
+          "end": 185,
           "code": "findings contains lib.finding(\"POL-R-02\", \"DENY\", \"승인 근거 확인 불가\") if {\n\tstage == \"request\"\n\tnot object.get(facts, [\"approval\", \"basis\"], null) in {\"normal\", \"exception\"}\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 60,
-          "end": 71,
+          "start": 72,
+          "end": 83,
           "code": "# METADATA\n# title: 예외 승인에 근거한 연결의 만료\n# description: 일반 승인이 아니라 예외 승인에 근거한 연결은 예외가 기간 안이고 범위가 현재 요청과 같아야 한다. 종료일을 확인할 수 없으면 차단.\n# custom:\n#   pol_id: POL-R-02\n#   risk_id: RSK-R-01\n#   checkpoint: 예외 승인 만료 판정 및 연결·Tool 실행 전\nfindings contains lib.finding(\"POL-R-02\", \"DENY\", \"예외 승인 만료·확인 불가·범위 불일치\") if {\n\tstage in {\"connect\", \"launch\"}\n\tconn.approval.basis == \"exception\"\n\tnot lib.exception_for(\"POL-R-02\", conn.server_id, stage)\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 73,
-          "end": 76,
+          "start": 85,
+          "end": 88,
           "code": "findings contains lib.finding(\"POL-R-02\", \"DENY\", \"승인 근거 확인 불가\") if {\n\tstage in {\"connect\", \"launch\"}\n\tnot object.get(conn, [\"approval\", \"basis\"], null) in {\"normal\", \"exception\"}\n}"
         }
       ],
@@ -1507,36 +1528,36 @@
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 78,
-          "end": 89,
+          "start": 90,
+          "end": 101,
           "code": "# METADATA\n# title: 연결 승인 기록의 필수 항목\n# description: 대상·목적·허용 범위·적용 정책 버전·승인 방식이 기록돼야 승인을 활성화한다. 예외 승인은 최종 승인자와 종료일도 필수. 기록에 실패하면 활성화하지 않는다.\n# custom:\n#   pol_id: POL-R-03\n#   risk_id: RSK-R-01\n#   checkpoint: MCP 서버 연결 승인 결정 시\nfindings contains lib.finding(\"POL-R-03\", \"DENY\", concat(\", \", sort(gaps))) if {\n\tstage == \"approve\"\n\tgaps := lib.unwritten(object.get(input, \"approval\", {}), [\"server_id\", \"purpose\", \"scope\", \"policy_version\", \"method\"])\n\tcount(gaps) > 0\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 91,
-          "end": 94,
+          "start": 103,
+          "end": 106,
           "code": "findings contains lib.finding(\"POL-R-03\", \"DENY\", \"다른 서버의 승인 기록\") if {\n\tstage == \"approve\"\n\tnot input.approval.server_id == conn.server_id\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 96,
-          "end": 100,
+          "start": 108,
+          "end": 112,
           "code": "findings contains lib.finding(\"POL-R-03\", \"DENY\", \"예외 승인의 최종 승인자·종료일 누락\") if {\n\tstage == \"approve\"\n\tinput.approval.method == \"exception\"\n\tnot exception_record_complete\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 102,
-          "end": 105,
+          "start": 114,
+          "end": 117,
           "code": "findings contains lib.finding(\"POL-R-03\", \"DENY\", \"승인 기록 저장 실패\") if {\n\tstage == \"approve\"\n\tnot input.approval.recorded == true\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 107,
-          "end": 110,
+          "start": 119,
+          "end": 122,
           "code": "findings contains lib.finding(\"POL-R-03\", \"DENY\", \"알 수 없는 승인 방식\") if {\n\tstage == \"approve\"\n\tnot object.get(input, [\"approval\", \"method\"], null) in {\"auto\", \"manual\", \"exception\"}\n}"
         }
       ],
@@ -1639,8 +1660,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 176,
-          "end": 186,
+          "start": 187,
+          "end": 197,
           "code": "# METADATA\n# title: 서버 ID와 Tool 이름의 정확한 조합\n# description: 승인 Tool 목록에서 서버 ID와 Tool 이름이 정확히 하나만 맞아야 한다. 다른 서버의 같은 이름이나 비슷한 이름은 차단.\n# custom:\n#   pol_id: POL-R-04\n#   risk_id: RSK-R-02\n#   checkpoint: Agent Tool 선택·호출 시\nfindings contains lib.finding(\"POL-R-04\", \"DENY\", \"승인 목록에 없거나 모호한 서버·Tool 조합\") if {\n\tstage == \"request\"\n\tnot exact_tool_match\n}"
         }
       ],
@@ -1736,8 +1757,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 193,
-          "end": 202,
+          "start": 204,
+          "end": 213,
           "code": "# METADATA\n# title: 토큰의 유효성과 대상 서버\n# custom:\n#   pol_id: POL-R-05\n#   risk_id: RSK-R-03\n#   checkpoint: 토큰을 사용하는 원격 요청마다\nfindings contains lib.finding(\"POL-R-05\", \"DENY\", \"무효·만료·다른 서버용 토큰\") if {\n\tstage == \"request\"\n\tnot token_ok\n}"
         }
       ],
@@ -1938,8 +1959,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 118,
-          "end": 128,
+          "start": 130,
+          "end": 140,
           "code": "# METADATA\n# title: 승인 인증 서버\n# description: 인증 서버의 주소와 ID가 이 서버에 승인된 인증 서버 목록과 일치해야 인증 요청을 보낸다. 신규 인증 서버는 보안 관리자가 등록부에 올린 뒤에만 쓴다.\n# custom:\n#   pol_id: POL-R-08\n#   risk_id: RSK-R-05\n#   checkpoint: 인증 서버 선택·접속 전\nfindings contains lib.finding(\"POL-R-08\", \"DENY\", \"미승인 인증 서버\") if {\n\tstage == \"oauth\"\n\tnot auth_server_approved\n}"
         }
       ],
@@ -2152,8 +2173,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 136,
-          "end": 146,
+          "start": 148,
+          "end": 158,
           "code": "# METADATA\n# title: 인증 서버 정보 조회 목적지\n# description: 메타데이터 조회 주소가 승인 조회 목적지일 때만 조회한다.\n# custom:\n#   pol_id: POL-R-11\n#   risk_id: RSK-R-06\n#   checkpoint: 인증 서버 정보 조회 시\nfindings contains lib.finding(\"POL-R-11\", \"DENY\", \"미승인 인증 서버 정보 조회 주소\") if {\n\tstage == \"oauth\"\n\tnot metadata_request_approved\n}"
         }
       ],
@@ -2216,8 +2237,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 150,
-          "end": 160,
+          "start": 162,
+          "end": 172,
           "code": "# METADATA\n# title: 인증 서버 정보 조회의 DNS·리다이렉트 뒤 최종 접속지\n# description: 최종 접속 호스트가 승인 목적지이고 해석된 IP가 모두 공인 주소여야 한다. 해석 결과가 없으면 차단.\n# custom:\n#   pol_id: POL-R-12\n#   risk_id: RSK-R-06\n#   checkpoint: 인증 서버 정보 조회의 DNS·리다이렉트 후\nfindings contains lib.finding(\"POL-R-12\", \"DENY\", \"내부 보호 주소 또는 미승인 최종 접속지\") if {\n\tstage == \"oauth\"\n\tnot metadata_final_ok\n}"
         }
       ],
@@ -2290,8 +2311,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/ops.rego",
-          "start": 51,
-          "end": 62,
+          "start": 54,
+          "end": 65,
           "code": "# METADATA\n# title: 설정 파일·실행 인자·로그의 평문 인증정보\n# description: 평문 검사가 끝나야 하고, 인증정보가 승인 보관소에 있어야 하며, 평문 인증정보가 발견되면 그 설정의 배포를 막는다.\n# custom:\n#   pol_id: POL-R-13\n#   risk_id: RSK-R-07\n#   checkpoint: 인증정보 발급·설정·로그 기록 시\nviolations contains {\"policy_id\": \"POL-R-13\", \"server\": s.id, \"action\": \"block_deploy\", \"detail\": \"평문 인증정보 검사 미완료\"} if {\n\tevent_in({\"periodic\", \"config_change\", \"update\"})\n\tsome s in servers\n\tnot s.config_scan.status == \"completed\"\n}"
         }
       ],
@@ -2359,15 +2380,15 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 217,
-          "end": 227,
+          "start": 228,
+          "end": 238,
           "code": "# METADATA\n# title: 서버별 인증정보 귀속\n# description: 상위 서버에 쓰는 인증정보가 바로 그 서버에 귀속된 것이어야 한다. 인증정보를 쓰지 않는 호출은 used=false로 명시한다.\n# custom:\n#   pol_id: POL-R-14\n#   risk_id: RSK-R-08\n#   checkpoint: 서버 연결·토큰 선택 시\nfindings contains lib.finding(\"POL-R-14\", \"DENY\", \"다른 서버에 귀속된 인증정보\") if {\n\tstage == \"request\"\n\tnot credential_ok\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 333,
-          "end": 343,
+          "start": 345,
+          "end": 355,
           "code": "# METADATA\n# title: 서버별 인증정보 귀속(연결 단계)\n# description: 연결에 쓰는 인증정보가 바로 그 서버에 귀속된 것이어야 한다. 인증정보를 쓰지 않는 연결은 used=false로 명시한다.\n# custom:\n#   pol_id: POL-R-14\n#   risk_id: RSK-R-08\n#   checkpoint: 서버 연결·토큰 선택 시\nfindings contains lib.finding(\"POL-R-14\", \"DENY\", \"다른 서버에 귀속됐거나 확인 불가한 인증정보\") if {\n\tstage in {\"connect\", \"oauth\"}\n\tnot connect_credential_ok\n}"
         }
       ],
@@ -2441,29 +2462,29 @@
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 167,
-          "end": 178,
+          "start": 179,
+          "end": 190,
           "code": "# METADATA\n# title: 연결 권한 범위\n# description: 연결이 사용자·Agent에게 주는 Tool·자료 접근권한과 OAuth scope가 업무별 승인 범위 안이어야 연결·인증을 진행한다. 범위 확대는 보안 관리자가 등록부의 승인 범위를 바꾼 뒤에만.\n# custom:\n#   pol_id: POL-R-15\n#   risk_id: RSK-E-01\n#   checkpoint: 연결 권한 요청·갱신 시\nfindings contains lib.finding(\"POL-R-15\", \"DENY\", sprintf(\"승인 범위 밖 권한: %v\", [p])) if {\n\tstage == \"connect\"\n\tsome p in lib.array_or_empty(conn.requested_access)\n\tnot p in lib.array_or_empty(object.get(reg, \"approved_access\", []))\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 180,
-          "end": 183,
+          "start": 192,
+          "end": 195,
           "code": "findings contains lib.finding(\"POL-R-15\", \"DENY\", \"요청 권한 확인 불가\") if {\n\tstage == \"connect\"\n\tnot is_array(object.get(conn, \"requested_access\", null))\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 185,
-          "end": 189,
+          "start": 197,
+          "end": 201,
           "code": "findings contains lib.finding(\"POL-R-15\", \"DENY\", sprintf(\"승인 범위 밖 scope: %v\", [s])) if {\n\tstage == \"oauth\"\n\tsome s in lib.array_or_empty(conn.requested_scopes)\n\tnot s in lib.array_or_empty(object.get(reg, \"approved_scopes\", []))\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 191,
-          "end": 194,
+          "start": 203,
+          "end": 206,
           "code": "findings contains lib.finding(\"POL-R-15\", \"DENY\", \"요청 scope 확인 불가\") if {\n\tstage == \"oauth\"\n\tnot is_array(object.get(conn, \"requested_scopes\", null))\n}"
         }
       ],
@@ -2792,22 +2813,22 @@
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 196,
-          "end": 207,
+          "start": 208,
+          "end": 219,
           "code": "# METADATA\n# title: 연결 방식별 기본 설정\n# description: 원격은 HTTPS만, 로컬은 승인된 실행 설정이 등록부에 있을 때만 시작한다.\n# custom:\n#   pol_id: POL-R-18\n#   risk_id: RSK-R-09\n#   checkpoint: 원격 연결·로컬 서버 시작 시\nfindings contains lib.finding(\"POL-R-18\", \"DENY\", \"원격 평문 연결\") if {\n\tstage == \"connect\"\n\tconn.kind == \"remote\"\n\tnot conn.transport.scheme == \"https\"\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 209,
-          "end": 213,
+          "start": 221,
+          "end": 225,
           "code": "findings contains lib.finding(\"POL-R-18\", \"DENY\", \"로컬 승인 실행 설정 없음\") if {\n\tstage in {\"connect\", \"launch\"}\n\tconn.kind == \"local\"\n\tnot launch_registered\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 223,
-          "end": 226,
+          "start": 235,
+          "end": 238,
           "code": "findings contains lib.finding(\"POL-R-18\", \"DENY\", \"알 수 없는 연결 방식\") if {\n\tstage in {\"connect\", \"launch\"}\n\tnot object.get(conn, \"kind\", null) in {\"remote\", \"local\"}\n}"
         }
       ],
@@ -2944,15 +2965,15 @@
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 228,
-          "end": 239,
+          "start": 240,
+          "end": 251,
           "code": "# METADATA\n# title: 로컬 서버 시작 설정\n# description: 실제 실행 파일·인자·환경 변수·실행 파일 해시가 승인 설정과 모두 같아야 시작한다.\n# custom:\n#   pol_id: POL-R-20\n#   risk_id: RSK-R-11\n#   checkpoint: 로컬 서버 시작·설정 변경 시\nfindings contains lib.finding(\"POL-R-20\", \"DENY\", sprintf(\"승인 실행 설정과 다름: %s\", [k])) if {\n\tstage == \"launch\"\n\tsome k in [\"executable\", \"args\", \"env\", \"sha256\"]\n\tnot launch_field_matches(k)\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 241,
-          "end": 244,
+          "start": 253,
+          "end": 256,
           "code": "findings contains lib.finding(\"POL-R-20\", \"DENY\", \"실행 파일 해시 확인 불가\") if {\n\tstage == \"launch\"\n\tnot launch_hash_known\n}"
         }
       ],
@@ -3026,10 +3047,10 @@
           "rule": "P-CONSENT-001",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2332,
-          "end": 2385,
+          "start": 2342,
+          "end": 2395,
           "refs": [
-            2368
+            2378
           ],
           "code": "            if problem is None:\n                stage = \"intent\"\n                # The last transaction before the send: past this line a cutover or a\n                # revocation no longer stops this call, so it is on record that it may have gone out.\n                async def recheck(connection):\n                    return await _dispatch_flow_recheck(connection, principal, server_id,\n                                                        dispatch_state[\"policy_input\"], pac_payload[\"arguments\"])\n                try:\n                    refused = await dispatch.record(dispatch_state[\"request_id\"], dispatch_state[\"action\"], approval_id,\n                                                     recheck=recheck,\n                                                     idempotency_key=pac_payload.get(\"idempotency_key\"))\n                except Exception:\n                    refused = \"control\"\n                if refused == \"control\":\n                    problem, blocked_verdict = \"Final dispatch checks unavailable\", local_verdict(\n                        \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"전송 직전 확인을 완료하지 못해 실행을 차단했습니다.\")\n                elif refused == \"terminated\":\n                    problem, blocked_verdict = \"Server entered termination before dispatch\", local_verdict(\n                        \"MCP-DECOMM-001\", \"Block\", \"종료·폐기 절차에 들어간 이용 관계입니다. 실행하지 않습니다.\")\n                elif refused == \"principal\":\n                    problem, blocked_verdict = \"Principal was revoked before dispatch\", local_verdict(\n                        \"P-INPUT-001\", \"Block\", \"활성 상태의 등록 계정이 아닙니다.\")\n                elif refused == \"suspended\":\n                    problem, blocked_verdict = \"Server suspended before dispatch\", local_verdict(\n                        \"MCP-REGISTRY-002\", \"Block\", \"자동 중지된 서버입니다.\")\n                elif refused == \"user-suspended\":\n                    problem, blocked_verdict = \"Use suspended before dispatch\", local_verdict(\n                        \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\")\n                elif refused == \"contract\":\n                    problem, blocked_verdict = \"Tool restricted before dispatch\", local_verdict(\n                        \"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")\n                elif refused == \"impact\":\n                    problem, blocked_verdict = \"Human approval changed before dispatch\", local_verdict(\n                        \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 승인 또는 심사 범위가 유효하지 않습니다.\")\n                elif refused == \"consent\":\n                    problem, blocked_verdict = \"Consent changed before dispatch\", local_verdict(\n                        \"P-CONSENT-001\", \"Block\", \"이 도구의 데이터 이용에 유효한 사용자 동의가 없습니다.\")\n                elif refused == \"flow\":\n                    problem, blocked_verdict = \"Flow sources changed before dispatch\", local_verdict(\n                        \"P-FLOW-001\", \"Block\", \"중요정보 열람 이력이 변경되어 다시 판정해야 합니다.\")\n                elif refused == \"approval\":\n                    problem = \"Approval expired or was withdrawn before execution\"\n                elif refused == \"key-conflict\":\n                    problem, blocked_verdict = \"Idempotency key conflict at dispatch\", local_verdict(\n                        \"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON)\n                elif refused in {\"duplicate\", \"duplicate-uncertain\", \"duplicate-completed\"}:\n                    reason = {\"duplicate\": dispatch.IN_PROGRESS_REASON,\n                              \"duplicate-uncertain\": dispatch.UNCERTAIN_REASON,\n                              \"duplicate-completed\": dispatch.COMPLETED_REASON}[refused]\n                    problem, blocked_verdict = \"Duplicate write at dispatch\", local_verdict(\n                        \"P-RATE-003\", \"Block\", reason)\n                elif refused:\n                    problem = \"call reservation expired before dispatch\"\n                laps.lap(\"intent\")"
         },
@@ -3038,18 +3059,18 @@
           "rule": "P-CONSENT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3147,
-          "end": 3160,
+          "start": 3157,
+          "end": 3170,
           "refs": [
-            3156
+            3166
           ],
           "code": "        if result[\"decision\"] in {\"Allow\", \"Alert\", \"Restrict\"} and tool_review.get(\"consent\"):\n            try:\n                reason = await consent.missing(user_token, server_id, tool, cls.data_class, tool_review,\n                                               principal=principal)\n            except Exception as exc:\n                result = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"동의 요청을 확인할 수 없어 실행하지 않았습니다.\",\n                                       error=_root_cause(exc))\n            else:\n                if reason:\n                    result = local_verdict(\"P-CONSENT-001\", \"Block\", reason,\n                                           conditions={\"matched\": [\"tool_reviews.consent\"], \"violated\": [\"user_consents\"]})\n            base_event.update(result)\n            span.set_attribute(\"mcp.decision\", result[\"decision\"])\n            span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 280,
-          "end": 290,
+          "start": 292,
+          "end": 302,
           "code": "# METADATA\n# title: 사용자 연결 승인 화면과 동의\n# description: 제공자·주소·기능이 표시됐고 사용자가 바로 이 서버에 동의했을 때만 연결한다.\n# custom:\n#   pol_id: POL-R-21\n#   risk_id: RSK-R-12\n#   checkpoint: 사용자 서버 연결 동의 전\nfindings contains lib.finding(\"POL-R-21\", \"DENY\", \"필수 정보 미표시 또는 이 서버에 대한 동의 없음\") if {\n\tstage == \"connect\"\n\tnot consent_given\n}"
         }
       ],
@@ -3123,10 +3144,10 @@
           "rule": "P-CONSENT-001",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2332,
-          "end": 2385,
+          "start": 2342,
+          "end": 2395,
           "refs": [
-            2368
+            2378
           ],
           "code": "            if problem is None:\n                stage = \"intent\"\n                # The last transaction before the send: past this line a cutover or a\n                # revocation no longer stops this call, so it is on record that it may have gone out.\n                async def recheck(connection):\n                    return await _dispatch_flow_recheck(connection, principal, server_id,\n                                                        dispatch_state[\"policy_input\"], pac_payload[\"arguments\"])\n                try:\n                    refused = await dispatch.record(dispatch_state[\"request_id\"], dispatch_state[\"action\"], approval_id,\n                                                     recheck=recheck,\n                                                     idempotency_key=pac_payload.get(\"idempotency_key\"))\n                except Exception:\n                    refused = \"control\"\n                if refused == \"control\":\n                    problem, blocked_verdict = \"Final dispatch checks unavailable\", local_verdict(\n                        \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"전송 직전 확인을 완료하지 못해 실행을 차단했습니다.\")\n                elif refused == \"terminated\":\n                    problem, blocked_verdict = \"Server entered termination before dispatch\", local_verdict(\n                        \"MCP-DECOMM-001\", \"Block\", \"종료·폐기 절차에 들어간 이용 관계입니다. 실행하지 않습니다.\")\n                elif refused == \"principal\":\n                    problem, blocked_verdict = \"Principal was revoked before dispatch\", local_verdict(\n                        \"P-INPUT-001\", \"Block\", \"활성 상태의 등록 계정이 아닙니다.\")\n                elif refused == \"suspended\":\n                    problem, blocked_verdict = \"Server suspended before dispatch\", local_verdict(\n                        \"MCP-REGISTRY-002\", \"Block\", \"자동 중지된 서버입니다.\")\n                elif refused == \"user-suspended\":\n                    problem, blocked_verdict = \"Use suspended before dispatch\", local_verdict(\n                        \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\")\n                elif refused == \"contract\":\n                    problem, blocked_verdict = \"Tool restricted before dispatch\", local_verdict(\n                        \"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")\n                elif refused == \"impact\":\n                    problem, blocked_verdict = \"Human approval changed before dispatch\", local_verdict(\n                        \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 승인 또는 심사 범위가 유효하지 않습니다.\")\n                elif refused == \"consent\":\n                    problem, blocked_verdict = \"Consent changed before dispatch\", local_verdict(\n                        \"P-CONSENT-001\", \"Block\", \"이 도구의 데이터 이용에 유효한 사용자 동의가 없습니다.\")\n                elif refused == \"flow\":\n                    problem, blocked_verdict = \"Flow sources changed before dispatch\", local_verdict(\n                        \"P-FLOW-001\", \"Block\", \"중요정보 열람 이력이 변경되어 다시 판정해야 합니다.\")\n                elif refused == \"approval\":\n                    problem = \"Approval expired or was withdrawn before execution\"\n                elif refused == \"key-conflict\":\n                    problem, blocked_verdict = \"Idempotency key conflict at dispatch\", local_verdict(\n                        \"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON)\n                elif refused in {\"duplicate\", \"duplicate-uncertain\", \"duplicate-completed\"}:\n                    reason = {\"duplicate\": dispatch.IN_PROGRESS_REASON,\n                              \"duplicate-uncertain\": dispatch.UNCERTAIN_REASON,\n                              \"duplicate-completed\": dispatch.COMPLETED_REASON}[refused]\n                    problem, blocked_verdict = \"Duplicate write at dispatch\", local_verdict(\n                        \"P-RATE-003\", \"Block\", reason)\n                elif refused:\n                    problem = \"call reservation expired before dispatch\"\n                laps.lap(\"intent\")"
         },
@@ -3135,18 +3156,18 @@
           "rule": "P-CONSENT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3147,
-          "end": 3160,
+          "start": 3157,
+          "end": 3170,
           "refs": [
-            3156
+            3166
           ],
           "code": "        if result[\"decision\"] in {\"Allow\", \"Alert\", \"Restrict\"} and tool_review.get(\"consent\"):\n            try:\n                reason = await consent.missing(user_token, server_id, tool, cls.data_class, tool_review,\n                                               principal=principal)\n            except Exception as exc:\n                result = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"동의 요청을 확인할 수 없어 실행하지 않았습니다.\",\n                                       error=_root_cause(exc))\n            else:\n                if reason:\n                    result = local_verdict(\"P-CONSENT-001\", \"Block\", reason,\n                                           conditions={\"matched\": [\"tool_reviews.consent\"], \"violated\": [\"user_consents\"]})\n            base_event.update(result)\n            span.set_attribute(\"mcp.decision\", result[\"decision\"])\n            span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 300,
-          "end": 310,
+          "start": 312,
+          "end": 322,
           "code": "# METADATA\n# title: 동의의 재사용 범위\n# description: 동의한 사용자·서버·기능이 지금 요청과 같고 기간 안일 때만 이전 동의를 쓴다.\n# custom:\n#   pol_id: POL-R-22\n#   risk_id: RSK-R-12\n#   checkpoint: 사용자 연결 동의 적용 시\nfindings contains lib.finding(\"POL-R-22\", \"DENY\", \"동의 대상 불일치 또는 기간 만료\") if {\n\tstage == \"connect\"\n\tnot consent_applies\n}"
         }
       ],
@@ -3262,8 +3283,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 93,
-          "end": 103,
+          "start": 104,
+          "end": 114,
           "code": "# METADATA\n# title: 사용자·Agent 위임 범위\n# description: 사용자·Agent·서버·Tool·자료·작업이 모두 현재 위임 범위 안이고 기간이 유효해야 실행한다.\n# custom:\n#   pol_id: POL-E-01\n#   risk_id: RSK-E-01\n#   checkpoint: Tool 실행 요청마다\nfindings contains lib.finding(\"POL-E-01\", \"DENY\", \"위임 범위 밖 또는 만료\") if {\n\tstage == \"request\"\n\tnot delegated\n}"
         }
       ],
@@ -3339,10 +3360,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2280,
-          "end": 2297,
+          "start": 2290,
+          "end": 2307,
           "refs": [
-            2293
+            2303
           ],
           "code": "            if problem is None and approval_id is not None:\n                # Discovery may take longer than the remaining approval lifetime.\n                approval = await db.fetch_one(\"SELECT * FROM approvals WHERE id=%s\", (approval_id,))\n                if not high_impact.live(approval, datetime.now(UTC)):\n                    problem = \"Approval expired or was withdrawn before execution\"\n                if problem is None:\n                    # Stored claims passed ingress once; approval does not undo a later logout or disposal.\n                    try:\n                        claims = pac_payload.get(\"transport_claims\") or {}\n                        revoked = await asyncio.to_thread(disposal.blocked, jti=claims.get(\"jti\"), raise_errors=True) or bool(await db.fetch_one(\n                            \"SELECT jti FROM agent_revoked_tokens WHERE jti=%s\", (claims.get(\"jti\"),)))\n                    except Exception:\n                        problem, blocked_verdict = \"Requester revocation check unavailable\", local_verdict(\n                            \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"요청자 인증의 철회 상태를 확인하지 못해 실행을 차단했습니다.\")\n                    else:\n                        if revoked:\n                            problem, blocked_verdict = \"Requester token revoked before dispatch\", local_verdict(\n                                \"P-INPUT-001\", \"Block\", \"폐기되었거나 철회된 요청자 인증입니다.\")"
         },
@@ -3351,10 +3372,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2298,
-          "end": 2330,
+          "start": 2308,
+          "end": 2340,
           "refs": [
-            2326
+            2336
           ],
           "code": "            if problem is None:\n                person = await db.fetch_one(\"SELECT * FROM principals WHERE token=%s\", (principal,))\n                from .endpoint_plane import managed_failure\n                failure = await managed_failure(person or {}, pac_payload.get(\"transport_claims\") or {}, server=server_id)\n                if failure:\n                    problem = failure\n                    blocked_verdict = local_verdict(\"ENDPOINT-MANAGED-001\", \"Block\", failure)\n                if not person or person[\"status\"] != \"active\":\n                    problem = \"Principal was revoked before dispatch\"\n                elif not failure:\n                    final_input = dict(dispatch_state[\"policy_input\"])\n                    final_input[\"now\"] = datetime.now(UTC).isoformat()\n                    live = next(row for row in registered if row[\"name\"] == tool)\n                    # The description and schema were just matched above; the build id this connection\n                    # happened to report is not part of the reviewed contract.\n                    live = {**live, \"observed_server_version\": live[\"approved_server_version\"],\n                            \"observed_description_hash\": canonical_hash(observed[tool][\"description\"]),\n                            \"observed_schema_hash\": canonical_hash(observed[tool][\"input_schema\"])}\n                    original = pac_payload[\"arguments\"]\n                    final_input[\"contract\"] = await _contract(server_id, tool)\n                    final_input[\"pac\"] = await pac.build(\n                        pac_payload, person, classify.classify(server_id, tool, original, principal), live,\n                        final_input[\"contract\"], final_input[\"context\"], dispatch_state[\"request_id\"],\n                        GATEWAY_ENVIRONMENT, approval_id)\n                    dispatch_state[\"policy_input\"] = final_input\n                    try:\n                        verdict = await _policy(final_input)\n                    except Exception:\n                        verdict = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"실행 직전 PAC 재검증에 실패했습니다.\")\n                    if verdict[\"decision\"] not in {\"Allow\", \"Alert\", \"Restrict\"}:\n                        problem, blocked_verdict = \"PAC changed before dispatch\", verdict\n                    elif verdict.get(\"restrictions\", {}) != dispatch_state.get(\"restrictions\", {}):\n                        problem = \"Restrictions changed before dispatch\""
         },
@@ -3363,10 +3384,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2332,
-          "end": 2385,
+          "start": 2342,
+          "end": 2395,
           "refs": [
-            2347
+            2357
           ],
           "code": "            if problem is None:\n                stage = \"intent\"\n                # The last transaction before the send: past this line a cutover or a\n                # revocation no longer stops this call, so it is on record that it may have gone out.\n                async def recheck(connection):\n                    return await _dispatch_flow_recheck(connection, principal, server_id,\n                                                        dispatch_state[\"policy_input\"], pac_payload[\"arguments\"])\n                try:\n                    refused = await dispatch.record(dispatch_state[\"request_id\"], dispatch_state[\"action\"], approval_id,\n                                                     recheck=recheck,\n                                                     idempotency_key=pac_payload.get(\"idempotency_key\"))\n                except Exception:\n                    refused = \"control\"\n                if refused == \"control\":\n                    problem, blocked_verdict = \"Final dispatch checks unavailable\", local_verdict(\n                        \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"전송 직전 확인을 완료하지 못해 실행을 차단했습니다.\")\n                elif refused == \"terminated\":\n                    problem, blocked_verdict = \"Server entered termination before dispatch\", local_verdict(\n                        \"MCP-DECOMM-001\", \"Block\", \"종료·폐기 절차에 들어간 이용 관계입니다. 실행하지 않습니다.\")\n                elif refused == \"principal\":\n                    problem, blocked_verdict = \"Principal was revoked before dispatch\", local_verdict(\n                        \"P-INPUT-001\", \"Block\", \"활성 상태의 등록 계정이 아닙니다.\")\n                elif refused == \"suspended\":\n                    problem, blocked_verdict = \"Server suspended before dispatch\", local_verdict(\n                        \"MCP-REGISTRY-002\", \"Block\", \"자동 중지된 서버입니다.\")\n                elif refused == \"user-suspended\":\n                    problem, blocked_verdict = \"Use suspended before dispatch\", local_verdict(\n                        \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\")\n                elif refused == \"contract\":\n                    problem, blocked_verdict = \"Tool restricted before dispatch\", local_verdict(\n                        \"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")\n                elif refused == \"impact\":\n                    problem, blocked_verdict = \"Human approval changed before dispatch\", local_verdict(\n                        \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 승인 또는 심사 범위가 유효하지 않습니다.\")\n                elif refused == \"consent\":\n                    problem, blocked_verdict = \"Consent changed before dispatch\", local_verdict(\n                        \"P-CONSENT-001\", \"Block\", \"이 도구의 데이터 이용에 유효한 사용자 동의가 없습니다.\")\n                elif refused == \"flow\":\n                    problem, blocked_verdict = \"Flow sources changed before dispatch\", local_verdict(\n                        \"P-FLOW-001\", \"Block\", \"중요정보 열람 이력이 변경되어 다시 판정해야 합니다.\")\n                elif refused == \"approval\":\n                    problem = \"Approval expired or was withdrawn before execution\"\n                elif refused == \"key-conflict\":\n                    problem, blocked_verdict = \"Idempotency key conflict at dispatch\", local_verdict(\n                        \"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON)\n                elif refused in {\"duplicate\", \"duplicate-uncertain\", \"duplicate-completed\"}:\n                    reason = {\"duplicate\": dispatch.IN_PROGRESS_REASON,\n                              \"duplicate-uncertain\": dispatch.UNCERTAIN_REASON,\n                              \"duplicate-completed\": dispatch.COMPLETED_REASON}[refused]\n                    problem, blocked_verdict = \"Duplicate write at dispatch\", local_verdict(\n                        \"P-RATE-003\", \"Block\", reason)\n                elif refused:\n                    problem = \"call reservation expired before dispatch\"\n                laps.lap(\"intent\")"
         },
@@ -3375,10 +3396,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2837,
-          "end": 2841,
+          "start": 2847,
+          "end": 2851,
           "refs": [
-            2839
+            2849
           ],
           "code": "        if suspension_error:\n            base_event.update(local_verdict(\n                \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"사용자 중지 상태를 확인할 수 없어 실행하지 않았습니다.\",\n                error=_root_cause(suspension_error)))\n            return await _decision_payload(base_event, laps)"
         },
@@ -3387,10 +3408,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2889,
-          "end": 2895,
+          "start": 2899,
+          "end": 2905,
           "refs": [
-            2893
+            2903
           ],
           "code": "        try:\n            context = await _reserve_call(request_id, user_token, server_id, tool, arguments, cls.data_class, cls.action)\n        except Exception as exc:\n            base_event.update(local_verdict(\n                \"P-CONTROL-FAIL-CLOSED\", \"Block\",\n                \"호출 예약 상태 저장소를 사용할 수 없어 실행하지 않았습니다.\", error=_root_cause(exc)))\n            return await _decision_payload(base_event, laps)"
         },
@@ -3399,10 +3420,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2902,
-          "end": 2919,
+          "start": 2912,
+          "end": 2929,
           "refs": [
-            2907
+            2917
           ],
           "code": "        if replay_key and cls.action in {\"w\", \"x\"}:\n            try:\n                kind, stored = await call_replay.lookup(user_token, replay_fingerprint, replay_key)\n            except Exception:\n                logging.getLogger(__name__).warning(\"replay lookup failed\", exc_info=True)\n                base_event.update(local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\",\n                                                \"이전 요청 결과 저장소를 확인할 수 없어 실행하지 않았습니다.\"))\n                return await _decision_payload(base_event, laps)\n            if kind == \"conflict\":\n                base_event.update(local_verdict(\"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON))\n                return await _decision_payload(base_event, laps)\n            if kind == \"replay\":\n                masked = list(stored[\"masked_types\"] or [])\n                base_event.update(local_verdict(\n                    \"POL-E-22\", \"Allow\", call_replay.REPLAY_REASON, result=stored[\"result\"], replayed=True,\n                    result_evidence={**response_evidence(stored[\"result\"], \"masked\" if masked else \"returned\", masked),\n                                     \"replay_of\": str(stored[\"request_id\"])}))\n                return await _decision_payload(base_event, laps)"
         },
@@ -3411,10 +3432,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3083,
-          "end": 3087,
+          "start": 3093,
+          "end": 3097,
           "refs": [
-            3086
+            3096
           ],
           "code": "        try:\n            result = await _policy(policy_input)\n        except Exception as exc:\n            result = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"OPA 정책 결정에 실패하여 기본 차단했습니다.\")\n            base_event[\"error\"] = _root_cause(exc)"
         },
@@ -3423,10 +3444,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3147,
-          "end": 3160,
+          "start": 3157,
+          "end": 3170,
           "refs": [
-            3152
+            3162
           ],
           "code": "        if result[\"decision\"] in {\"Allow\", \"Alert\", \"Restrict\"} and tool_review.get(\"consent\"):\n            try:\n                reason = await consent.missing(user_token, server_id, tool, cls.data_class, tool_review,\n                                               principal=principal)\n            except Exception as exc:\n                result = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"동의 요청을 확인할 수 없어 실행하지 않았습니다.\",\n                                       error=_root_cause(exc))\n            else:\n                if reason:\n                    result = local_verdict(\"P-CONSENT-001\", \"Block\", reason,\n                                           conditions={\"matched\": [\"tool_reviews.consent\"], \"violated\": [\"user_consents\"]})\n            base_event.update(result)\n            span.set_attribute(\"mcp.decision\", result[\"decision\"])\n            span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -3435,10 +3456,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3174,
-          "end": 3187,
+          "start": 3184,
+          "end": 3197,
           "refs": [
-            3178
+            3188
           ],
           "code": "        if result[\"decision\"] in {\"Allow\", \"Alert\", \"Restrict\"}:\n            try:\n                state, confirmation_id = await self_confirm.gate(user_token, cls, tool_review, arguments)\n            except Exception as exc:\n                result = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"본인 확인 상태를 확인할 수 없어 실행하지 않았습니다.\",\n                                       error=_root_cause(exc))\n            else:\n                if state in {\"pending\", \"mismatch\"}:\n                    result = local_verdict(self_confirm.POLICY_ID, \"Block\", self_confirm.REASON[state],\n                                           confirmation_id=confirmation_id, conflicts=[policy_basis])\n            if result[\"decision\"] == \"Block\":\n                base_event.update(result)\n                span.set_attribute(\"mcp.decision\", result[\"decision\"])\n                span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -3447,10 +3468,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3294,
-          "end": 3305,
+          "start": 3304,
+          "end": 3315,
           "refs": [
-            3296
+            3306
           ],
           "code": "            except (DispatchRejected, upstream.CredentialUnavailable) as exc:\n                base_event.update(exc.verdict if isinstance(exc, DispatchRejected) and exc.verdict else local_verdict(\n                    \"P-CONTROL-FAIL-CLOSED\", \"Block\",\n                    \"실행 직전 계약 또는 승인 재검증에 실패하여 도구 호출을 전달하지 않았습니다.\",\n                    upstream_attempted=False, error=str(exc),\n                ))\n                span.record_exception(RuntimeError(_root_cause(exc)))\n                # Record the drift now so the next call is refused up front.\n                try:\n                    await refresh_catalog(server_id)\n                except Exception:\n                    pass"
         },
@@ -3485,8 +3506,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 115,
-          "end": 125,
+          "start": 126,
+          "end": 136,
           "code": "# METADATA\n# title: 호출마다 새로 내린 판정\n# description: 저장된 결과가 아니라 이번 호출에 대해 권한 저장소를 새로 조회한 결과여야 한다. 조회 실패면 차단.\n# custom:\n#   pol_id: POL-E-02\n#   risk_id: RSK-E-02\n#   checkpoint: Tool 호출 시마다\nfindings contains lib.finding(\"POL-E-02\", \"DENY\", \"이번 호출의 권한 조회 실패·재사용\") if {\n\tstage == \"request\"\n\tnot fresh_permission_lookup\n}"
         }
       ],
@@ -3589,8 +3610,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 132,
-          "end": 143,
+          "start": 143,
+          "end": 154,
           "code": "# METADATA\n# title: 문서 단위 사용 권한\n# description: 문서를 다루는 Tool은 대상 문서까지 사용자·Agent·서버·Tool 조합으로 승인돼 있어야 한다. 문서 ID를 모르면 차단.\n# custom:\n#   pol_id: POL-E-03\n#   risk_id: RSK-E-01\n#   checkpoint: 각 Tool 호출 시\nfindings contains lib.finding(\"POL-E-03\", \"DENY\", \"문서 권한 없음·불명확\") if {\n\tstage == \"request\"\n\ttool.document_scoped == true\n\tnot document_granted\n}"
         }
       ],
@@ -3668,10 +3689,10 @@
           "rule": "MCP-OUTPUT-001",
           "function": "_upstream_failure",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2456,
-          "end": 2496,
+          "start": 2466,
+          "end": 2506,
           "refs": [
-            2472
+            2482
           ],
           "code": "def _upstream_failure(exc: Exception, event: dict) -> dict:\n    executed = bool(event.get(\"upstream_executed\"))\n    attempted = bool(event.get(\"upstream_attempted\"))\n    timed_out = False\n    pending = [exc]\n    seen = set()\n    while pending:\n        error = pending.pop()\n        if id(error) in seen:\n            continue\n        seen.add(id(error))\n        if getattr(error, 'local_policy', None):\n            return local_verdict(error.local_policy, 'Block', str(error), upstream_executed=executed,\n                                 upstream_attempted=attempted, result=None,\n                                 result_evidence={'disposition':'unknown' if attempted else 'not_executed'})\n        if isinstance(error, output_contract.WireRejected):\n            return local_verdict(\"MCP-OUTPUT-001\", \"Block\", \"협상된 출력 형식과 일치하지 않아 결과를 보류했습니다.\",\n                                 upstream_executed=True, upstream_attempted=True, result=None,\n                                 result_evidence={\"disposition\": \"withheld\"})\n        if isinstance(error, output_contract.OutputSchemaTooComplex):\n            return local_verdict(\"MCP-CATALOG-001\", \"Block\", \"도구 출력 스키마의 검사 한도를 초과했습니다.\",\n                                 upstream_executed=executed, upstream_attempted=attempted, result=None,\n                                 result_evidence={\"disposition\": \"withheld\" if executed else \"not_executed\"})\n        if isinstance(error, httpx.HTTPStatusError):\n            event[\"upstream_http_status\"] = error.response.status_code\n        if isinstance(error, (TimeoutError, httpx.TimeoutException)):\n            timed_out = True\n        if isinstance(error, DestinationBlocked):\n            return local_verdict(error.policy_id, \"Block\", str(error) if str(error) else \"연결 목적지 주소 검사에 실패하여 연결을 차단했습니다.\",\n                                 upstream_executed=executed, upstream_attempted=attempted, result=None,\n                                 result_evidence={\"disposition\": \"withheld\" if executed else \"unknown\" if attempted else \"not_executed\"},\n                                 error=_root_cause(error))\n        pending.extend(getattr(error, \"exceptions\", ()))\n        if error.__cause__ is not None:\n            pending.append(error.__cause__)\n    return local_verdict(\"MCP-UPSTREAM-001\", \"Block\",\n                         \"허용 후 MCP 처리를 완료하지 못했습니다. 실제 실행 여부는 하위 시스템 증거와 함께 확인해야 합니다.\",\n                         restrictions=event.get(\"restrictions\") or {}, exception=event.get(\"exception\"),\n                         upstream_executed=executed, upstream_attempted=attempted, result=None,\n                         result_evidence={\"disposition\": \"withheld\" if executed else \"unknown\" if attempted else \"not_executed\"},\n                         error=_root_cause(exc), error_kind=\"timeout\" if timed_out else None)"
         },
@@ -3680,10 +3701,10 @@
           "rule": "MCP-OUTPUT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3313,
-          "end": 3323,
+          "start": 3323,
+          "end": 3333,
           "refs": [
-            3316
+            3326
           ],
           "code": "            except ResultRejected as exc:\n                # The call did run upstream; only the answer is withheld.\n                base_event.update(local_verdict(\n                    \"MCP-OUTPUT-001\", \"Block\",\n                    \"upstream 결과가 출력 통제에 걸려 반환하지 않았습니다. 호출 자체는 실행됐습니다.\",\n                    restrictions=base_event.get(\"restrictions\") or {},\n                    exception=base_event.get(\"exception\"),\n                    upstream_executed=True, result=None, error=str(exc),\n                    result_evidence=exc.evidence or {\"disposition\": \"withheld\"},\n                ))\n                span.record_exception(RuntimeError(_root_cause(exc)))"
         },
@@ -3710,15 +3731,15 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 240,
-          "end": 251,
+          "start": 251,
+          "end": 262,
           "code": "# METADATA\n# title: 외부 내용을 권한 변경·승인 입력으로 쓰는 흐름\n# description: 승인·권한 변경을 뜻하는 요청은 인자에 외부 문서·Tool 결과에서 온 내용이 없다는 관측이 있어야 진행한다.\n# custom:\n#   pol_id: POL-E-04\n#   risk_id: RSK-E-03\n#   checkpoint: 외부 문서·Tool 결과를 Agent에 전달할 때\nfindings contains lib.finding(\"POL-E-04\", \"DENY\", \"외부 내용이 승인·권한 변경 입력으로 쓰임\") if {\n\tstage in {\"request\", \"response\"}\n\tobject.get(req, \"intent\", \"call\") in {\"approval\", \"permission_change\"}\n\tnot facts.provenance.external_content == false\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 253,
-          "end": 256,
+          "start": 264,
+          "end": 267,
           "code": "findings contains lib.finding(\"POL-E-04\", \"DENY\", \"알 수 없는 요청 의도\") if {\n\tstage in {\"request\", \"response\"}\n\tnot object.get(req, \"intent\", \"call\") in {\"call\", \"approval\", \"permission_change\"}\n}"
         }
       ],
@@ -3803,10 +3824,10 @@
           "rule": "P-INPUT-FIELD-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2956,
-          "end": 2959,
+          "start": 2966,
+          "end": 2969,
           "refs": [
-            2958
+            2968
           ],
           "code": "        if tool_review.get(\"inputs\") is not None and (outside := sorted(set(arguments) - set(tool_review[\"inputs\"]))):\n            base_event.update(local_verdict(\n                \"P-INPUT-FIELD-001\", \"Block\", f\"승인된 입력 항목 밖의 인자는 보내지 않습니다: {', '.join(outside[:10])}\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -3821,29 +3842,29 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 258,
-          "end": 268,
+          "start": 269,
+          "end": 279,
           "code": "# METADATA\n# title: 자유 형식 입력의 비밀정보·불필요 개인정보\n# description: 입력 검사가 끝나야 하고, 토큰·비밀정보가 남거나 Tool에 승인되지 않은 개인정보 항목이 있으면 전송 차단.\n# custom:\n#   pol_id: POL-E-05\n#   risk_id: RSK-E-04\n#   checkpoint: 자유 형식 Tool 입력 전송 전\nfindings contains lib.finding(\"POL-E-05\", \"DENY\", \"입력 검사 미완료\") if {\n\tstage == \"request\"\n\tnot facts.inspection.status == \"completed\"\n}"
-        },
-        {
-          "kind": "definition",
-          "file": "policy/pac/call.rego",
-          "start": 270,
-          "end": 273,
-          "code": "findings contains lib.finding(\"POL-E-05\", \"DENY\", \"입력 검사 결과 목록 없음\") if {\n\tstage == \"request\"\n\tnot inspection_lists_ok\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
           "start": 281,
           "end": 284,
+          "code": "findings contains lib.finding(\"POL-E-05\", \"DENY\", \"입력 검사 결과 목록 없음\") if {\n\tstage == \"request\"\n\tnot inspection_lists_ok\n}"
+        },
+        {
+          "kind": "definition",
+          "file": "policy/pac/call.rego",
+          "start": 292,
+          "end": 295,
           "code": "findings contains lib.finding(\"POL-E-05\", \"DENY\", \"입력에 비밀정보\") if {\n\tstage == \"request\"\n\tcount(lib.array_or_empty(object.get(facts, [\"inspection\", \"secrets\"], []))) > 0\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 286,
-          "end": 290,
+          "start": 297,
+          "end": 301,
           "code": "findings contains lib.finding(\"POL-E-05\", \"DENY\", sprintf(\"업무 무관 개인정보: %s\", [kind])) if {\n\tstage == \"request\"\n\tsome kind in lib.array_or_empty(object.get(facts, [\"inspection\", \"personal_data\"], []))\n\tnot kind in lib.array_or_empty(object.get(tool, \"personal_fields_allowed\", []))\n}"
         }
       ],
@@ -4055,8 +4076,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 335,
-          "end": 346,
+          "start": 346,
+          "end": 357,
           "code": "# METADATA\n# title: 외부 전송의 최종 수신지\n# description: 주소 이동 뒤의 최종 호스트가 이 Tool의 승인 수신지이고 해석된 IP가 모두 공인 주소여야 전송한다.\n# custom:\n#   pol_id: POL-E-07\n#   risk_id: RSK-E-06\n#   checkpoint: Tool의 외부 전송 시과 주소 이동 후\nfindings contains lib.finding(\"POL-E-07\", \"DENY\", \"미승인 최종 수신지\") if {\n\tstage == \"request\"\n\treq.operation == \"external_send\"\n\tnot egress_destination_ok\n}"
         }
       ],
@@ -4192,8 +4213,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 355,
-          "end": 365,
+          "start": 366,
+          "end": 376,
           "code": "# METADATA\n# title: 외부 전송의 자료·수신자·목적 조합\n# custom:\n#   pol_id: POL-E-08\n#   risk_id: RSK-E-06\n#   checkpoint: 자료 외부 전송 시\nfindings contains lib.finding(\"POL-E-08\", \"DENY\", \"승인되지 않은 자료·수신자·목적 조합\") if {\n\tstage == \"request\"\n\treq.operation == \"external_send\"\n\tnot transfer_approved\n}"
         }
       ],
@@ -4272,10 +4293,10 @@
           "rule": "POL-E-09",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2964,
-          "end": 2972,
+          "start": 2974,
+          "end": 2982,
           "refs": [
-            2966
+            2976
           ],
           "code": "        try:\n            reason = file_scope.check(scope_spec, principal, cls, tool_row, arguments)\n            policy_id = \"POL-E-09\"\n            if not reason:\n                reason = await requester_acl.check(scope_spec, principal, cls, tool_row, arguments)\n                policy_id = \"POL-E-18\"\n        except Exception as exc:\n            reason, policy_id = \"요청 대상의 권한을 확인하지 못해 실행하지 않았습니다.\", \"POL-E-18\"\n            base_event[\"error\"] = _root_cause(exc)"
         },
@@ -4298,8 +4319,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 374,
-          "end": 385,
+          "start": 385,
+          "end": 396,
           "code": "# METADATA\n# title: 파일 요청의 실제 경로\n# description: 심볼릭 링크와 상위 이동을 푼 실제 경로가 승인 폴더 안이어야 한다. 경로를 받았는데 실제 경로를 모르면 차단.\n# custom:\n#   pol_id: POL-E-09\n#   risk_id: RSK-E-07\n#   checkpoint: 문서·파일 요청의 경로 해석 후\nfindings contains lib.finding(\"POL-E-09\", \"DENY\", \"허용 폴더 밖 파일\") if {\n\tstage == \"request\"\n\tfile_request\n\tnot path_inside_root\n}"
         }
       ],
@@ -4472,22 +4493,22 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 405,
-          "end": 415,
+          "start": 419,
+          "end": 429,
           "code": "# METADATA\n# title: 서버 간 자료·인증정보 전달\n# description: 다른 서버에서 온 자료는 출발·수신 서버쌍·자료·목적이 승인된 경우만 넘긴다. 인증정보는 어떤 경우에도 넘기지 않는다.\n# custom:\n#   pol_id: POL-E-11\n#   risk_id: RSK-E-09\n#   checkpoint: 서버 A의 자료·인증정보를 서버 B에 넘기기 전\nfindings contains lib.finding(\"POL-E-11\", \"DENY\", \"인증정보의 서버 간 전달\") if {\n\tstage == \"request\"\n\tnot facts.data.contains_credential == false\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 417,
-          "end": 422,
+          "start": 431,
+          "end": 436,
           "code": "findings contains lib.finding(\"POL-E-11\", \"DENY\", \"승인되지 않은 서버 간 전달\") if {\n\tstage == \"request\"\n\tis_string(req.source_server)\n\treq.source_server != req.server_id\n\tnot flow_approved\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 424,
-          "end": 429,
+          "start": 438,
+          "end": 443,
           "code": "# 출처 항목이 있는데 서버 ID 형식이 아니면 「서버 간 전달 아님」으로 보지 않는다.\nfindings contains lib.finding(\"POL-E-11\", \"DENY\", \"출처 서버 형식 오류\") if {\n\tstage == \"request\"\n\t\"source_server\" in object.keys(req)\n\tnot lib.text(req.source_server)\n}"
         }
       ],
@@ -4627,10 +4648,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2923,
-          "end": 2926,
+          "start": 2933,
+          "end": 2936,
           "refs": [
-            2925
+            2935
           ],
           "code": "        if len(json.dumps(arguments, ensure_ascii=False).encode()) > MAX_ARGUMENT_BYTES:\n            base_event.update(local_verdict(\n                \"P-INPUT-SCHEMA-001\", \"Block\", f\"도구 인자가 {MAX_ARGUMENT_BYTES // 1024}KB를 넘어 보내지 않았습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4639,10 +4660,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2929,
-          "end": 2932,
+          "start": 2939,
+          "end": 2942,
           "refs": [
-            2931
+            2941
           ],
           "code": "        if any(\"\\x00\" in value for value in _decoded_strings(arguments)):\n            base_event.update(local_verdict(\n                \"P-INPUT-SCHEMA-001\", \"Block\", \"도구 인자에 기록할 수 없는 NUL 문자가 있어 보내지 않았습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4651,10 +4672,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2937,
-          "end": 2941,
+          "start": 2947,
+          "end": 2951,
           "refs": [
-            2940
+            2950
           ],
           "code": "        if tool_row and tool_row.get(\"input_schema\") and tool_row[\"enabled\"]:\n            if not Draft202012Validator(tool_row[\"input_schema\"]).is_valid(arguments):\n                base_event.update(local_verdict(\n                    \"P-INPUT-SCHEMA-001\", \"Block\", \"도구 인자가 승인된 입력 형식과 다릅니다.\"))\n                return await _decision_payload(base_event, laps)"
         },
@@ -4677,15 +4698,15 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 292,
-          "end": 302,
+          "start": 303,
+          "end": 313,
           "code": "# METADATA\n# title: 명령·API Tool의 작업과 인자\n# custom:\n#   pol_id: POL-E-13\n#   risk_id: RSK-E-11\n#   checkpoint: 명령·API Tool 호출 시\nfindings contains lib.finding(\"POL-E-13\", \"DENY\", \"명령·API로 분류되지 않은 Tool의 실행\") if {\n\tstage == \"request\"\n\treq.operation == \"execute\"\n\tnot object.get(tool, \"kind\", null) in {\"command\", \"api\"}\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 304,
-          "end": 308,
+          "start": 315,
+          "end": 319,
           "code": "findings contains lib.finding(\"POL-E-13\", \"DENY\", \"미승인 작업 또는 검증되지 않은 인자\") if {\n\tstage == \"request\"\n\ttool.kind in {\"command\", \"api\"}\n\tnot command_ok\n}"
         }
       ],
@@ -4765,8 +4786,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 439,
-          "end": 449,
+          "start": 453,
+          "end": 463,
           "code": "# METADATA\n# title: Tool의 URL 접속 목적지\n# custom:\n#   pol_id: POL-E-14\n#   risk_id: RSK-E-12\n#   checkpoint: Tool의 URL 접속 전·DNS/주소 이동 후\nfindings contains lib.finding(\"POL-E-14\", \"DENY\", \"내부 보호 주소 또는 허용 범위 밖 URL\") if {\n\tstage == \"request\"\n\ttool.fetches_url == true\n\tnot url_destination_ok\n}"
         }
       ],
@@ -4847,10 +4868,10 @@
           "rule": "P-INPUT-FIELD-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2956,
-          "end": 2959,
+          "start": 2966,
+          "end": 2969,
           "refs": [
-            2958
+            2968
           ],
           "code": "        if tool_review.get(\"inputs\") is not None and (outside := sorted(set(arguments) - set(tool_review[\"inputs\"]))):\n            base_event.update(local_verdict(\n                \"P-INPUT-FIELD-001\", \"Block\", f\"승인된 입력 항목 밖의 인자는 보내지 않습니다: {', '.join(outside[:10])}\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4859,10 +4880,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2923,
-          "end": 2926,
+          "start": 2933,
+          "end": 2936,
           "refs": [
-            2925
+            2935
           ],
           "code": "        if len(json.dumps(arguments, ensure_ascii=False).encode()) > MAX_ARGUMENT_BYTES:\n            base_event.update(local_verdict(\n                \"P-INPUT-SCHEMA-001\", \"Block\", f\"도구 인자가 {MAX_ARGUMENT_BYTES // 1024}KB를 넘어 보내지 않았습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4871,10 +4892,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2929,
-          "end": 2932,
+          "start": 2939,
+          "end": 2942,
           "refs": [
-            2931
+            2941
           ],
           "code": "        if any(\"\\x00\" in value for value in _decoded_strings(arguments)):\n            base_event.update(local_verdict(\n                \"P-INPUT-SCHEMA-001\", \"Block\", \"도구 인자에 기록할 수 없는 NUL 문자가 있어 보내지 않았습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4883,18 +4904,18 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2937,
-          "end": 2941,
+          "start": 2947,
+          "end": 2951,
           "refs": [
-            2940
+            2950
           ],
           "code": "        if tool_row and tool_row.get(\"input_schema\") and tool_row[\"enabled\"]:\n            if not Draft202012Validator(tool_row[\"input_schema\"]).is_valid(arguments):\n                base_event.update(local_verdict(\n                    \"P-INPUT-SCHEMA-001\", \"Block\", \"도구 인자가 승인된 입력 형식과 다릅니다.\"))\n                return await _decision_payload(base_event, laps)"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 315,
-          "end": 324,
+          "start": 326,
+          "end": 335,
           "code": "# METADATA\n# title: 승인 입력 스키마\n# custom:\n#   pol_id: POL-E-15\n#   risk_id: RSK-E-13\n#   checkpoint: Tool 입력 수신 시\nfindings contains lib.finding(\"POL-E-15\", \"DENY\", \"스키마 위반·정의되지 않은 항목\") if {\n\tstage == \"request\"\n\tnot schema_ok\n}"
         }
       ],
@@ -4970,10 +4991,10 @@
           "rule": "MCP-OUTPUT-001",
           "function": "_upstream_failure",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2456,
-          "end": 2496,
+          "start": 2466,
+          "end": 2506,
           "refs": [
-            2472
+            2482
           ],
           "code": "def _upstream_failure(exc: Exception, event: dict) -> dict:\n    executed = bool(event.get(\"upstream_executed\"))\n    attempted = bool(event.get(\"upstream_attempted\"))\n    timed_out = False\n    pending = [exc]\n    seen = set()\n    while pending:\n        error = pending.pop()\n        if id(error) in seen:\n            continue\n        seen.add(id(error))\n        if getattr(error, 'local_policy', None):\n            return local_verdict(error.local_policy, 'Block', str(error), upstream_executed=executed,\n                                 upstream_attempted=attempted, result=None,\n                                 result_evidence={'disposition':'unknown' if attempted else 'not_executed'})\n        if isinstance(error, output_contract.WireRejected):\n            return local_verdict(\"MCP-OUTPUT-001\", \"Block\", \"협상된 출력 형식과 일치하지 않아 결과를 보류했습니다.\",\n                                 upstream_executed=True, upstream_attempted=True, result=None,\n                                 result_evidence={\"disposition\": \"withheld\"})\n        if isinstance(error, output_contract.OutputSchemaTooComplex):\n            return local_verdict(\"MCP-CATALOG-001\", \"Block\", \"도구 출력 스키마의 검사 한도를 초과했습니다.\",\n                                 upstream_executed=executed, upstream_attempted=attempted, result=None,\n                                 result_evidence={\"disposition\": \"withheld\" if executed else \"not_executed\"})\n        if isinstance(error, httpx.HTTPStatusError):\n            event[\"upstream_http_status\"] = error.response.status_code\n        if isinstance(error, (TimeoutError, httpx.TimeoutException)):\n            timed_out = True\n        if isinstance(error, DestinationBlocked):\n            return local_verdict(error.policy_id, \"Block\", str(error) if str(error) else \"연결 목적지 주소 검사에 실패하여 연결을 차단했습니다.\",\n                                 upstream_executed=executed, upstream_attempted=attempted, result=None,\n                                 result_evidence={\"disposition\": \"withheld\" if executed else \"unknown\" if attempted else \"not_executed\"},\n                                 error=_root_cause(error))\n        pending.extend(getattr(error, \"exceptions\", ()))\n        if error.__cause__ is not None:\n            pending.append(error.__cause__)\n    return local_verdict(\"MCP-UPSTREAM-001\", \"Block\",\n                         \"허용 후 MCP 처리를 완료하지 못했습니다. 실제 실행 여부는 하위 시스템 증거와 함께 확인해야 합니다.\",\n                         restrictions=event.get(\"restrictions\") or {}, exception=event.get(\"exception\"),\n                         upstream_executed=executed, upstream_attempted=attempted, result=None,\n                         result_evidence={\"disposition\": \"withheld\" if executed else \"unknown\" if attempted else \"not_executed\"},\n                         error=_root_cause(exc), error_kind=\"timeout\" if timed_out else None)"
         },
@@ -4982,10 +5003,10 @@
           "rule": "MCP-OUTPUT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3313,
-          "end": 3323,
+          "start": 3323,
+          "end": 3333,
           "refs": [
-            3316
+            3326
           ],
           "code": "            except ResultRejected as exc:\n                # The call did run upstream; only the answer is withheld.\n                base_event.update(local_verdict(\n                    \"MCP-OUTPUT-001\", \"Block\",\n                    \"upstream 결과가 출력 통제에 걸려 반환하지 않았습니다. 호출 자체는 실행됐습니다.\",\n                    restrictions=base_event.get(\"restrictions\") or {},\n                    exception=base_event.get(\"exception\"),\n                    upstream_executed=True, result=None, error=str(exc),\n                    result_evidence=exc.evidence or {\"disposition\": \"withheld\"},\n                ))\n                span.record_exception(RuntimeError(_root_cause(exc)))"
         },
@@ -4994,32 +5015,32 @@
           "rule": "P-VOLUME-002",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2977,
-          "end": 2979,
+          "start": 2987,
+          "end": 2989,
           "refs": [
-            2978
+            2988
           ],
           "code": "        if cls.action == \"r\" and (reason := classify.bulk_read_reason(server_id, tool, arguments, MAX_RESULT_ITEMS)):\n            base_event.update(local_verdict(\"P-VOLUME-002\", \"Block\", reason))\n            return await _decision_payload(base_event, laps)"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 461,
-          "end": 473,
+          "start": 475,
+          "end": 487,
           "code": "# METADATA\n# title: 한 번당 반환량\n# description: 실제 반환 건수와 크기가 한도 이하일 때만 그대로 반환한다. 넘으면 한도까지 제한(RESTRICT), 크기나 한도를 모르면 차단.\n# custom:\n#   pol_id: POL-E-16\n#   risk_id: RSK-E-14\n#   checkpoint: 문서 조회 결과 반환 시\nfindings contains lib.finding(\"POL-E-16\", \"RESTRICT\", \"한도 초과 결과 — 한도까지 제한\") if {\n\tstage == \"response\"\n\tsizes_known\n\tlimit_known\n\tover_result_limit\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 475,
-          "end": 478,
+          "start": 489,
+          "end": 492,
           "code": "findings contains lib.finding(\"POL-E-16\", \"DENY\", \"반환량 또는 한도 확인 불가\") if {\n\tstage == \"response\"\n\tnot sizes_known\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 480,
-          "end": 483,
+          "start": 494,
+          "end": 497,
           "code": "findings contains lib.finding(\"POL-E-16\", \"DENY\", \"반환량 또는 한도 확인 불가\") if {\n\tstage == \"response\"\n\tnot limit_known\n}"
         }
       ],
@@ -5101,11 +5122,11 @@
           "rule": "POL-E-17",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2984,
-          "end": 3000,
+          "start": 2994,
+          "end": 3010,
           "refs": [
-            2996,
-            2999
+            3006,
+            3009
           ],
           "code": "        if cls.action == \"r\":\n            try:\n                if window_exception := await policy_exceptions.live(user_token, server_id, tool):\n                    window_limit = window_exception[\"limit\"]\n                    base_event[\"policy_exception\"] = {\"id\": window_exception[\"id\"]}\n            except Exception:\n                pass  # an unreadable exception table leaves the reviewed limit in force\n            try:\n                window_used = await volume.used(user_token, server_id, tool, window_minutes)\n            except Exception as exc:\n                window_used = None\n                if volume.fails_closed(cls.data_class):\n                    base_event.update(local_verdict(\"POL-E-17\", \"Block\", volume.UNAVAILABLE, error=_root_cause(exc)))\n                    return await _decision_payload(base_event, laps)\n            if window_used is not None and window_used >= window_limit:\n                base_event.update(local_verdict(\"POL-E-17\", \"Block\", volume.full_reason(window_used, window_limit, window_minutes)))\n                return await _decision_payload(base_event, laps)"
         },
@@ -5114,10 +5135,10 @@
           "rule": "POL-E-17",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3306,
-          "end": 3312,
+          "start": 3316,
+          "end": 3322,
           "refs": [
-            3309
+            3319
           ],
           "code": "            except VolumeRejected as exc:\n                # The call ran upstream; its answer is not handed over, and it adds nothing to the window.\n                base_event.update(local_verdict(\n                    \"POL-E-17\", \"Block\", exc.reason, restrictions=base_event.get(\"restrictions\") or {},\n                    upstream_executed=True, result=None, error=None,\n                    result_evidence=exc.evidence or {\"disposition\": \"withheld\"}))\n                span.record_exception(RuntimeError(_root_cause(exc)))"
         },
@@ -5152,8 +5173,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 505,
-          "end": 516,
+          "start": 519,
+          "end": 530,
           "code": "# METADATA\n# title: 반복 조회·대량 추출\n# description: 사용자·Tool별 시간창 조회 문서 수가 한도 이내이고 차단 패턴이 없을 때만 계속 조회한다.\n# custom:\n#   pol_id: POL-E-17\n#   risk_id: RSK-E-14\n#   checkpoint: 반복 조회·대량 추출 중\nfindings contains lib.finding(\"POL-E-17\", \"DENY\", \"시간창 조회량 초과·차단 패턴·확인 불가\") if {\n\tstage == \"request\"\n\treq.operation == \"read\"\n\tnot volume_ok\n}"
         }
       ],
@@ -5227,10 +5248,10 @@
           "rule": "MCP-CREDENTIAL-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2875,
-          "end": 2882,
+          "start": 2885,
+          "end": 2892,
           "refs": [
-            2880
+            2890
           ],
           "code": "        if user_credentials.service_for(own_spec) and (await db.fetch_one(\n                \"SELECT 1 FROM mcp_servers WHERE id=%s AND COALESCE(lifecycle,'OPERATING')='OPERATING'\", (server_id,))):\n            if await upstream.missing_connection(own_spec, user_token):\n                label = user_credentials.service_for(own_spec)[\"label\"]\n                base_event.update(local_verdict(\n                    \"MCP-CREDENTIAL-001\", \"Block\",\n                    f\"{label} 계정 연결이 없거나 만료되어 호출하지 않았습니다. MINT 콘솔 『내 연결』에서 {label} 계정을 연결하세요.\"))\n                return await _decision_payload(base_event, laps)"
         },
@@ -5239,19 +5260,19 @@
           "rule": "POL-E-18",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2964,
-          "end": 2972,
+          "start": 2974,
+          "end": 2982,
           "refs": [
-            2969,
-            2971
+            2979,
+            2981
           ],
           "code": "        try:\n            reason = file_scope.check(scope_spec, principal, cls, tool_row, arguments)\n            policy_id = \"POL-E-09\"\n            if not reason:\n                reason = await requester_acl.check(scope_spec, principal, cls, tool_row, arguments)\n                policy_id = \"POL-E-18\"\n        except Exception as exc:\n            reason, policy_id = \"요청 대상의 권한을 확인하지 못해 실행하지 않았습니다.\", \"POL-E-18\"\n            base_event[\"error\"] = _root_cause(exc)"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 554,
-          "end": 565,
+          "start": 568,
+          "end": 579,
           "code": "# METADATA\n# title: 서버 계정으로 여는 문서의 사용자 권한\n# description: 서버 계정으로 문서를 열 때 요청 사용자에게도 그 문서 작업 권한이 있어야 한다.\n# custom:\n#   pol_id: POL-E-18\n#   risk_id: RSK-E-15\n#   checkpoint: 서버 계정으로 문서를 열기 시\nfindings contains lib.finding(\"POL-E-18\", \"DENY\", \"사용자에게 없는 문서 권한\") if {\n\tstage == \"request\"\n\tnot facts.server_account.used == false\n\tnot user_acl_ok\n}"
         }
       ],
@@ -5325,8 +5346,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 574,
-          "end": 584,
+          "start": 588,
+          "end": 598,
           "code": "# METADATA\n# title: 서버 계정의 승인 범위\n# custom:\n#   pol_id: POL-E-19\n#   risk_id: RSK-E-15\n#   checkpoint: 서버 계정 권한 부여·사용 시\nfindings contains lib.finding(\"POL-E-19\", \"DENY\", \"서버 계정 승인 범위 밖 접근\") if {\n\tstage == \"request\"\n\tnot facts.server_account.used == false\n\tnot server_account_in_scope\n}"
         }
       ],
@@ -5407,10 +5428,10 @@
           "rule": "P-HIGH-IMPACT-001",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2220,
-          "end": 2225,
+          "start": 2230,
+          "end": 2235,
           "refs": [
-            2225
+            2235
           ],
           "code": "    if impact.get(\"high_impact\") or pac_payload.get(\"impact_scope_sha256\"):\n        approved = await db.fetch_one(\"SELECT * FROM approvals WHERE id=%s\", (approval_id,)) if approval_id else None\n        if not (high_impact.bound(approved, pac_payload, impact, canonical_hash)\n                and high_impact.live(approved, datetime.now(UTC))):\n            raise DispatchRejected(\"Human approval required\", local_verdict(\n                \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 개별 승인이 없습니다.\"))"
         },
@@ -5419,10 +5440,10 @@
           "rule": "P-HIGH-IMPACT-001",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2332,
-          "end": 2385,
+          "start": 2342,
+          "end": 2395,
           "refs": [
-            2365
+            2375
           ],
           "code": "            if problem is None:\n                stage = \"intent\"\n                # The last transaction before the send: past this line a cutover or a\n                # revocation no longer stops this call, so it is on record that it may have gone out.\n                async def recheck(connection):\n                    return await _dispatch_flow_recheck(connection, principal, server_id,\n                                                        dispatch_state[\"policy_input\"], pac_payload[\"arguments\"])\n                try:\n                    refused = await dispatch.record(dispatch_state[\"request_id\"], dispatch_state[\"action\"], approval_id,\n                                                     recheck=recheck,\n                                                     idempotency_key=pac_payload.get(\"idempotency_key\"))\n                except Exception:\n                    refused = \"control\"\n                if refused == \"control\":\n                    problem, blocked_verdict = \"Final dispatch checks unavailable\", local_verdict(\n                        \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"전송 직전 확인을 완료하지 못해 실행을 차단했습니다.\")\n                elif refused == \"terminated\":\n                    problem, blocked_verdict = \"Server entered termination before dispatch\", local_verdict(\n                        \"MCP-DECOMM-001\", \"Block\", \"종료·폐기 절차에 들어간 이용 관계입니다. 실행하지 않습니다.\")\n                elif refused == \"principal\":\n                    problem, blocked_verdict = \"Principal was revoked before dispatch\", local_verdict(\n                        \"P-INPUT-001\", \"Block\", \"활성 상태의 등록 계정이 아닙니다.\")\n                elif refused == \"suspended\":\n                    problem, blocked_verdict = \"Server suspended before dispatch\", local_verdict(\n                        \"MCP-REGISTRY-002\", \"Block\", \"자동 중지된 서버입니다.\")\n                elif refused == \"user-suspended\":\n                    problem, blocked_verdict = \"Use suspended before dispatch\", local_verdict(\n                        \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\")\n                elif refused == \"contract\":\n                    problem, blocked_verdict = \"Tool restricted before dispatch\", local_verdict(\n                        \"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")\n                elif refused == \"impact\":\n                    problem, blocked_verdict = \"Human approval changed before dispatch\", local_verdict(\n                        \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 승인 또는 심사 범위가 유효하지 않습니다.\")\n                elif refused == \"consent\":\n                    problem, blocked_verdict = \"Consent changed before dispatch\", local_verdict(\n                        \"P-CONSENT-001\", \"Block\", \"이 도구의 데이터 이용에 유효한 사용자 동의가 없습니다.\")\n                elif refused == \"flow\":\n                    problem, blocked_verdict = \"Flow sources changed before dispatch\", local_verdict(\n                        \"P-FLOW-001\", \"Block\", \"중요정보 열람 이력이 변경되어 다시 판정해야 합니다.\")\n                elif refused == \"approval\":\n                    problem = \"Approval expired or was withdrawn before execution\"\n                elif refused == \"key-conflict\":\n                    problem, blocked_verdict = \"Idempotency key conflict at dispatch\", local_verdict(\n                        \"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON)\n                elif refused in {\"duplicate\", \"duplicate-uncertain\", \"duplicate-completed\"}:\n                    reason = {\"duplicate\": dispatch.IN_PROGRESS_REASON,\n                              \"duplicate-uncertain\": dispatch.UNCERTAIN_REASON,\n                              \"duplicate-completed\": dispatch.COMPLETED_REASON}[refused]\n                    problem, blocked_verdict = \"Duplicate write at dispatch\", local_verdict(\n                        \"P-RATE-003\", \"Block\", reason)\n                elif refused:\n                    problem = \"call reservation expired before dispatch\"\n                laps.lap(\"intent\")"
         },
@@ -5431,10 +5452,10 @@
           "rule": "P-HIGH-IMPACT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3162,
-          "end": 3170,
+          "start": 3172,
+          "end": 3180,
           "refs": [
-            3166
+            3176
           ],
           "code": "        if (tool_review.get(\"high_impact\") or payload.get(\"impact_scope_sha256\")) and result[\"decision\"] != \"Block\":\n            approved = await db.fetch_one(\"SELECT * FROM approvals WHERE id=%s\", (approval_id,)) if approval_id else None\n            if not (high_impact.bound(approved, payload, tool_review, canonical_hash)\n                    and high_impact.live(approved, datetime.now(UTC))):\n                result = local_verdict(\"P-HIGH-IMPACT-001\", \"Approval\", \"중대 영향 호출은 개별 사람 승인이 필요합니다.\",\n                                       conflicts=[policy_basis])\n                base_event.update(result)\n                span.set_attribute(\"mcp.decision\", result[\"decision\"])\n                span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -5501,15 +5522,15 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 621,
-          "end": 632,
+          "start": 635,
+          "end": 646,
           "code": "# METADATA\n# title: 민감 작업의 사용자 확인과 표시값·실제값 일치\n# description: 확인이 없으면 요청 사용자 본인에게 확인을 받는다(CONFIRM). 확인이 있는데 표시한 값과 실제 호출 값이 다르면 차단.\n# custom:\n#   pol_id: POL-E-20\n#   risk_id: RSK-I-09\n#   checkpoint: 삭제·공유·외부 전송 Tool 실행 시\nfindings contains lib.finding(\"POL-E-20\", \"CONFIRM\", \"사용자 본인 확인 필요\") if {\n\tstage == \"request\"\n\tis_sensitive\n\tnot is_object(object.get(facts, \"confirmation\", null))\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 634,
-          "end": 639,
+          "start": 648,
+          "end": 653,
           "code": "findings contains lib.finding(\"POL-E-20\", \"DENY\", \"확인한 값과 실제 호출 값이 다름\") if {\n\tstage == \"request\"\n\tis_sensitive\n\tis_object(object.get(facts, \"confirmation\", null))\n\tnot confirmation_matches_call\n}"
         }
       ],
@@ -5600,8 +5621,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 651,
-          "end": 662,
+          "start": 665,
+          "end": 676,
           "code": "# METADATA\n# title: 확인값의 주체·1회 사용·기간\n# description: 확인값은 요청 사용자 본인이 했고, 이 호출에 예약됐으며, 아직 쓰이지 않았고, 기간 안이어야 한다. 1회 소비의 원자성은 게이트웨이가 판정 전에 예약으로 보장한다.\n# custom:\n#   pol_id: POL-E-21\n#   risk_id: RSK-E-16\n#   checkpoint: 민감 작업 확인값을 적용할 때\nfindings contains lib.finding(\"POL-E-21\", \"DENY\", \"다른 사용자·재사용·만료 확인값\") if {\n\tstage == \"request\"\n\tis_object(object.get(facts, \"confirmation\", null))\n\tnot confirmation_usable\n}"
         }
       ],
@@ -5670,10 +5691,10 @@
           "rule": "POL-E-22",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2332,
-          "end": 2385,
+          "start": 2342,
+          "end": 2395,
           "refs": [
-            2376
+            2386
           ],
           "code": "            if problem is None:\n                stage = \"intent\"\n                # The last transaction before the send: past this line a cutover or a\n                # revocation no longer stops this call, so it is on record that it may have gone out.\n                async def recheck(connection):\n                    return await _dispatch_flow_recheck(connection, principal, server_id,\n                                                        dispatch_state[\"policy_input\"], pac_payload[\"arguments\"])\n                try:\n                    refused = await dispatch.record(dispatch_state[\"request_id\"], dispatch_state[\"action\"], approval_id,\n                                                     recheck=recheck,\n                                                     idempotency_key=pac_payload.get(\"idempotency_key\"))\n                except Exception:\n                    refused = \"control\"\n                if refused == \"control\":\n                    problem, blocked_verdict = \"Final dispatch checks unavailable\", local_verdict(\n                        \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"전송 직전 확인을 완료하지 못해 실행을 차단했습니다.\")\n                elif refused == \"terminated\":\n                    problem, blocked_verdict = \"Server entered termination before dispatch\", local_verdict(\n                        \"MCP-DECOMM-001\", \"Block\", \"종료·폐기 절차에 들어간 이용 관계입니다. 실행하지 않습니다.\")\n                elif refused == \"principal\":\n                    problem, blocked_verdict = \"Principal was revoked before dispatch\", local_verdict(\n                        \"P-INPUT-001\", \"Block\", \"활성 상태의 등록 계정이 아닙니다.\")\n                elif refused == \"suspended\":\n                    problem, blocked_verdict = \"Server suspended before dispatch\", local_verdict(\n                        \"MCP-REGISTRY-002\", \"Block\", \"자동 중지된 서버입니다.\")\n                elif refused == \"user-suspended\":\n                    problem, blocked_verdict = \"Use suspended before dispatch\", local_verdict(\n                        \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\")\n                elif refused == \"contract\":\n                    problem, blocked_verdict = \"Tool restricted before dispatch\", local_verdict(\n                        \"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")\n                elif refused == \"impact\":\n                    problem, blocked_verdict = \"Human approval changed before dispatch\", local_verdict(\n                        \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 승인 또는 심사 범위가 유효하지 않습니다.\")\n                elif refused == \"consent\":\n                    problem, blocked_verdict = \"Consent changed before dispatch\", local_verdict(\n                        \"P-CONSENT-001\", \"Block\", \"이 도구의 데이터 이용에 유효한 사용자 동의가 없습니다.\")\n                elif refused == \"flow\":\n                    problem, blocked_verdict = \"Flow sources changed before dispatch\", local_verdict(\n                        \"P-FLOW-001\", \"Block\", \"중요정보 열람 이력이 변경되어 다시 판정해야 합니다.\")\n                elif refused == \"approval\":\n                    problem = \"Approval expired or was withdrawn before execution\"\n                elif refused == \"key-conflict\":\n                    problem, blocked_verdict = \"Idempotency key conflict at dispatch\", local_verdict(\n                        \"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON)\n                elif refused in {\"duplicate\", \"duplicate-uncertain\", \"duplicate-completed\"}:\n                    reason = {\"duplicate\": dispatch.IN_PROGRESS_REASON,\n                              \"duplicate-uncertain\": dispatch.UNCERTAIN_REASON,\n                              \"duplicate-completed\": dispatch.COMPLETED_REASON}[refused]\n                    problem, blocked_verdict = \"Duplicate write at dispatch\", local_verdict(\n                        \"P-RATE-003\", \"Block\", reason)\n                elif refused:\n                    problem = \"call reservation expired before dispatch\"\n                laps.lap(\"intent\")"
         },
@@ -5682,11 +5703,11 @@
           "rule": "POL-E-22",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2902,
-          "end": 2919,
+          "start": 2912,
+          "end": 2929,
           "refs": [
-            2911,
-            2916
+            2921,
+            2926
           ],
           "code": "        if replay_key and cls.action in {\"w\", \"x\"}:\n            try:\n                kind, stored = await call_replay.lookup(user_token, replay_fingerprint, replay_key)\n            except Exception:\n                logging.getLogger(__name__).warning(\"replay lookup failed\", exc_info=True)\n                base_event.update(local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\",\n                                                \"이전 요청 결과 저장소를 확인할 수 없어 실행하지 않았습니다.\"))\n                return await _decision_payload(base_event, laps)\n            if kind == \"conflict\":\n                base_event.update(local_verdict(\"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON))\n                return await _decision_payload(base_event, laps)\n            if kind == \"replay\":\n                masked = list(stored[\"masked_types\"] or [])\n                base_event.update(local_verdict(\n                    \"POL-E-22\", \"Allow\", call_replay.REPLAY_REASON, result=stored[\"result\"], replayed=True,\n                    result_evidence={**response_evidence(stored[\"result\"], \"masked\" if masked else \"returned\", masked),\n                                     \"replay_of\": str(stored[\"request_id\"])}))\n                return await _decision_payload(base_event, laps)"
         },
@@ -5818,8 +5839,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 526,
-          "end": 537,
+          "start": 540,
+          "end": 551,
           "code": "# METADATA\n# title: 호출량·동시 실행 상한\n# description: 사용자·Agent·Tool 단위 각각의 시간창 호출량과 동시 실행 수가 승인 상한 이내여야 받는다. 상한이나 집계를 모르면 차단.\n# custom:\n#   pol_id: POL-E-23\n#   risk_id: RSK-E-18\n#   checkpoint: Gateway Tool 호출 수용 전\nfindings contains lib.finding(\"POL-E-23\", \"DENY\", sprintf(\"%s 단위 호출량·동시 실행 상한 초과·확인 불가\", [scope])) if {\n\tstage == \"request\"\n\tsome scope in [\"user\", \"agent\", \"tool\"]\n\tnot within_rate(scope)\n}"
         }
       ],
@@ -5995,15 +6016,15 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 677,
-          "end": 688,
+          "start": 691,
+          "end": 702,
           "code": "# METADATA\n# title: 감사 기록 불가 시 새 호출 차단\n# description: 이번 호출의 실행 전 기록이 중앙 저장소나 보호된 임시 저장소에 저장됐어야 받는다(recorded). 진행 중 호출의 중단과 장애 알림은 게이트웨이(솔루션)가 한다.\n# custom:\n#   pol_id: POL-E-25\n#   risk_id: RSK-E-19\n#   checkpoint: Tool 호출 허용·거부·실패·예외 시\nfindings contains lib.finding(\"POL-E-25\", \"DENY\", \"감사 기록을 남길 저장소 없음\") if {\n\tstage == \"request\"\n\tnot facts.audit.central_writable == true\n\tnot facts.audit.buffer_writable == true\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 690,
-          "end": 693,
+          "start": 704,
+          "end": 707,
           "code": "findings contains lib.finding(\"POL-E-25\", \"DENY\", \"이번 호출의 실행 전 기록 실패\") if {\n\tstage == \"request\"\n\tnot facts.audit.recorded == true\n}"
         }
       ],
@@ -6383,15 +6404,15 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 695,
-          "end": 704,
+          "start": 709,
+          "end": 718,
           "code": "# METADATA\n# title: 운영 중 Tool 명세 변경\n# custom:\n#   pol_id: POL-O-01\n#   risk_id: RSK-O-01\n#   checkpoint: Tool 설명·입력·버전 변경 감지 시\nfindings contains lib.finding(\"POL-O-01\", \"DENY\", \"승인값과 다른 Tool 정의\") if {\n\tstage == \"request\"\n\tnot contract_unchanged\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/ops.rego",
-          "start": 86,
-          "end": 98,
+          "start": 89,
+          "end": 101,
           "code": "# METADATA\n# title: 운영 중 Tool 명세 변경\n# description: 관측한 Tool 정의 해시가 승인값과 다르거나 승인 목록에 없는 새 Tool이면 재승인 전까지 그 Tool의 호출을 차단한다. 목록을 관측하지 못하면 서버 단위로 차단한다.\n# custom:\n#   pol_id: POL-O-01\n#   risk_id: RSK-O-01\n#   checkpoint: Tool 설명·입력·버전 변경 감지 시\nviolations contains {\"policy_id\": \"POL-O-01\", \"server\": s.id, \"action\": \"block\", \"detail\": tool_label(t)} if {\n\tevent_in({\"periodic\", \"update\"})\n\tsome s in servers\n\tsome t in lib.array_or_empty(object.get(s, \"observed_tools\", []))\n\tnot tool_approved(s, t)\n}"
         }
       ],
@@ -6454,8 +6475,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 711,
-          "end": 721,
+          "start": 725,
+          "end": 735,
           "code": "# METADATA\n# title: 저장된 Tool 목록의 소유자·권한\n# description: 목록을 캐시에서 꺼냈다면 그 캐시의 소유자가 지금 사용자여야 하고, 보여 주는 Tool은 모두 지금 사용자에게 허용된 것이어야 한다.\n# custom:\n#   pol_id: POL-O-02\n#   risk_id: RSK-O-02\n#   checkpoint: 저장된 Tool 목록 조회·재사용 시\nfindings contains lib.finding(\"POL-O-02\", \"DENY\", \"다른 사용자 캐시 또는 권한 밖 Tool 노출\") if {\n\tstage == \"list\"\n\tnot tool_list_ok\n}"
         }
       ],
@@ -6763,29 +6784,29 @@
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 289,
-          "end": 298,
+          "start": 300,
+          "end": 309,
           "code": "# METADATA\n# title: 패키지 제공처·버전 승인 목록\n# description: 구성요소 목록(SBOM) 확인이 끝나고 목록이 있어야 하며, 모든 패키지가 승인 목록의 제공처·버전과 일치해야 한다. 새 제공처·버전은 보안 관리자가 목록에 올린다.\n# custom:\n#   pol_id: POL-O-06\n#   risk_id: RSK-O-05\n#   checkpoint: 패키지 추가·변경·실행 전\nfindings contains lib.finding(\"POL-O-06\", \"DENY\", \"구성요소 목록 확인 불가\") if {\n\tnot app.sbom.status == \"completed\"\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 300,
-          "end": 300,
+          "start": 311,
+          "end": 311,
           "code": "findings contains lib.finding(\"POL-O-06\", \"DENY\", \"구성요소 목록 없음\") if not is_array(object.get(app, \"packages\", null))"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 302,
-          "end": 305,
+          "start": 313,
+          "end": 316,
           "code": "findings contains lib.finding(\"POL-O-06\", \"DENY\", sprintf(\"미승인 패키지: %s@%s\", [p.name, p.version])) if {\n\tsome p in lib.array_or_empty(object.get(app, \"packages\", []))\n\tnot package_approved(p)\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/ops.rego",
-          "start": 116,
-          "end": 127,
+          "start": 119,
+          "end": 130,
           "code": "# METADATA\n# title: 업데이트로 추가·변경된 패키지\n# custom:\n#   pol_id: POL-O-06\n#   risk_id: RSK-O-05\n#   checkpoint: 패키지 추가·변경·실행 전\nviolations contains {\"policy_id\": \"POL-O-06\", \"server\": s.id, \"action\": \"block\", \"detail\": package_label(p)} if {\n\tevent_in({\"package_change\", \"update\"})\n\tsome s in servers\n\tsome p in lib.array_or_empty(object.get(s, \"packages\", []))\n\tnot package_approved(p)\n}"
         }
       ],
@@ -6895,8 +6916,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/ops.rego",
-          "start": 149,
-          "end": 160,
+          "start": 152,
+          "end": 163,
           "code": "# METADATA\n# title: 정기 취약점 점검의 완료 기록\n# description: 대상 확인을 마치고 취약점마다 악용 여부·심각도·외부 노출·영향 버전·확인 시각이 기록돼야 점검 완료다. 아니면 미확인으로 표시하고 알린다. 기한·사용 제한은 POL-O-08이 판정한다.\n# custom:\n#   pol_id: POL-O-07\n#   risk_id: RSK-O-06\n#   checkpoint: 운영 중 MCP 서버·패키지의 정기 취약점 점검 시\nviolations contains {\"policy_id\": \"POL-O-07\", \"server\": s.id, \"action\": \"mark_unverified\", \"detail\": \"점검 미완료·조회 실패\"} if {\n\tevent == \"periodic\"\n\tsome s in servers\n\tnot s.vuln_scan.status == \"completed\"\n}"
         }
       ],
@@ -6995,8 +7016,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/ops.rego",
-          "start": 190,
-          "end": 208,
+          "start": 193,
+          "end": 211,
           "code": "# METADATA\n# title: 확인된 취약점의 등급별 조치 기한\n# description: |\n#   정책 본문의 기한(영향 확인 시각 기준): 실제 악용 중이거나 외부에 노출된 치명 48시간, 그 밖의 치명 14일,\n#   높음 30일, 보통 90일, 낮음은 서버에 등록한 다음 정기 변경일. 기한에 도달하면(포함) 사용 차단.\n#   패치나 효과가 확인된 제한·격리가 있으면 유지. 등급·확인 시각을 모르면 기한을 셀 수 없으므로 차단한다.\n#   기한 연장은 보안 관리자의 시한부 예외(대상 서버, 범위 취약점 ID)로만.\n# custom:\n#   pol_id: POL-O-08\n#   risk_id: RSK-O-06\n#   checkpoint: 운영 구성요소의 취약점 확인 후\nviolations contains {\"policy_id\": \"POL-O-08\", \"server\": s.id, \"action\": \"block\", \"detail\": vuln_label(v)} if {\n\tevent_in({\"periodic\", \"update\"})\n\tsome s in servers\n\tsome v in lib.array_or_empty(object.get(s, \"vulnerabilities\", []))\n\tnot mitigated(v)\n\tnot before_due(v, s)\n\tnot deadline_extended(s, v)\n}"
         }
       ],
@@ -7067,10 +7088,10 @@
           "rule": "POL-O-09",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2271,
-          "end": 2275,
+          "start": 2281,
+          "end": 2285,
           "refs": [
-            2273
+            2283
           ],
           "code": "            if problem is None and moved:\n                problem = \"MCP server version changed before execution\"\n                blocked_verdict = local_verdict(\"POL-O-09\", \"Block\", f\"승인 기준과 달라진 서버입니다({moved}). 관리자가 변경 내용을 검토해 승인하기 전에는 사용할 수 없습니다.\")\n            elif problem:\n                blocked_verdict = local_verdict(\"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")"
         },
@@ -7079,10 +7100,10 @@
           "rule": "POL-O-09",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3043,
-          "end": 3047,
+          "start": 3053,
+          "end": 3057,
           "refs": [
-            3045
+            3055
           ],
           "code": "        if contract.get(\"baseline_changes\"):\n            base_event.update(local_verdict(\n                \"POL-O-09\", \"Block\",\n                f\"승인 기준과 달라진 서버입니다({' / '.join(contract.get('baseline_changes'))}). 관리자가 변경 내용을 검토해 승인하기 전에는 이 서버를 사용할 수 없습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -7101,8 +7122,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/ops.rego",
-          "start": 241,
-          "end": 252,
+          "start": 245,
+          "end": 256,
           "code": "# METADATA\n# title: 서버 인스턴스별 설정\n# custom:\n#   pol_id: POL-O-09\n#   risk_id: RSK-O-07\n#   checkpoint: 서버 인스턴스 기동·설정 변경 시\nviolations contains {\"policy_id\": \"POL-O-09\", \"server\": s.id, \"action\": \"stop_traffic\", \"detail\": instance_label(i)} if {\n\tevent_in({\"periodic\", \"config_change\", \"update\"})\n\tsome s in servers\n\tsome i in lib.array_or_empty(object.get(s, \"instances\", []))\n\tnot instance_matches(s, i)\n}"
         }
       ],
@@ -7170,8 +7191,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/ops.rego",
-          "start": 269,
-          "end": 280,
+          "start": 273,
+          "end": 284,
           "code": "# METADATA\n# title: 이전 버전 복원\n# description: 복원 버전이 차단 목록에 없고, 위험 설정이 없고, 유효한 복원 승인이 있어야 복원한다.\n# custom:\n#   pol_id: POL-O-10\n#   risk_id: RSK-O-08\n#   checkpoint: 이전 버전 복원 시\nviolations contains {\"policy_id\": \"POL-O-10\", \"server\": s.id, \"action\": \"abort_restore\", \"detail\": restore_label(s)} if {\n\tevent == \"restore\"\n\tsome s in servers\n\tnot restore_allowed(s)\n}"
         }
       ],
@@ -7251,8 +7272,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 321,
-          "end": 331,
+          "start": 333,
+          "end": 343,
           "code": "# METADATA\n# title: 운영 서버 접속 주소 변경\n# description: 연결하려는 주소가 승인 등록부의 주소와 같아야 한다. 새 주소는 보안 관리자가 등록부에 반영(재승인)한 뒤에만 연결한다.\n# custom:\n#   pol_id: POL-O-11\n#   risk_id: RSK-O-09\n#   checkpoint: 운영 서버 접속 주소 변경·연결 시\nfindings contains lib.finding(\"POL-O-11\", \"DENY\", \"등록부에 없는 새 접속 주소\") if {\n\tstage == \"connect\"\n\tnot conn.address == reg.address\n}"
         }
       ],
@@ -7320,8 +7341,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/ops.rego",
-          "start": 306,
-          "end": 317,
+          "start": 310,
+          "end": 321,
           "code": "# METADATA\n# title: 서버의 하위 서비스 전송 목적지\n# custom:\n#   pol_id: POL-O-12\n#   risk_id: RSK-O-10\n#   checkpoint: 서버의 하위 서비스 전송 시\nviolations contains {\"policy_id\": \"POL-O-12\", \"server\": s.id, \"action\": \"block_egress\", \"detail\": d} if {\n\tevent_in({\"periodic\", \"update\"})\n\tsome s in servers\n\tsome d in lib.array_or_empty(object.get(s, [\"downstream\", \"observed\"], []))\n\tnot d in lib.array_or_empty(object.get(s, [\"downstream\", \"approved\"], []))\n}"
         }
       ],
@@ -7389,8 +7410,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/ops.rego",
-          "start": 325,
-          "end": 336,
+          "start": 329,
+          "end": 340,
           "code": "# METADATA\n# title: 업데이트 뒤 실행 권한 확대\n# custom:\n#   pol_id: POL-O-13\n#   risk_id: RSK-O-11\n#   checkpoint: 업데이트 적용 직후·첫 호출 전\nviolations contains {\"policy_id\": \"POL-O-13\", \"server\": s.id, \"action\": \"block\", \"detail\": p} if {\n\tevent == \"update\"\n\tsome s in servers\n\tsome p in lib.array_or_empty(object.get(s, \"observed_permissions\", []))\n\tnot p in lib.array_or_empty(object.get(s, \"approved_permissions\", []))\n}"
         }
       ],
@@ -7464,8 +7485,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/ops.rego",
-          "start": 344,
-          "end": 355,
+          "start": 348,
+          "end": 359,
           "code": "# METADATA\n# title: 정기 권한 점검의 회수 대상\n# description: 회수 대상으로 확정된 권한은 지금 쓰이는지와 관계없이 자동 회수·사용 차단한다. 계속 써야 하면 자료 소유 부서가 재승인해 회수 확정 목록에서 뺀다.\n# custom:\n#   pol_id: POL-O-14\n#   risk_id: RSK-O-11\n#   checkpoint: 정기 서버 권한 점검 시\nviolations contains {\"policy_id\": \"POL-O-14\", \"server\": s.id, \"action\": \"revoke\", \"detail\": sprintf(\"%v\", [p])} if {\n\tevent == \"periodic\"\n\tsome s in servers\n\tsome p in lib.array_or_empty(object.get(s, \"revoke_confirmed\", []))\n}"
         }
       ],
@@ -7557,8 +7578,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/ops.rego",
-          "start": 364,
-          "end": 377,
+          "start": 368,
+          "end": 381,
           "code": "# METADATA\n# title: 인증정보 사용 범위·Tool 권한 확대\n# description: 관측한 인증정보 사용 범위(OAuth scope·API 키 권한 등)·Tool 권한이 승인 범위를 넘으면 재승인 전까지 사용을 막는다.\n# custom:\n#   pol_id: POL-O-15\n#   risk_id: RSK-O-12\n#   checkpoint: 인증정보 사용 범위·Tool 권한 확대 감지 시\nviolations contains {\"policy_id\": \"POL-O-15\", \"server\": s.id, \"action\": \"block\", \"detail\": sprintf(\"%s: %s\", [kind, p])} if {\n\tevent_in({\"periodic\", \"update\"})\n\tsome s in servers\n\tsome kind in [\"credential_scopes\", \"tool_permissions\"]\n\tsome p in lib.array_or_empty(object.get(s, [kind, \"observed\"], []))\n\tnot p in lib.array_or_empty(object.get(s, [kind, \"approved\"], []))\n}"
         }
       ],
@@ -7853,10 +7874,10 @@
           "rule": "P-SUSPEND-001",
           "function": "_call_upstream",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2332,
-          "end": 2385,
+          "start": 2342,
+          "end": 2395,
           "refs": [
-            2359
+            2369
           ],
           "code": "            if problem is None:\n                stage = \"intent\"\n                # The last transaction before the send: past this line a cutover or a\n                # revocation no longer stops this call, so it is on record that it may have gone out.\n                async def recheck(connection):\n                    return await _dispatch_flow_recheck(connection, principal, server_id,\n                                                        dispatch_state[\"policy_input\"], pac_payload[\"arguments\"])\n                try:\n                    refused = await dispatch.record(dispatch_state[\"request_id\"], dispatch_state[\"action\"], approval_id,\n                                                     recheck=recheck,\n                                                     idempotency_key=pac_payload.get(\"idempotency_key\"))\n                except Exception:\n                    refused = \"control\"\n                if refused == \"control\":\n                    problem, blocked_verdict = \"Final dispatch checks unavailable\", local_verdict(\n                        \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"전송 직전 확인을 완료하지 못해 실행을 차단했습니다.\")\n                elif refused == \"terminated\":\n                    problem, blocked_verdict = \"Server entered termination before dispatch\", local_verdict(\n                        \"MCP-DECOMM-001\", \"Block\", \"종료·폐기 절차에 들어간 이용 관계입니다. 실행하지 않습니다.\")\n                elif refused == \"principal\":\n                    problem, blocked_verdict = \"Principal was revoked before dispatch\", local_verdict(\n                        \"P-INPUT-001\", \"Block\", \"활성 상태의 등록 계정이 아닙니다.\")\n                elif refused == \"suspended\":\n                    problem, blocked_verdict = \"Server suspended before dispatch\", local_verdict(\n                        \"MCP-REGISTRY-002\", \"Block\", \"자동 중지된 서버입니다.\")\n                elif refused == \"user-suspended\":\n                    problem, blocked_verdict = \"Use suspended before dispatch\", local_verdict(\n                        \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\")\n                elif refused == \"contract\":\n                    problem, blocked_verdict = \"Tool restricted before dispatch\", local_verdict(\n                        \"MCP-CATALOG-001\", \"Block\", \"요청한 도구의 승인 계약을 확인할 수 없습니다.\")\n                elif refused == \"impact\":\n                    problem, blocked_verdict = \"Human approval changed before dispatch\", local_verdict(\n                        \"P-HIGH-IMPACT-001\", \"Block\", \"중대 영향 호출의 승인 또는 심사 범위가 유효하지 않습니다.\")\n                elif refused == \"consent\":\n                    problem, blocked_verdict = \"Consent changed before dispatch\", local_verdict(\n                        \"P-CONSENT-001\", \"Block\", \"이 도구의 데이터 이용에 유효한 사용자 동의가 없습니다.\")\n                elif refused == \"flow\":\n                    problem, blocked_verdict = \"Flow sources changed before dispatch\", local_verdict(\n                        \"P-FLOW-001\", \"Block\", \"중요정보 열람 이력이 변경되어 다시 판정해야 합니다.\")\n                elif refused == \"approval\":\n                    problem = \"Approval expired or was withdrawn before execution\"\n                elif refused == \"key-conflict\":\n                    problem, blocked_verdict = \"Idempotency key conflict at dispatch\", local_verdict(\n                        \"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON)\n                elif refused in {\"duplicate\", \"duplicate-uncertain\", \"duplicate-completed\"}:\n                    reason = {\"duplicate\": dispatch.IN_PROGRESS_REASON,\n                              \"duplicate-uncertain\": dispatch.UNCERTAIN_REASON,\n                              \"duplicate-completed\": dispatch.COMPLETED_REASON}[refused]\n                    problem, blocked_verdict = \"Duplicate write at dispatch\", local_verdict(\n                        \"P-RATE-003\", \"Block\", reason)\n                elif refused:\n                    problem = \"call reservation expired before dispatch\"\n                laps.lap(\"intent\")"
         },
@@ -7865,10 +7886,10 @@
           "rule": "P-SUSPEND-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 2868,
-          "end": 2871,
+          "start": 2878,
+          "end": 2881,
           "refs": [
-            2870
+            2880
           ],
           "code": "        if principal.get(\"server_suspended\"):\n            base_event.update(local_verdict(\n                \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -7895,16 +7916,23 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 735,
-          "end": 744,
-          "code": "# METADATA\n# title: 긴급 중지된 서버·Tool\n# custom:\n#   pol_id: POL-O-19\n#   risk_id: RSK-O-14\n#   checkpoint: 심각한 미승인 변경·비정상 호출 확정 시\nfindings contains lib.finding(\"POL-O-19\", \"DENY\", \"긴급 중지된 서버·Tool\") if {\n\tstage in {\"request\", \"list\"}\n\tsuspended\n}"
+          "start": 749,
+          "end": 757,
+          "code": "# METADATA\n# title: 긴급 중지된 서버·Tool\n# custom:\n#   pol_id: POL-O-19\n#   risk_id: RSK-O-14\n#   checkpoint: 심각한 미승인 변경·비정상 호출 확정 시\nfindings contains lib.finding(\"POL-O-19\", \"DENY\", \"긴급 중지된 서버·Tool\") if {\n\tsuspended\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/ops.rego",
-          "start": 388,
-          "end": 401,
+          "start": 392,
+          "end": 405,
           "code": "# METADATA\n# title: 심각한 미승인 변경·비정상 호출의 즉시 중지\n# description: 확정된 사고의 심각도가 중지 기준(data.pol.stop_severities)에 들면 해당 서버(또는 Tool)를 즉시 중지한다.\n# custom:\n#   pol_id: POL-O-19\n#   risk_id: RSK-O-14\n#   checkpoint: 심각한 미승인 변경·비정상 호출 확정 시\nviolations contains {\"policy_id\": \"POL-O-19\", \"server\": s.id, \"action\": \"stop\", \"detail\": object.get(i, \"tool\", \"서버 전체\")} if {\n\tevent_in({\"incident\", \"periodic\"})\n\tsome s in servers\n\tsome i in lib.array_or_empty(object.get(s, \"incidents\", []))\n\ti.confirmed == true\n\ti.severity in stop_severities\n}"
+        },
+        {
+          "kind": "definition",
+          "file": "policy/pac/resource.rego",
+          "start": 149,
+          "end": 155,
+          "code": "# METADATA\n# title: 긴급 중지된 서버\n# custom:\n#   pol_id: POL-O-19\n#   risk_id: RSK-O-14\n#   checkpoint: 심각한 미승인 변경·비정상 호출 확정 시\nfindings contains lib.finding(\"POL-O-19\", \"DENY\", \"긴급 중지된 서버\") if reg.state == \"suspended\""
         }
       ],
       "title_en": "Stop using a server or Tool immediately",
@@ -7984,16 +8012,44 @@
         {
           "kind": "definition",
           "file": "policy/pac/call.rego",
-          "start": 750,
-          "end": 759,
-          "code": "# METADATA\n# title: 폐기된 서버·Tool\n# custom:\n#   pol_id: POL-D-01\n#   risk_id: RSK-D-01\n#   checkpoint: 서버·Tool 폐기 결정 시\nfindings contains lib.finding(\"POL-D-01\", \"DENY\", \"폐기된 서버·Tool\") if {\n\tstage in {\"request\", \"list\"}\n\tretired\n}"
+          "start": 763,
+          "end": 771,
+          "code": "# METADATA\n# title: 폐기된 서버·Tool\n# custom:\n#   pol_id: POL-D-01\n#   risk_id: RSK-D-01\n#   checkpoint: 서버·Tool 폐기 결정 시\nfindings contains lib.finding(\"POL-D-01\", \"DENY\", \"폐기된 서버·Tool\") if {\n\tretired\n}"
+        },
+        {
+          "kind": "definition",
+          "file": "policy/pac/call.rego",
+          "start": 777,
+          "end": 779,
+          "code": "findings contains lib.finding(\"POL-D-01\", \"DENY\", \"등록부의 서버·Tool 상태 확인 불가\") if {\n\tlib.unknown_state(reg, lib.server_states)\n}"
+        },
+        {
+          "kind": "definition",
+          "file": "policy/pac/call.rego",
+          "start": 781,
+          "end": 783,
+          "code": "findings contains lib.finding(\"POL-D-01\", \"DENY\", \"등록부의 서버·Tool 상태 확인 불가\") if {\n\tlib.unknown_state(tool, lib.tool_states)\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 352,
-          "end": 361,
+          "start": 364,
+          "end": 373,
           "code": "# METADATA\n# title: 폐기 서버의 신규 연결\n# custom:\n#   pol_id: POL-D-01\n#   risk_id: RSK-D-01\n#   checkpoint: 서버·Tool 폐기 결정 시\nfindings contains lib.finding(\"POL-D-01\", \"DENY\", \"폐기된 서버\") if {\n\tstage in {\"connect\", \"launch\", \"oauth\"}\n\treg.state in {\"decommissioning\", \"decommissioned\"}\n}"
+        },
+        {
+          "kind": "definition",
+          "file": "policy/pac/resource.rego",
+          "start": 157,
+          "end": 163,
+          "code": "# METADATA\n# title: 폐기된 서버\n# custom:\n#   pol_id: POL-D-01\n#   risk_id: RSK-D-01\n#   checkpoint: 서버·Tool 폐기 결정 시\nfindings contains lib.finding(\"POL-D-01\", \"DENY\", \"폐기된 서버\") if reg.state in {\"decommissioning\", \"decommissioned\"}"
+        },
+        {
+          "kind": "definition",
+          "file": "policy/pac/resource.rego",
+          "start": 165,
+          "end": 165,
+          "code": "findings contains lib.finding(\"POL-D-01\", \"DENY\", \"등록부의 서버 상태 확인 불가\") if lib.unknown_state(reg, lib.server_states)"
         }
       ],
       "title_en": "Release the connection approval at once and record confirmation of permission revocation",
@@ -8388,8 +8444,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/ops.rego",
-          "start": 408,
-          "end": 420,
+          "start": 425,
+          "end": 437,
           "code": "# METADATA\n# title: 외부 제공자 이용 종료의 완료 표시\n# description: 제공자의 삭제·반환 증빙이 확인되고 새 자료 전송이 막혀 있어야 폐기 완료로 표시한다. 새 전송이 막혀 있지 않으면 전송을 차단한다.\n# custom:\n#   pol_id: POL-D-07\n#   risk_id: RSK-D-07\n#   checkpoint: 외부 제공자 이용 종료 시\nviolations contains {\"policy_id\": \"POL-D-07\", \"server\": s.id, \"action\": \"keep_incomplete\", \"detail\": \"삭제 증빙 미확인 또는 새 전송 차단 미확인\"} if {\n\tevent == \"provider_termination\"\n\tsome s in servers\n\ts.provider_termination.requested_complete == true\n\tnot termination_evidenced(s)\n}"
         }
       ],
@@ -8534,15 +8590,15 @@
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 363,
-          "end": 373,
-          "code": "# METADATA\n# title: 백업에서 복원된 서버 연결\n# description: 복원된 주소·허용 Tool·접근권한이 현재 유효한 승인 등록부와 맞고 폐기·만료되지 않은 서버일 때만 복원 설정으로 연결·호출한다. 다시 쓸 연결은 신규 도입·승인을 거친다.\n# custom:\n#   pol_id: POL-D-09\n#   risk_id: RSK-D-09\n#   checkpoint: Agent·Gateway 설정의 백업 복원 직후 및 연결·Tool 호출 전\nfindings contains lib.finding(\"POL-D-09\", \"DENY\", \"폐기·만료·미승인 연결의 복원\") if {\n\tstage == \"restore\"\n\tnot restored_server_current\n}"
+          "start": 375,
+          "end": 385,
+          "code": "# METADATA\n# title: 백업에서 복원된 서버 연결\n# description: 복원된 주소·허용 Tool·접근권한이 현재 유효한 승인 등록부와 맞고 폐기·만료되지 않은 서버일 때만 복원 설정으로 연결·호출한다. 다시 쓸 연결은 신규 도입·승인을 거친다.\n# custom:\n#   pol_id: POL-D-09\n#   risk_id: RSK-D-09\n#   checkpoint: Agent·Gateway 설정의 백업 복원 직후 및 연결·Tool 호출 전\nfindings contains lib.finding(\"POL-D-09\", \"DENY\", \"폐기·만료·미승인 연결의 복원\") if {\n\tstage == \"restore\"\n\tnot server_current\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/connect.rego",
-          "start": 375,
-          "end": 378,
+          "start": 387,
+          "end": 390,
           "code": "findings contains lib.finding(\"POL-D-09\", \"DENY\", \"복원 설정이 현재 승인과 다르거나 확인 불가\") if {\n\tstage == \"restore\"\n\tnot restored_config_matches\n}"
         }
       ],
