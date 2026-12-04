@@ -106,6 +106,7 @@ export const EN = {
   "계정 확인 필요": "Account check required",
   "사용 대상 직원을 한 명 이상 지정하세요.": "Specify at least one employee who will use it.",
   "검증이 끝난 신청만 검토할 수 있습니다. 검사 상태를 확인하세요.": "Only requests that finished verification can be reviewed. Check the scan status.",
+  "등록을 해제한 서버의 도입 승인은 다시 쓸 수 없습니다. 새 도입 신청으로 심사를 받으세요.": "The onboarding approval of a deregistered server cannot be used again. Submit a new onboarding request for review.",
   "이미지 digest를 확인하지 못했습니다. 이름@sha256:… 형식으로 입력하세요.": "Could not verify the image digest. Enter it as name@sha256:….",
   "로컬 실행 서명 키가 구성되지 않았습니다.": "The local execution signing key is not configured.",
   "저장소 신청만 PC 격리 실행으로 지정할 수 있습니다.": "Only repository requests can be set to PC isolated execution.",
