@@ -134,3 +134,32 @@ resource_change_approved if {
 	facts.change.source in reg.resource_sources
 	facts.change.within_approved_scope == true
 }
+
+# METADATA
+# title: 등록부에 없는 서버
+# description: Prompt·Resource도 등록부에 있는 서버의 것만 쓴다. 등록 서버의 운영 상태는 아래 POL-O-19·POL-D-01이 본다.
+# custom:
+#   pol_id: POL-R-01
+#   risk_id: RSK-R-01
+#   checkpoint: Gateway 서버 연결 요청 시
+findings contains lib.finding("POL-R-01", "DENY", "등록부에 없는 서버") if not registered
+
+registered if is_object(data.pol.servers[req.server_id])
+
+# METADATA
+# title: 긴급 중지된 서버
+# custom:
+#   pol_id: POL-O-19
+#   risk_id: RSK-O-14
+#   checkpoint: 심각한 미승인 변경·비정상 호출 확정 시
+findings contains lib.finding("POL-O-19", "DENY", "긴급 중지된 서버") if reg.state == "suspended"
+
+# METADATA
+# title: 폐기된 서버
+# custom:
+#   pol_id: POL-D-01
+#   risk_id: RSK-D-01
+#   checkpoint: 서버·Tool 폐기 결정 시
+findings contains lib.finding("POL-D-01", "DENY", "폐기된 서버") if reg.state in {"decommissioning", "decommissioned"}
+
+findings contains lib.finding("POL-D-01", "DENY", "등록부의 서버 상태 확인 불가") if lib.unknown_state(reg, lib.server_states)

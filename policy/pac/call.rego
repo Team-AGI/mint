@@ -62,7 +62,11 @@ operation_known if req.operation in known_operations
 
 is_sensitive if req.operation in sensitive_operations
 
-is_sensitive if tool.sensitive == true
+# 등록부의 sensitive가 불리언 false가 아니면(문자열 "true"·null 같은 형 오류 포함) 민감 기능으로 본다.
+is_sensitive if {
+	"sensitive" in object.keys(tool)
+	not tool.sensitive == false
+}
 
 # ---------------------------------------------------------------------------
 # 권한
@@ -394,6 +398,9 @@ path_inside_root if {
 	resolved := facts.path.resolved
 	is_string(resolved)
 	not contains(concat("", ["/", resolved, "/"]), "/../")
+
+	# 실제 경로는 정규화한 POSIX 절대 경로여야 한다. 역슬래시가 있으면 상위 이동을 풀지 않은 값으로 본다.
+	not contains(resolved, "\\")
 	some root in tool.roots
 	under(resolved, root)
 }
@@ -739,7 +746,6 @@ cache_owner_ok if {
 #   risk_id: RSK-O-14
 #   checkpoint: 심각한 미승인 변경·비정상 호출 확정 시
 findings contains lib.finding("POL-O-19", "DENY", "긴급 중지된 서버·Tool") if {
-	stage in {"request", "list"}
 	suspended
 }
 
@@ -754,10 +760,31 @@ suspended if tool.state == "suspended"
 #   risk_id: RSK-D-01
 #   checkpoint: 서버·Tool 폐기 결정 시
 findings contains lib.finding("POL-D-01", "DENY", "폐기된 서버·Tool") if {
-	stage in {"request", "list"}
 	retired
 }
 
 retired if reg.state in {"decommissioning", "decommissioned"}
 
 retired if tool.state == "retired"
+
+findings contains lib.finding("POL-D-01", "DENY", "등록부의 서버·Tool 상태 확인 불가") if {
+	lib.unknown_state(reg, lib.server_states)
+}
+
+findings contains lib.finding("POL-D-01", "DENY", "등록부의 서버·Tool 상태 확인 불가") if {
+	lib.unknown_state(tool, lib.tool_states)
+}
+
+# METADATA
+# title: 등록부에 없는 서버의 결과·목록 반환
+# description: 호출 전달(request)은 POL-R-04가 승인 목록으로 막는다. 결과 반환과 Tool 목록도 등록부에 있는 서버일 때만 돌려준다.
+# custom:
+#   pol_id: POL-R-01
+#   risk_id: RSK-R-01
+#   checkpoint: Gateway 서버 연결 요청 시
+findings contains lib.finding("POL-R-01", "DENY", "등록부에 없는 서버") if {
+	stage in {"response", "list"}
+	not registered
+}
+
+registered if is_object(data.pol.servers[req.server_id])

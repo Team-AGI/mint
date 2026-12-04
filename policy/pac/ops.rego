@@ -40,6 +40,9 @@ contract_ok if {
 	lib.base_contract_ok
 	input.event in {"periodic", "update", "restore", "package_change", "config_change", "incident", "provider_termination"}
 	is_array(input.servers)
+
+	# 점검 대상이 없는 스냅숏은 점검 결과로 볼 수 없다(무위반과 구분).
+	count(input.servers) > 0
 	every s in input.servers {
 		is_string(s.id)
 		s.id != ""
@@ -234,9 +237,10 @@ due_ns(v, s) := v.confirmed_ns + (48 * hour_ns) if {
 }
 
 # 정책: 「실제 악용 중이거나 외부에 노출된」 — 둘 중 하나면 48시간이다.
-actively_exposed(v) if v.exploited == true
+# 불리언 false로 확인되지 않은 값(누락·문자열 "true" 같은 형 오류)은 노출로 보고 짧은 기한을 쓴다.
+actively_exposed(v) if not v.exploited == false
 
-actively_exposed(v) if v.exposed == true
+actively_exposed(v) if not v.exposed == false
 
 # METADATA
 # title: 서버 인스턴스별 설정
@@ -398,6 +402,19 @@ violations contains {"policy_id": "POL-O-19", "server": s.id, "action": "stop", 
 	some i in lib.array_or_empty(object.get(s, "incidents", []))
 	i.confirmed == true
 	i.severity in stop_severities
+}
+
+# 확정 여부가 불리언이 아니거나 심각도가 열거값(소문자) 밖이면 중지 기준을 판정할 수 없으므로 중지한다.
+violations contains {"policy_id": "POL-O-19", "server": s.id, "action": "stop", "detail": "사고 기록 확인 불가"} if {
+	event_in({"incident", "periodic"})
+	some s in servers
+	some i in lib.array_or_empty(object.get(s, "incidents", []))
+	not incident_well_formed(i)
+}
+
+incident_well_formed(i) if {
+	is_boolean(i.confirmed)
+	i.severity in severities
 }
 
 # 중지 기준을 정하지 않았으면 치명만 즉시 중지한다.

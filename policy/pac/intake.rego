@@ -33,6 +33,7 @@ contract_ok if {
 	is_string(app.id)
 	app.id != ""
 	app.hosting in {"external", "local", "gateway_managed"}
+	hosting_declared
 
 	# 이유 문자열(sprintf)에 쓰는 식별값이 없으면 그 규칙 전체가 정의되지 않아 차단이 빠진다.
 	every t in tools {
@@ -43,6 +44,16 @@ contract_ok if {
 		is_string(p.name)
 		is_string(p.version)
 	}
+}
+
+# 운영 형태를 local로 신고하면 단말에서 실행할 설정(실행 파일·해시)도 함께 내야 한다.
+# 실행 설정 없는 local 신고는 외부 운영 서버가 제공자 조건 검사(POL-I-09)를 건너뛰는 통로가 된다.
+hosting_declared if app.hosting != "local"
+
+hosting_declared if {
+	app.hosting == "local"
+	lib.text(app.launch.executable)
+	lib.text(app.launch.sha256)
 }
 
 # METADATA
