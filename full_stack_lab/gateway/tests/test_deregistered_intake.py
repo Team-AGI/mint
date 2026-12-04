@@ -9,7 +9,16 @@ from fastapi import HTTPException
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from app import agent_service, core, db, local_jobs, mcp_sessions, registry, review, upstream
+from app import (
+    agent_service,
+    core,
+    db,
+    local_jobs,
+    mcp_sessions,
+    registry,
+    review,
+    upstream,
+)
 
 ADMIN = {"principal": "root-token", "roles": ["admin"]}
 

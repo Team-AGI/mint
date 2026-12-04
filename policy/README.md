@@ -35,7 +35,8 @@ policy/
     ├── ops.rego       관리·폐기: 운영 중 서버 상태 점검 (package mcp.pol.ops)
     ├── resource.rego  Resource 및 Prompt (package mcp.pol.resource)
     ├── evidence.rego  집행 구성요소에서 수집한 증거 판정 (package mcp.pol.evidence)
-    └── evidence_test.rego  증거 판정 회귀 테스트
+    ├── evidence_test.rego  증거 판정 회귀 테스트
+    └── boundary_test.rego  경계 입력 회귀 테스트(2026-12-04 독립 감사 사례)
 ```
 
 | 파일 | 역할 | 판정 단위 | 규칙이 있는 정책 |
@@ -44,9 +45,9 @@ policy/
 | `lib.rego` | 모든 패키지가 쓰는 공통 도구입니다. 결과 형식(`finding`), 판정 집계(`decide`), 필수값 검사, 승인 항목의 기간·승인자 확인(`approved`), 시한부 예외(`exception_for`), 공인 주소 검사(`all_public`)를 제공합니다. | 해당 없음 | 해당 없음 |
 | `intake.rego` | MCP 서버 도입 신청서를 심사합니다. | 신청서 한 건 | 9 |
 | `connect.rego` | `connection.stage`에 따라 서버 연결, 승인 기록, 로컬 서버 시작, OAuth, 백업 복원을 판정합니다. | 연결 한 건 | 16 |
-| `call.rego` | `request.stage`에 따라 Tool 호출 전달, 결과 반환, Tool 목록 반환을 판정합니다. | 호출 한 건 | 30 |
+| `call.rego` | `request.stage`에 따라 Tool 호출 전달, 결과 반환, Tool 목록 반환을 판정합니다. | 호출 한 건 | 31 |
 | `ops.rego` | 운영 중인 서버 목록 스냅숏에서 서버별 위반과 조치를 냅니다. | 스냅숏 한 건 | 13 |
-| `resource.rego` | Prompt 템플릿 사용, Resource 읽기·목록·변경을 판정합니다. | 요청 한 건 | 5 |
+| `resource.rego` | Prompt 템플릿 사용, Resource 읽기·목록·변경을 판정합니다. 서버의 등록·중지·폐기 상태도 봅니다. | 요청 한 건 | 8 |
 | `evidence.rego` | 인증, Agent, 저장소 및 운영 시스템에서 수집한 증거를 판정합니다. | 정책과 관측값 한 건 | 24 |
 
 정책 90개 모두에 Rego 판정 규칙이 있습니다. 기존 패키지가 66개를, 증거 판정 패키지(`evidence.rego`)가 나머지 24개를 판정합니다. 같은 정책이 여러 패키지에 나뉠 수 있어 위 표의 수를 더하면 고유 정책 수보다 큽니다.
@@ -168,10 +169,10 @@ policy/
 
 | 패키지 | 최상위 필드 | 필수 조건 |
 | --- | --- | --- |
-| `intake` | `application`, `facts` | `application.id`(문자열), `application.hosting`(`external` `local` `gateway_managed`), 각 Tool의 `name`, 각 패키지의 `name`·`version` |
+| `intake` | `application`, `facts` | `application.id`(문자열), `application.hosting`(`external` `local` `gateway_managed`), `hosting`이 `local`이면 실행 설정 `application.launch.executable`·`sha256`, 각 Tool의 `name`, 각 패키지의 `name`·`version` |
 | `connect` | `connection`, `approval`(`approve` 단계), `facts` | `connection.stage`(`connect` `approve` `launch` `oauth` `restore`), `connection.server_id` |
-| `call` | `request`, `response`(`response`·`list` 단계), `facts` | `request.stage`(`request` `response` `list`), `request.id`·`user`·`agent`·`server_id`·`tool`(비어 있지 않은 문자열), `request.operation`(`list` 단계 제외) |
-| `ops` | `event`, `servers`, `facts` | `event`는 위 표의 사건 값, `servers`는 배열이며 각 항목에 `id` |
+| `call` | `request`, `response`(`response`·`list` 단계), `facts` | `request.stage`(`request` `response` `list`), `request.id`·`user`·`agent`·`server_id`·`tool`(비어 있지 않은 문자열), `request.operation`(`list` 단계 제외), `request` 단계의 `request.source_server`(자료의 출처 서버, 같은 서버 자료면 `server_id`와 같은 값) |
+| `ops` | `event`, `servers`, `facts` | `event`는 위 표의 사건 값, `servers`는 비어 있지 않은 배열이며 각 항목에 `id` |
 | `resource` | `request`, `response`, `facts` | `request.stage`, `request.user`, `request.server_id` |
 
 `request.operation`은 `read` `write` `delete` `share` `external_send` `execute` 중 하나입니다. 신원(`user`, `agent`)은 인자에 적힌 값이 아니라 전송 계층의 토큰에서 게이트웨이가 정한 값이어야 합니다.
@@ -182,7 +183,7 @@ policy/
 
 | 패키지·단계 | 주요 필드 |
 | --- | --- |
-| `intake` | `application.provider`, `source_url`, `business_scope`(`operations`, `data_types`, `permissions`), `tools[]`(`declared_effect`, `data_types`, `permissions`, `description_scan`, `output_contract`, `trial_results[]`, `requires_confirmation`), `packages[]`, `sbom.status`, `provider_terms`, `gateway_controls`, `requirements` |
+| `intake` | `application.provider`, `source_url`, `business_scope`(`operations`, `data_types`, `permissions`), `tools[]`(`declared_effect`, `data_types`, `permissions`, `description_scan`, `output_contract`, `trial_results[]`, `requires_confirmation`), `packages[]`, `sbom.status`, `provider_terms`, `gateway_controls`, `requirements`, `launch`(`local` 운영) |
 | `connect`·`connect` | `connection.kind`(`remote` `local`), `identity`, `address`, `transport.scheme`, `approval.basis`(`normal` `exception`), `consent`, `requested_access`, `requested_functions`, `credential`, `user` |
 | `connect`·`approve` | `approval.server_id`, `purpose`, `scope`, `policy_version`, `method`(`auto` `manual` `exception`), `recorded`, 예외일 때 `approver`·`not_after_ns` |
 | `connect`·`launch` | `connection.launch`(`executable`, `args`, `env`, `sha256`, `observed_permissions`, `isolation`) |
@@ -227,11 +228,27 @@ policy/
 | `not_before_ns` | 있으면 현재 시각 이하여야 합니다. |
 | `approved_by_role` | 카탈로그의 `exception_approver`가 `security_admin` 또는 `data_owner`이면 그 값과 같아야 합니다. `none`이면 확인하지 않습니다. |
 
+### 열거값과 자료형
+
+열거값은 소문자 그대로, 불리언은 JSON 불리언으로 씁니다. 열거 밖 값(대소문자 변형 포함)이나 형이 다른 값은 판정할 수 없는 값으로 보고 차단 쪽으로 판정합니다.
+
+| 값 | 열거·형 | 다른 값일 때 |
+| --- | --- | --- |
+| 등록부 서버 `state` | `active` `suspended` `decommissioning` `decommissioned` | `POL-D-01` 차단. `connect`는 `active`만 연결합니다. |
+| 등록부 Tool `state` | `active` `suspended` `retired` | `POL-D-01` 차단 |
+| 등록부 Tool `sensitive` | 불리언 | `false`가 아니면 민감 기능(사용자 확인 대상)으로 봅니다. |
+| `ops` 사고 `confirmed`·`severity` | 불리언, `critical` `high` `medium` `low` | `POL-O-19` 중지 |
+| `ops` 취약점 `exploited`·`exposed` | 불리언 | `false`가 아니면 악용·노출로 보고 48시간 기한을 씁니다(`POL-O-08`). |
+
+등록부에 없는 서버는 `call`의 결과 반환·Tool 목록과 `resource`의 모든 단계에서 `POL-R-01`로 차단합니다(`call`의 호출 전달은 `POL-R-04`). `connect`의 `launch`·`oauth` 단계도 `connect`와 같이 등록부 승인(`approval`)의 기간과 운영 상태를 봅니다.
+
 예외(`data.pol.exceptions`)는 예외 자체가 정책인 `POL-R-02`(예외 승인 기간)와 `POL-O-08`(기한 연장)에서만 판정을 건너뛰는 데 쓰입니다. 항목은 `policy_id`, `target`, `scope`와 위 승인 조건을 가집니다. 그 밖의 정책에서 새 제공자·권한·주소는 승인 목록을 바꾼 뒤에만 허용되며, 그 전에는 차단됩니다.
 
 ### 주소 검사
 
-`lib.all_public`은 해석된 IP가 하나 이상 있고 모두 올바른 공인 주소일 때만 참입니다. 다음 대역은 공인 주소로 보지 않습니다: 루프백, 사설(10/8, 172.16/12, 192.168/16), 링크 로컬, CGNAT(100.64/10), 문서·벤치마크용, 멀티캐스트, 예약 대역과 IPv6 해당 대역(`::1`, `fc00::/7`, `fe80::/10` 등). 주소 형식이 틀리면 공인으로 보지 않습니다.
+`lib.all_public`은 해석된 IP가 하나 이상 있고 모두 올바른 공인 주소일 때만 참입니다. 다음 대역은 공인 주소로 보지 않습니다: 루프백, 사설(10/8, 172.16/12, 192.168/16), 링크 로컬, CGNAT(100.64/10), 문서·벤치마크용, 멀티캐스트, 예약 대역과 IPv6 해당 대역(`fc00::/7`, `fe80::/10`, `ff00::/8`, `2001:db8::/32`, `3fff::/20`, `2001:2::/48` 등). 주소 형식이 틀리면 공인으로 보지 않습니다.
+
+IPv4 주소를 품거나 내부로 이어지는 IPv6 표기는 대역 전체를 공인 주소로 보지 않습니다: IPv4 호환(`::/96`, 미지정·루프백 포함), IPv4 변환(`::ffff:0:0:0/96`), NAT64(`64:ff9b::/96`, 지역 `64:ff9b:1::/48`), Teredo(`2001::/32`), 6to4(`2002::/16`), 폐기된 사이트 로컬(`fec0::/10`). IPv4 매핑 주소(`::ffff:a.b.c.d`)는 안에 든 IPv4 주소로 판정합니다.
 
 ## OPA로 평가하기
 
@@ -304,7 +321,7 @@ opa eval -d policy/pac -i input.json --format pretty 'data.mcp.pol.evidence.deci
 opa test --fail-on-empty policy/pac
 ```
 
-`evidence_test.rego`에 24개 정책의 정상 입력과 위반 예시가 있습니다. `POL-R-06`의 자격 식별값에는 원본 토큰 대신 검증된 지문이나 식별자를 사용합니다. 폐기 정책의 회수 및 제거 목록에는 실제 대상과 확인된 결과를 구분해 전달합니다. `ALLOW`는 주어진 관측값이 해당 정책의 판정 조건을 충족한다는 뜻입니다. 실제 실행 예약, 경보 발송, 자격 회수 및 접근 차단은 해당 구성요소에서 수행합니다.
+`evidence_test.rego`에 24개 정책의 정상 입력과 위반 예시가 있습니다. `boundary_test.rego`는 2026-12-04 독립 감사가 경계 입력으로 찾은 허용 사례(IPv6 내부 주소 표기, 폐기·미등록 서버의 결과·자료, 승인 만료 뒤 `launch`·`oauth`, 열거·자료형 변형, 입력 계약 위반)가 차단되고 그 대조 입력은 통과하는지 확인합니다. `POL-R-06`의 자격 식별값에는 원본 토큰 대신 검증된 지문이나 식별자를 사용합니다. 폐기 정책의 회수 및 제거 목록에는 실제 대상과 확인된 결과를 구분해 전달합니다. `ALLOW`는 주어진 관측값이 해당 정책의 판정 조건을 충족한다는 뜻입니다. 실제 실행 예약, 경보 발송, 자격 회수 및 접근 차단은 해당 구성요소에서 수행합니다.
 
 ## 작성 규칙
 
