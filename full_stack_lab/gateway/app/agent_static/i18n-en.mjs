@@ -3577,6 +3577,8 @@ export const EN = {
   "승인되면 「사용 가능한 MCP」에 표시됩니다.": "Appears in Available MCP once approved.",
   "검사를 마치지 못했습니다. 주소를 확인해 새로 신청하세요.": "The check could not finish. Check the address and submit a new request.",
   "사유를 확인하고 필요하면 새로 신청하세요.": "Check the reason and submit a new request if needed.",
+  "관리자가 선허용을 회수했습니다. 다시 필요하면 새로 신청하세요.": "An administrator withdrew the provisional approval. Request it again if you still need it.",
+  "관리자가 이 MCP 등록을 해제했습니다. 다시 필요하면 새로 신청하세요.": "An administrator deregistered this MCP. Request it again if you still need it.",
   "현재 사용 가능한 MCP에 없습니다. 사용 기한·대상은 관리자에게 문의하세요.": "Not in Available MCP now. Ask an administrator about its term and audience.",
   "도구 사용에 본인 동의가 필요합니다.": "Your consent is needed to use its tools.",
   "PC의 Claude Code·Codex에서 사용할 수 있습니다.": "Ready to use in Claude Code and Codex on your PC.",
