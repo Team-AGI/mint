@@ -1,4 +1,4 @@
-"""A call that needs an administrator answers at once by default (L7: the 120 s hold outlasted the client's read timeout)."""
+"""A call that needs an administrator waits up to 120 s by default and runs in place when approved; 0 answers at once."""
 import asyncio
 import os
 import subprocess
@@ -18,11 +18,11 @@ APPROVAL = {"decision": "Approval", "approval_id": "a-1", "policy_id": "PAC-13",
 
 
 class ApprovalHold(unittest.IsolatedAsyncioTestCase):
-    def test_default_is_no_hold(self):
+    def test_default_hold_is_120(self):
         env = {k: v for k, v in os.environ.items() if k != "APPROVAL_HOLD_SECONDS"}
         done = subprocess.run([sys.executable, "-c", "from app import mcp_facade as m; print(m.APPROVAL_HOLD_SECONDS)"],
                               cwd=ROOT, env=env, capture_output=True, text=True, check=True)
-        self.assertEqual(float(done.stdout.split()[-1]), 0.0)
+        self.assertEqual(float(done.stdout.split()[-1]), 120.0)
 
     async def call(self, hold: float):
         handler = mcp_facade.build_mcp()._request_handlers["tools/call"].handler

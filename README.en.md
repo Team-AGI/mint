@@ -72,7 +72,7 @@ The kit runs approved local MCP servers on the employee PC and blocks local MCP 
 ### 3. Call decisions and response protection
 
 Before a tool call that passes through the gateway runs, MINT checks the user, the tool's action (read, write, or delete/send/execute), the input, organization policies and usage consent, and decides `Allow`, `Alert`, `Restricted run`, `Pending approval` or `Block`.
-A call pending approval gets its approval request number at once; once an administrator approves, the same request sent again goes through every check again and runs.
+A call pending approval waits up to two minutes for an administrator; if approved in that time, it goes through every check again and runs in place. Otherwise it returns its approval request number, and the same request sent again after approval runs.
 
 When the tool definitions of a remote MCP server change materially from what was approved, the affected tools are blocked until an administrator reviews the new definitions and re-approves them tool by tool.
 Personal or secret information found in a response is masked before it is returned, and responses that cannot be returned safely are withheld.
@@ -202,7 +202,7 @@ The full command list is in [Gateway installation and operations](deploy/README.
 | Simple mode | Installed in the employee's own account for ease of use, but it does not stop other programs on the PC from connecting out without the gateway. If there is no EDR or DLP on PCs, isolated account mode is recommended. |
 | Gateway only | Employees set to use the gateway without the kit do not get kit controls such as blocking unregistered MCP servers and managed settings. The console shows which controls are missing. |
 | Approvals | By default, an administrator other than the requester approves. An organization with a single administrator can set `ROOT_SOLO_APPROVAL` to `1` in `deploy/.env` so that root can approve its own requests; such approvals are marked separately in the audit ledger. |
-| Call approvals | A call that needs administrator approval returns its approval request number at once. To keep the call open and run it as soon as it is approved, set `APPROVAL_HOLD_SECONDS` to a number of seconds shorter than every AI agent's tool timeout. |
+| Call approvals | A call that needs administrator approval is kept open for 120 seconds by default (`APPROVAL_HOLD_SECONDS`) and runs in place once approved. If an MCP client has a shorter tool timeout, set a shorter value, or 0 to get the approval request number at once. |
 | Tracing | Trace data is a temporary record for performance and troubleshooting and is cleared when the gateway restarts. The audit ledger is the official record. |
 | Termination results | Termination results are judged from the evidence collected and submitted. MINT does not directly verify that the MCP service provider has actually revoked credentials. |
 
