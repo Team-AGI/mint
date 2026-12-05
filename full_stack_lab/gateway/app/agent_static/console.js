@@ -2051,7 +2051,7 @@ ROUTES.connections = async (_, tab, query = new URLSearchParams()) => {
   const pastPanel = unapprovedPast.length ? panel("미승인 연결 이력", html`<table class="data"><tbody>${unapprovedPast.slice(0, 5).map((i) => html`<tr class="clickable" tabindex="0" data-act="integration" data-key="${i.key}">
     <td><b>${serviceName(i.name)}</b><span class="sub" title="${i.target || ""}">${targetLabel(i)}</span></td><td class="small">${INTEGRATION_CLASS[i.class] || i.class}</td>
     <td class="small">${[...(i.owners || [])].join(", ") || "—"}</td><td class="small">${approvalLabel(i.approval?.state)}</td>
-    <td class="small">마지막 보고 ${ago(i.evidence_at)}</td><td class="num"><button class="btn sm" type="button" data-act="integration" data-key="${i.key}">검토</button></td></tr>`)}</tbody></table>`,
+    <td class="small">마지막 보고 ${ago(i.evidence_at)}</td><td class="num"><button class="btn sm" type="button" data-act="integration" data-key="${i.key}">연동 검토</button></td></tr>`)}</tbody></table>`,
     { flush: true, sub: `${unapprovedPast.length}개` }) : "";
   return {
     html: page({
@@ -2063,7 +2063,7 @@ ROUTES.connections = async (_, tab, query = new URLSearchParams()) => {
           <td><b>${serviceName(i.name)}</b><span class="sub" title="${i.target || ""}">${targetLabel(i)}</span></td><td class="small">${INTEGRATION_CLASS[i.class] || i.class}</td>
           <td class="small">${[...(i.owners || [])].join(", ") || "—"}${i.pcs > 1 ? html`<span class="sub">엔드포인트 ${i.pcs}대</span>` : ""}</td>
           <td class="small">${approvalLabel(i.approval?.state)}</td><td class="small">${discoveredLabel(i.discovered_from)}${i.discovered_at ? html`<span class="sub">${when(i.discovered_at)}</span>` : ""}</td>
-          <td class="num"><button class="btn sm" type="button" data-act="integration" data-key="${i.key}">검토</button></td></tr>`)}</tbody></table>`,
+          <td class="num"><button class="btn sm" type="button" data-act="integration" data-key="${i.key}">연동 검토</button></td></tr>`)}</tbody></table>`,
           { flush: true, sub: `${unapproved.length}개`, end: unapproved.length > 5 ? html`<a class="btn sm" href="#/connections?t=items&approval=unapproved">전체 보기</a>` : "" }) : ""}
         ${pastPanel}`,
       active: ["items", "shadow", "vendor"].includes(tab) ? tab : "shadow",
@@ -2304,7 +2304,7 @@ ROUTES.endpoints = async (_, tab, query = new URLSearchParams()) => {
         { label: "활성화 대기", value: bucket.pending, tone: "info", href: "#/endpoints?t=devices&state=pending" }])}
         ${quiet.length ? panel("보고 확인 필요", html`<table class="data compact"><tbody>${quiet.map((r) => html`<tr class="clickable" tabindex="0" data-act="endpoint-device" data-id="${r.endpoint_id}">
           <td><b>${r.owner || "—"}</b></td><td>${r.hostname || "—"}</td><td class="small nowrap">${reportCell(r)}</td>
-          <td class="num"><button class="btn sm" type="button" data-act="endpoint-device" data-id="${r.endpoint_id}">보기</button></td></tr>`)}</tbody></table>`, { flush: true, sub: `${cards.silent}대` }) : ""}`,
+          <td class="num"><button class="btn sm" type="button" data-act="endpoint-device" data-id="${r.endpoint_id}">PC 상세</button></td></tr>`)}</tbody></table>`, { flush: true, sub: `${cards.silent}대` }) : ""}`,
       active: "devices",
       tabs: [
         { key: "devices", label: "엔드포인트", n: all.length, body: panel("엔드포인트", html`<table class="data"><thead><tr><th>사용자</th><th>호스트 이름</th><th>등록 상태</th><th>최근 보고</th><th>통제 점검</th><th>AI 클라이언트</th><th class="num">발견 MCP</th><th class="num">호출 24시간</th></tr></thead><tbody>
@@ -2599,7 +2599,7 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
           ${shownWaiting.map((r) => html`<tr class="clickable" tabindex="0" data-act="goto" data-href="#/intake/${r.id}"><td><b>${r.display_name}</b>${isHigh(r) ? chip(...RISK_TIER[r.risk.tier]) : ""}${r.risk?.status === "ok" && r.risk.required > 1 ? html`<span class="sub">승인 ${r.risk.approvals}/${r.risk.required}</span>` : ""}</td>
             <td>${r.submitter_name || r.submitted_by || "—"}</td><td class="small nowrap">${r.intake_kind === "remote-endpoint" ? "원격" : "소스"}</td><td>${intakeLightsView(r)}</td>
             <td class="num">${waited(r)}일</td>
-            <td class="num"><a class="btn sm" href="#/intake/${r.id}">검토</a></td></tr>`)}</tbody></table>` : html`<div class="idle-state"><p class="empty" role="status">${f ? "조건에 맞는 신청 없음" : "심사 대기 없음"}</p>${requests.length ? html`<a class="btn sm" href="#/intake?t=list">전체 신청 ${requests.length}건 보기</a>` : ""}</div>`, { flush: true }) }] : []),
+            <td class="num"><a class="btn sm" href="#/intake/${r.id}">심사</a></td></tr>`)}</tbody></table>` : html`<div class="idle-state"><p class="empty" role="status">${f ? "조건에 맞는 신청 없음" : "심사 대기 없음"}</p>${requests.length ? html`<a class="btn sm" href="#/intake?t=list">전체 신청 ${requests.length}건 보기</a>` : ""}</div>`, { flush: true }) }] : []),
         { key: "list", label: viewer.admin ? "전체 신청" : "내 신청", n: requests.length, body: html`<div class="stack">
           ${panel("신청", html`<table class="data"><thead><tr><th>서버</th><th>상태</th><th>종료 조건</th><th>위험 등급</th><th>신청</th>${viewer.admin ? html`<th></th>` : ""}</tr></thead><tbody>
           ${shown.map((r) => html`<tr ${viewer.admin ? raw(`class="clickable" tabindex="0" data-act="goto" data-href="#/intake/${r.id}"`) : ""}><td><b>${r.display_name}</b>
@@ -3431,7 +3431,7 @@ const alertsTab = (alertData, q, recipients) => {
         <td>${chip("alert", ALERT_KIND[a.kind] || "경보")}</td><td class="cut"><b>${host}</b>${rest.length ? html`<span class="sub">${rest.join(" · ")}</span>` : ""}</td><td class="cut">${resource || "—"}</td>
         <td class="cut">${alertReason(a) || "—"}${basisMini(SIGNAL_BASIS[a.kind])}</td><td class="num">${rows.length}건</td>
         <td>${rows.every(alertSeen) ? chip("outline", "읽음") : chip("alert", "신규")}</td><td>${deliveryState(a, alertData.delivery)}</td>
-        <td class="num">${rows.some((r) => !r.acked_at) ? html`<button class="btn sm" type="button" data-act="alert-ack" data-ids="${rows.filter((r) => !r.acked_at).map((r) => r.id).join(",")}">확인</button> ` : ""}<button class="btn sm" type="button" data-act="alert-detail" data-id="${a.id}">보기</button></td></tr>`;
+        <td class="num">${rows.some((r) => !r.acked_at) ? html`<button class="btn sm" type="button" data-act="alert-ack" data-ids="${rows.filter((r) => !r.acked_at).map((r) => r.id).join(",")}">확인</button> ` : ""}<button class="btn sm" type="button" data-act="alert-detail" data-id="${a.id}">경보 상세</button></td></tr>`;
     })}</tbody></table>` : empty("경보 없음", { filtered: Boolean(state) })}
     ${alertData.has_more ? html`<a class="btn" href="#/activity?${more}">더 보기</a>` : ""}`;
 };
