@@ -590,7 +590,8 @@ dialog[open]::backdrop{animation:fade-in var(--t2) ease-out}
 .todo-table{min-width:980px;table-layout:fixed}
 .todo-table td{vertical-align:top}
 .todo-table th:nth-child(1){width:21%}.todo-table th:nth-child(2){width:21%}.todo-table th:nth-child(3){width:28%}
-.todo-table th:nth-child(4){width:8%}.todo-table th:nth-child(5){width:6.5%}.todo-table th:nth-child(6){width:8%}.todo-table th:nth-child(7){width:7.5%}
+.todo-table th:nth-child(4){width:7%}.todo-table th:nth-child(5){width:6%}.todo-table th:nth-child(6){width:8%}.todo-table th:nth-child(7){width:9%}
+.todo-table td:last-child .btn{white-space:nowrap}
 .todo-table td.todo-work{white-space:normal}.todo-work b{font-weight:650}
 .todo-table td.todo-basis{white-space:normal}
 .todo-table td.cut{overflow:hidden;text-overflow:ellipsis}
