@@ -587,14 +587,18 @@ dialog[open]::backdrop{animation:fade-in var(--t2) ease-out}
 .todo-lane-head::before{content:"";width:10px;height:10px;border-radius:3px;background:var(--lane)}
 .todo-lane-head b{min-width:26px;padding:0 8px;border-radius:999px;background:var(--lane-bg);color:var(--lane-ink);font-size:var(--fs-sm);line-height:22px;text-align:center;font-variant-numeric:tabular-nums}
 .todo-lane .panel{overflow-x:auto}
-.todo-table{min-width:980px}
+.todo-table{min-width:980px;table-layout:fixed}
 .todo-table td{vertical-align:top}
-.todo-table td.todo-work{width:22%;white-space:normal}.todo-work b{font-weight:650}
-.todo-table td.todo-basis{width:30%;white-space:normal}
+.todo-table th:nth-child(1){width:21%}.todo-table th:nth-child(2){width:21%}.todo-table th:nth-child(3){width:28%}
+.todo-table th:nth-child(4){width:8%}.todo-table th:nth-child(5){width:6.5%}.todo-table th:nth-child(6){width:8%}.todo-table th:nth-child(7){width:7.5%}
+.todo-table td.todo-work{white-space:normal}.todo-work b{font-weight:650}
+.todo-table td.todo-basis{white-space:normal}
+.todo-table td.cut{overflow:hidden;text-overflow:ellipsis}
+.todo-table td.cut .sub{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .todo-basis .pid{display:inline-block;margin-right:8px;padding:0 6px;border:1px solid var(--line-strong);border-radius:var(--r-xs);background:var(--panel-2);color:var(--ink);font:650 13.5px/21px var(--mono);text-decoration:none;white-space:nowrap}
 .todo-basis .pid:hover{border-color:var(--brand-2);color:var(--brand-2);text-decoration:none}
 .todo-basis .ptitle{font-size:var(--fs-xs);color:var(--ink-2)}
 .todo-basis .pmore{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
 .todo-basis .pid.sm{margin:0;font-size:12.5px;line-height:19px;color:var(--ink-2)}
 @media(max-width:1000px){.lane-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:520px){.lane-strip{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:520px){.lane-strip{gap:8px}.lane{padding:10px 12px 10px 16px}.lane-n{font-size:22px}.lane-lead{font-size:12.5px}}

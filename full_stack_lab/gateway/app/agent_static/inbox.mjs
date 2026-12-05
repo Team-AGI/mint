@@ -55,7 +55,7 @@ function intakeWork(r) {
   if (r.status === "FAILED") return { lane: "decide", work: "소스 검사 실패 · 재검증 또는 거부", action: "재검증", basis: ["POL-O-06", "POL-I-06"] };
   if (!remote && r.status === "HOLD") {
     return { lane: "decide", work: (evidence.reputation_summary || {}).grade === "failed" ? "소스 보류 · 악성 패키지" : "소스 보류 · 치명적 발견",
-      action: "위험 수용 또는 거부", basis: ["POL-O-07", "POL-O-08", "POL-O-06"] };
+      action: "위험 검토", basis: ["POL-O-07", "POL-O-08", "POL-O-06"] };
   }
   if (!remote) return { lane: "decide", work: "소스 MCP 도입 심사", action: "심사", basis: ["POL-I-01", "POL-O-06", "POL-O-07"] };
   const grade = (evidence.supplier_reputation || {}).grade;
@@ -115,6 +115,8 @@ export async function loadInbox(c) {
       work: action ? `호출 승인 · ${action}` : "호출 승인", action: "승인 검토", basis: [...ruleBasis(a.policy_id), "POL-I-10", "POL-E-20"],
       who: a.display_name || a.requested_by, summary: `${a.server_id}.${a.tool}`, sub: a.reason || a.summary || "", raw: a });
   }
+  // A provisional registration closes on its own deadline; its review row stands for it, not a server deadline row.
+  const provisionalServers = new Set((requests?.requests || []).filter((r) => r.provisional?.open && r.registered_server_id).map((r) => r.registered_server_id));
   for (const r of requests?.requests || []) {
     if (!(INTAKE_OPEN.includes(r.status) || r.status === "APPROVED")) continue;
     const work = intakeWork(r);
@@ -156,19 +158,19 @@ export async function loadInbox(c) {
         work: "도구 정의 변경 재승인", action: "변경 검토", basis: ["POL-O-01", "POL-O-09"], summary: name, sub: s.status_reason || "", href, raw: s });
     }
     if (s.status === "DISABLED") {
-      items.push({ key: `stopped:${s.id}`, kind: "server", type: "server", lane: "ops", at: s.disabled_at || s.last_seen_at, who: s.supplier || "—",
+      items.push({ key: `stopped:${s.id}`, kind: "server", type: "server", lane: "ops", at: s.disabled_at || s.last_seen_at, who: "",
         work: "긴급 중지 중 · 재개 또는 종료", action: "서버 열기", basis: ["POL-O-19"], summary: name, sub: s.status_reason || "", href, raw: s });
     }
     const left = daysTo(registration?.valid_until, now);
-    if (left != null && left <= DUE_DAYS && !registration?.provisional) {
+    if (left != null && left <= DUE_DAYS && !registration?.provisional && !provisionalServers.has(s.id)) {
       items.push({ key: `due:${s.id}`, kind: "server", type: "server", lane: "ops", at: registration.valid_until, expires: registration.valid_until,
-        who: s.supplier || "—", work: left < 0 ? "사용 기한 지남" : "사용 기한 임박", action: "기한 확인", basis: ["POL-R-02", "POL-R-03"],
+        who: "", work: left < 0 ? "사용 기한 지남" : "사용 기한 임박", action: "기한 확인", basis: ["POL-R-02", "POL-R-03"],
         summary: name, sub: "", href, raw: s });
     }
   }
   for (const k of cases?.cases || []) {
     items.push({ key: `termination:${k.id}`, kind: "termination", type: "termination", lane: "ops", at: k.due_at, expires: k.due_at,
-      who: k.provider || "—", work: "종료 처리 기한 지남", action: "종료 처리", basis: ["POL-D-01", "POL-D-03"],
+      who: "", work: "종료 처리 기한 지남", action: "종료 처리", basis: ["POL-D-01", "POL-D-03"],
       summary: k.engagement_label || k.server_id, sub: k.outstanding ? `회수 남음 ${k.outstanding}건` : "", href: "#/servers?t=termination", raw: k });
   }
   items.push(...alertRows(c, alertList?.alerts || []));
