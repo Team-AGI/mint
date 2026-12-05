@@ -2179,8 +2179,7 @@ async function settingsSection(key, identity) {
       { end: html`<button class="btn" type="button" data-act="enforcement" data-mode="${monitor ? "enforce" : "monitor"}">${monitor ? "집행 모드로 전환" : "관찰 모드로 전환"}</button>` }) };
   }
   if (key === "preapproval") {
-    const [settings, list] = await Promise.all([gw("provisional/settings").catch(() => null), gw("provisional/preapprovals").catch(() => null)]);
-    return { body: preapprovalBody(settings, list) };
+    return { body: preapprovalBody(await gw("provisional/settings").catch(() => null)) };
   }
   if (key === "activation") {
     const data = await gw("endpoint/settings").catch(() => null);
@@ -2559,12 +2558,11 @@ function intakeNewBody(query, catalog) {
 ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
   if (arg && viewer.admin) return intakeDetail(arg, tab);
   const tabOrder = viewer.admin ? ["review", "list", "new"] : ["approved", "new", "list"];
-  const [{ requests }, { servers }, catalog, asked, reg, provisionalSettings, preapprovals] = await Promise.all([api("/api/mcp-requests"), viewer.admin ? Promise.resolve({ servers: [] }) : api("/api/approved-mcp"),
+  const [{ requests }, { servers }, catalog, asked, reg, provisionalSettings] = await Promise.all([api("/api/mcp-requests"), viewer.admin ? Promise.resolve({ servers: [] }) : api("/api/approved-mcp"),
     tab === "new" ? api("/api/mcp-catalog/search") : Promise.resolve(null),
     viewer.admin ? gw("endpoint/requests") : Promise.resolve({ requests: [] }),
     viewer.admin ? gw("registry").catch(() => null) : Promise.resolve(null),
-    viewer.admin ? gw("provisional/settings").catch(() => null) : Promise.resolve(null),
-    viewer.admin ? gw("provisional/preapprovals").catch(() => null) : Promise.resolve(null)]);
+    viewer.admin ? gw("provisional/settings").catch(() => null) : Promise.resolve(null)]);
   const waiting = requests.filter((r) => ["HOLD", "VALIDATED", "REMOTE_REVIEWED"].includes(r.status));
   const waited = (r) => Math.max(0, Math.floor((Date.now() - Date.parse(r.created_at)) / 86400000));
   const graceIds = new Set(Object.values(reg?.registrations || {}).filter((x) => x?.risk_review?.state === "grace").map((x) => String(x.intake_id)));
@@ -2578,7 +2576,7 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
   const shownWaiting = f === "high" ? waiting.filter(filters.high) : waiting;
   const countOf = (key) => requests.filter(filters[key]).length;
   const activeChip = f || (tab === "list" ? "all" : "review");
-  const provisionalLine = viewer.admin ? (provisionalSettings && preapprovals ? settingLine("선허용", `${provisionalSettings.enabled ? "사용" : "끔"} · 사전 승인 ${(preapprovals.preapprovals || []).length}건`, "preapproval")
+  const provisionalLine = viewer.admin ? (provisionalSettings ? settingLine("선허용", provisionalSettings.enabled ? "사용" : "끔", "preapproval")
     : settingLine("선허용", "조회 실패", "preapproval")) : "";
   const shownChip = (key) => countOf(key) || key === f;
   const intakeChips = viewer.admin ? filterChips([["review", "심사 대기", waiting.length, "#/intake?t=review"], shownChip("high") ? ["high", "위험 높음", countOf("high"), "#/intake?t=review&f=high"] : null,
@@ -2626,23 +2624,14 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
     },
   };
 };
-const PREAPPROVAL_DAYS = { 1: "1일", 3: "3일", 7: "7일" };
 const preapprovalOption = (value, label, cur) => html`<option value="${value}" ${String(value) === String(cur) ? raw("selected") : ""}>${label}</option>`;
-function preapprovalBody(settings, list) {
-  const rows = list?.preapprovals || [];
-  return !settings || !list ? empty("", { failed: true }) : html`<div class="stack">
+function preapprovalBody(settings) {
+  return !settings ? empty("", { failed: true }) : html`<div class="stack">
     ${panel("선허용", html`
       <label class="inline-setting">사용<select data-act-change="provisional-toggle" aria-label="선허용 사용">${preapprovalOption("off", "끔", settings.enabled ? "on" : "off")}${preapprovalOption("on", "켬", settings.enabled ? "on" : "off")}</select></label>`)}
-    ${panel("사전 승인 추가", html`<div class="stack form" data-preapproval>
-      <label>MCP 주소<input name="endpoint" type="url" maxlength="500" placeholder="https://…/mcp" /></label>
-      <div class="row-actions"><button class="btn" type="button" data-act="preapproval-discover">도구 조회</button></div>
-      <div data-preapproval-tools></div></div>`)}
-    ${panel("사전 승인 목록", rows.length ? html`<table class="data"><thead><tr><th>주소</th><th>읽기 도구</th><th>유효 기간</th><th>승인</th><th></th></tr></thead><tbody>
-      ${rows.map((row) => html`<tr><td class="cut"><b>${row.server_name || row.endpoint_url}</b><span class="sub mono address">${row.endpoint_url}</span></td>
-        <td class="small">${Object.keys(row.tools).join(", ")}</td><td class="nowrap">${PREAPPROVAL_DAYS[row.valid_days] || `${row.valid_days}일`}</td>
-        <td class="small nowrap">${row.created_by_name}<span class="sub">${when(row.created_at)}</span></td>
-        <td class="num"><button class="btn sm" data-act="preapproval-delete" data-id="${row.id}" data-name="${row.server_name || row.endpoint_url}">삭제</button></td></tr>`)}</tbody></table>`
-      : empty("사전 승인 없음"), { flush: Boolean(rows.length) })}</div>`;
+    ${panel("선허용 기준", kv([["원격 MCP", "공급자 평판 높음 · 도구 설명 검사 이상 없음 · 데이터 등급 공개·내부 · 위험 등급 보통 이하"],
+      ["소스·패키지 MCP", "High 이상 발견 없음 · 악성 패키지 없음 · 패키지 평판 높음"],
+      ["열리는 범위", "원격: 신청한 읽기 도구(신청자 본인) · 소스·패키지: 신청자 소스 승인"], ["기한", "1일(정식 승인 전까지)"]]))}</div>`;
 }
 const TRANSPORT = { "streamable-http": "웹 연결", sse: "이벤트 스트림", stdio: "프로세스 연결" };
 
@@ -2856,8 +2845,10 @@ async function intakeDetail(id, tab) {
     ["공급자 평판", grade(evidence.supplier_reputation?.grade, SUPPLIER_GRADE)],
     ["패키지 평판", remote ? "해당 없음" : grade(evidence.reputation_summary?.grade, REPUTATION_GRADE)]]);
   const view = tabGroups([[
-    { key: "summary", label: "요약", body: html`<div class="stack">${intakeCard ? html`<a class="intake-card-line" href="#/intake/${encodeURIComponent(id)}?t=policies">${chip(...CARD_LEVEL[intakeCard.level])}<span>${`도입 점검 ${intakeCard.total}개 · 충족 ${intakeCard.counts.pass} · 확인 필요 ${intakeCard.counts.watch} · 미충족 ${intakeCard.counts.fail}`}</span><b>${intakeCard.score ?? "—"}점</b></a>` : ""}${r.provisional?.open ? panel("선허용", html`<p>사전 승인 목록에 따라 신청자 본인에게 읽기 도구 ${r.provisional.tools.length}개를 먼저 열었습니다. ${when(r.provisional.valid_until)}에 닫힙니다. 정식 승인하면 사용 대상과 기한을 새로 정하고, 회수하면 바로 닫힙니다.</p>
-      ${kv([["먼저 열린 도구", r.provisional.tools.join(", ")], ...(r.provisional.deferred?.length ? [["정식 승인 뒤 열리는 도구", r.provisional.deferred.join(", ")]] : []), ["사전 승인", r.provisional.preapproved_by_name || "—"], ...(r.provisional.supplier_grade === "trusted" ? [["열린 근거", "사전 승인 목록 · 공급자 평판 높음 · 도구 설명 검사 통과"]] : []), ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? panel("신청 정보", intakeProposalView(out)) : ""}${previewError ? html`<div class="note warn">${previewError}</div>` : ""}${evidence.managed_source_pending ? panel("PC 연결", evidence.managed_source_error ? html`<div class="note warn">PC에 연결하지 못했습니다: ${evidence.managed_source_error}</div>` : html`<p>승인한 MCP를 PC에서 확인해 등록하는 중입니다. 보통 1분 안에 끝납니다.</p>`) : ""}
+    { key: "summary", label: "요약", body: html`<div class="stack">${intakeCard ? html`<a class="intake-card-line" href="#/intake/${encodeURIComponent(id)}?t=policies">${chip(...CARD_LEVEL[intakeCard.level])}<span>${`도입 점검 ${intakeCard.total}개 · 충족 ${intakeCard.counts.pass} · 확인 필요 ${intakeCard.counts.watch} · 미충족 ${intakeCard.counts.fail}`}</span><b>${intakeCard.score ?? "—"}점</b></a>` : ""}${r.provisional?.open ? panel("선허용", html`<p>${r.provisional.kind === "source" ? `검사를 모두 통과해 소스를 먼저 승인했습니다. ${when(r.provisional.valid_until)}에 닫힙니다. 정식 승인하면 기한이 90일로 바뀌고, 승인 취소하면 바로 닫힙니다.`
+        : `검사를 모두 통과해 신청자 본인에게 읽기 도구 ${r.provisional.tools.length}개를 먼저 열었습니다. ${when(r.provisional.valid_until)}에 닫힙니다. 정식 승인하면 사용 대상과 기한을 새로 정하고, 회수하면 바로 닫힙니다.`}</p>
+      ${kv([r.provisional.kind === "source" ? ["열린 범위", "소스 승인(신청자)"] : ["먼저 열린 도구", r.provisional.tools.join(", ")], ...(r.provisional.deferred?.length ? [["정식 승인 뒤 열리는 도구", r.provisional.deferred.join(", ")]] : []),
+        ["열린 근거", r.provisional.basis === "preapproval" ? "사전 승인 목록" : r.provisional.kind === "source" ? "High 이상 발견 없음 · 패키지 평판 높음" : "공급자 평판 높음 · 도구 설명 검사 통과"], ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? panel("신청 정보", intakeProposalView(out)) : ""}${previewError ? html`<div class="note warn">${previewError}</div>` : ""}${evidence.managed_source_pending ? panel("PC 연결", evidence.managed_source_error ? html`<div class="note warn">PC에 연결하지 못했습니다: ${evidence.managed_source_error}</div>` : html`<p>승인한 MCP를 PC에서 확인해 등록하는 중입니다. 보통 1분 안에 끝납니다.</p>`) : ""}
     ${reviewable && sourceRelease && r.status === "VALIDATED" && !sourceApproved && !sourceRunnable(r) ? html`<div class="note warn">실행 진입 파일을 찾지 못해 MCP 서버로 등록되지 않습니다. 승인하면 신청자가 소스를 내려받을 수만 있습니다.</div>` : ""}
     ${downloadable ? panel("소스 받기", html`${evidence.managed_source ? "" : html`<p>실행 진입 파일을 찾지 못해 MCP 서버로 등록하지 않았습니다.</p>`}<p>신청자는 CLIMINT의 <code>mint sources</code>에서 받을 수 있습니다.</p>`) : ""}
     ${by.summary?.body || (out ? "" : by.contract.body)}</div>` },
@@ -2875,12 +2866,12 @@ async function intakeDetail(id, tab) {
     { key: "records", label: "기록", n: by.records.n, body: by.records.body },
   ]], ["", "증거"]);
   const dockCase = out && !needLocal;
-  const primary = html`${reviewable && sourceRelease && r.status === "VALIDATED" ? html`<button class="btn primary" data-act="intake-source-approve" data-id="${id}">${sourceApproved ? "게시 재시도" : sourceRunnable(r) ? "승인" : "소스만 승인"}</button>` : ""}
+  const primary = html`${reviewable && r.intake_kind === "repository" && r.provisional?.open ? html`<button class="btn primary" data-act="intake-source-approve" data-id="${id}">정식 승인</button>` : ""}${reviewable && sourceRelease && r.status === "VALIDATED" ? html`<button class="btn primary" data-act="intake-source-approve" data-id="${id}">${sourceApproved ? "게시 재시도" : sourceRunnable(r) ? "승인" : "소스만 승인"}</button>` : ""}
     ${reviewable && !dockCase && ["HOLD", "VALIDATED", "FAILED", "REMOTE_REVIEWED"].includes(r.status) ? html`<button class="btn" data-act="intake-reject" data-id="${id}">거부</button>` : ""}`;
   const more = html`${r.intake_kind !== "remote-endpoint" && (["HOLD", "FAILED"].includes(r.status) || r.endpoint_reapproval_required) ? html`<button type="button" data-act="intake-queue" data-id="${id}">재검증</button>` : ""}
     ${reviewable && report.gate?.critical?.count && !report.gate.critical.covered && ["HOLD", "VALIDATED"].includes(r.status) ? html`<button type="button" data-act="intake-accept-risk" data-id="${id}" data-name="${r.display_name}">위험 수용</button>` : ""}
     ${viewer.admin && published ? html`<button type="button" data-act="intake-reject" data-id="${id}" data-withdraw="1">승인 취소</button>` : ""}
-    ${viewer.admin && r.provisional?.open ? html`<button type="button" data-act="provisional-revoke" data-id="${r.registered_server_id}" data-name="${r.display_name}">회수</button>` : ""}
+    ${viewer.admin && r.provisional?.open && r.registered_server_id ? html`<button type="button" data-act="provisional-revoke" data-id="${r.registered_server_id}" data-name="${r.display_name}">회수</button>` : ""}
     <button type="button" data-act="save-json" data-name="intake-${id}-report.json">보고서 JSON 저장</button>`;
   const body = page({
     head: head(r.display_name, { back: html`<a class="back" href="#/intake?t=review">← 도입 심사</a>`,
@@ -4960,41 +4951,6 @@ const ACTIONS = {
       reviews: { [el.dataset.tool]: { purpose, asset, destinations: hostList(fd.get("destinations")), inputs, mask, grade, accepts_from, consent, confirm,
         high_impact: Boolean(high_impact), impact_domains: impact_domains || [] } } } });
     toast("기록했습니다."); closeDrawer(); reload();
-  },
-  async "preapproval-discover"(el) {
-    const box = el.closest("[data-preapproval]"), endpoint = box.querySelector('[name="endpoint"]').value.trim();
-    if (!/^https:\/\//.test(endpoint)) { toast("https://로 시작하는 MCP 주소를 입력하세요.", true); return; }
-    el.disabled = true;
-    try {
-      const found = await gw("registry/discover", { method: "POST", body: { endpoint } });
-      const reads = found.tools.filter((tool) => tool.suggested === "r" && !(tool.warnings || []).length);
-      const sup = found.supplier_reputation, supNote = sup ? html`<p class="small">공급자 평판 ${chip(...(SUPPLIER_GRADE[sup.grade] || ["outline", "판별 불가"]))} ${(sup.reasons || []).map((c) => SUPPLIER_REASON[c] || c).join(" · ")}${sup.grade === "trusted" ? "" : html`<span class="muted"> 평판이 높음이 아니면 사전 승인 서버라도 선허용이 열리지 않고 일반 심사로 넘어갑니다.</span>`}</p>` : "";
-      box.dataset.hash = found.catalog_hash;
-      box.dataset.endpoint = endpoint;
-      box.querySelector("[data-preapproval-tools]").innerHTML = String(reads.length ? html`${supNote}<table class="data"><thead><tr><th></th><th>도구</th><th>허용 주소 (쉼표 구분, 비우면 서비스 주소)</th></tr></thead><tbody>
-        ${reads.map((tool) => html`<tr><td><input type="checkbox" name="tool" value="${tool.name}" checked aria-label="${tool.name}" /></td>
-          <td><code>${tool.name}</code><span class="sub">${short(tool.description || "", 90)}</span></td>
-          <td><input name="destinations_${tool.name}" maxlength="300" aria-label="${tool.name} 허용 주소" /></td></tr>`)}</tbody></table>
-        <div class="row-actions"><label>유효 기간<select name="valid_days">${Object.entries(PREAPPROVAL_DAYS).map(([days, label]) => preapprovalOption(days, label, 1))}</select></label>
-          <button class="btn primary" type="button" data-act="preapproval-save">저장</button></div>` : empty("사전 승인할 수 있는 읽기 도구가 없습니다."));
-    } catch (error) { toast(error.message, true); } finally { el.disabled = false; }
-  },
-  async "preapproval-save"(el) {
-    const box = el.closest("[data-preapproval]");
-    const tools = [...box.querySelectorAll('[name="tool"]:checked')].map((input) => input.value);
-    if (!tools.length) { toast("읽기 도구를 하나 이상 선택하세요.", true); return; }
-    const destinations = Object.fromEntries(tools.map((name) => [name, hostList(box.querySelector(`[name="destinations_${CSS.escape(name)}"]`)?.value)]).filter(([, hosts]) => hosts.length));
-    try {
-      await gw("provisional/preapprovals", { method: "POST", body: { endpoint: box.dataset.endpoint, catalog_hash: box.dataset.hash, tools, destinations,
-        valid_days: Number(box.querySelector('[name="valid_days"]').value) } });
-      toast("사전 승인을 저장했습니다."); reload();
-    } catch (error) { toast(error.message, true); }
-  },
-  async "preapproval-delete"(el) {
-    const fd = await ask({ title: "사전 승인 삭제", body: `${el.dataset.name} 사전 승인을 삭제합니다. 이미 열린 선허용은 그대로 기한까지 유지됩니다.`, confirm: "삭제", danger: true });
-    if (!fd) return;
-    await gw(`provisional/preapprovals/${encodeURIComponent(el.dataset.id)}`, { method: "DELETE" });
-    toast("사전 승인을 삭제했습니다."); reload();
   },
   async "provisional-revoke"(el) {
     const fd = await ask({ title: "선허용 회수", body: `${el.dataset.name}을(를) 바로 닫습니다. 신청자는 더 이상 이 MCP를 쓸 수 없습니다.`, confirm: "회수", danger: true });

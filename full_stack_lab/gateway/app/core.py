@@ -938,7 +938,8 @@ async def register_server(request: dict, actor: str) -> dict:
                             "solo_operator": approved_risk.get("solo_operator"), "version": stated["version"]},
     }
     if evidence.get("provisional"):
-        spec["provisional"] = {key: evidence["provisional"][key] for key in ("preapproval_id", "preapproved_by", "valid_until")}
+        spec["provisional"] = {key: evidence["provisional"][key] for key in ("basis", "executed_by", "valid_until")
+                               if key in evidence["provisional"]}
     if evidence.get("audience_departments"):
         spec["allowed_departments"] = sorted(evidence["audience_departments"])
     if local:

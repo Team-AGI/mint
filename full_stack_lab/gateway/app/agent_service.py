@@ -30,7 +30,7 @@ from pydantic import Field, field_validator
 from psycopg.types.json import Jsonb
 
 from . import artifact_provenance, connections, consent, db, idp, oidc, provenance, registry, review, upstream, user_credentials
-from . import intake_proposal, local_jobs, residency, risk_tier, sbom_impact, self_confirm, supplier_assurance, supplier_reputation
+from . import alert_store, intake_proposal, local_jobs, provisional, residency, risk_tier, sbom_impact, self_confirm, supplier_assurance, supplier_reputation
 from .release import build_info
 from .system_metrics import SystemMetrics
 from .agent_contract import (ACCOUNT_STATUS_REASON, CONSOLE_SCOPE, StrictModel, ResidencyFields, ToolReview, authenticate,
@@ -110,11 +110,13 @@ async def lifespan(_: FastAPI):
     if os.getenv("MCP_FIELD_MODE") == "1":
         await reconcile_gitea_accounts()
     publish_pending = asyncio.create_task(publish_previous_source_approvals())
+    provisional_sources = asyncio.create_task(provisional_source_watch())
     try:
         yield
     finally:
         publish_pending.cancel()
-        await asyncio.gather(publish_pending, return_exceptions=True)
+        provisional_sources.cancel()
+        await asyncio.gather(publish_pending, provisional_sources, return_exceptions=True)
         await db.close()
 
 
@@ -1341,7 +1343,9 @@ def provisional_state(row: dict) -> dict | None:
     live = (row.get("status") == "APPROVED" and datetime.fromisoformat(until) > datetime.now(UTC)
             and (row.get("registered_status") or "") not in {"DISABLED"})
     return {"open": live, "valid_until": until, "tools": marker.get("tools") or [], "deferred": marker.get("deferred") or [],
-            "supplier_grade": marker.get("supplier_grade"), "executed_by": marker.get("executed_by"), "registered": bool(row.get("registered_server_id"))}
+            "supplier_grade": marker.get("supplier_grade"), "executed_by": marker.get("executed_by"),
+            "kind": marker.get("kind") or "remote", "basis": marker.get("basis") or "preapproval",
+            "registered": bool(row.get("registered_server_id"))}
 
 
 async def with_risk(rows: list[dict], counted: bool = False) -> list[dict]:
@@ -1622,7 +1626,7 @@ async def create_mcp_request(request: McpIntake, authorization: str | None = Hea
             until_note = f" · {until}까지" if until else ""
             deferred_note = f" 정식 승인 뒤 열리는 도구는 {len(later)}개입니다." if later else ""
             return {"request": {**row, "status": "APPROVED"}, "provisional": opened,
-                    "message": f"신청했습니다. 사전 승인된 서비스라 읽기 도구{opened_count}먼저 열었습니다{until_note}.{deferred_note} 관리자가 사후 검토합니다."}
+                    "message": f"신청했습니다. 검사를 모두 통과해 읽기 도구{opened_count}먼저 열었습니다{until_note}.{deferred_note} 관리자가 사후 검토합니다."}
         later = {"supplier-unknown": "공급자 평판을 확인하지 못해 관리자 승인을 기다립니다.",
                  "supplier-reputation": "공급자 평판이 ‘높음’이 아니어서 관리자 승인을 기다립니다."}.get(opened.get("reason"))
         if later:
@@ -1718,10 +1722,7 @@ async def intake_report(request_id: UUID, authorization: str | None = Header(def
                               "url": f"/api/mcp-requests/{request_id}/artifacts/{kind}"})
     if (row.get("evidence") or {}).get("provisional"):
         server = await db.fetch_one("SELECT status FROM mcp_servers WHERE id=%s", (row.get("registered_server_id"),))
-        who = await db.fetch_one("SELECT COALESCE(display_name, user_id, token) AS name FROM principals WHERE token=%s",
-                                 (row["evidence"]["provisional"].get("preapproved_by"),))
-        row = {**row, "provisional": {**provisional_state({**row, "registered_status": server and server["status"]}),
-                                      "preapproved_by_name": who and who["name"]}}
+        row = {**row, "provisional": provisional_state({**row, "registered_status": server and server["status"]})}
     return {"request": row, "reports": reports, "artifacts": available,
             "risk": {**risk_tier.assess(row.get("risk_input")), "package": risk_tier.package(row.get("risk_input"), row)},
             "exit_terms_discovery": (row.get("evidence") or {}).get("exit_terms_discovery"),
@@ -2669,7 +2670,8 @@ async def managed_source_plan(row: dict, decision: dict) -> dict:
     return plan
 
 
-async def publish_source_approval(row: dict, actor: str) -> None:
+async def publish_source_approval(row: dict, actor: str, *, days: int = SOURCE_APPROVAL_DAYS,
+                                  provisional_marker: dict | None = None) -> None:
     request_id = row["id"]
     evidence = row.get("evidence") or {}
     previous = evidence.get("source_approval") or {}
@@ -2687,7 +2689,7 @@ async def publish_source_approval(row: dict, actor: str) -> None:
                      or previous.get("artifact_sha256") != artifact):
         raise HTTPException(409, "기존 승인과 검사 결과가 다릅니다. 재검증하세요.")
     approved_at = datetime.fromisoformat(previous["at"]) if previous else now
-    until = approved_at + timedelta(days=SOURCE_APPROVAL_DAYS)
+    until = approved_at + timedelta(days=days)
     acceptance = (gate.get("critical") or {}).get("acceptance")
     if acceptance:
         until = min(until, acceptance["expires_at"])
@@ -2708,11 +2710,14 @@ async def publish_source_approval(row: dict, actor: str) -> None:
         """UPDATE mcp_intake_requests SET status='APPROVED', evidence=%s, provenance=%s, internal_repo_url=%s,
                   reviewed_by=%s, reviewed_at=%s, updated_at=now()
            WHERE id=%s AND status='VALIDATED' AND commit_sha=%s AND evidence=%s AND provenance=%s RETURNING id""",
-        (Jsonb({**evidence, **plan, "source_approval": decision}), Jsonb(record), internal_url, decision["actor"], approved_at,
+        (Jsonb({**evidence, **plan, "source_approval": decision,
+                **({"provisional": {**provisional_marker, "valid_until": decision["expires_at"]}} if provisional_marker else {})}),
+         Jsonb(record), internal_url, decision["actor"], approved_at,
          request_id, row["commit_sha"], Jsonb(evidence), Jsonb(row.get("provenance") or {})),
         kind="intake-source-publish" if previous else "intake-source-approve",
         outcome="recorded" if previous else "approved", target_kind="intake", target_id=request_id,
-        actor=actor, applicant=row["submitted_by"], scope=decision)
+        actor=actor, applicant=row["submitted_by"], reason="검사 기준 선허용" if provisional_marker else None,
+        scope={**decision, **({"provisional": True, **provisional_marker} if provisional_marker else {})})
     if not updated:
         raise HTTPException(409, "검사 결과가 바뀌었습니다. 보고서를 다시 확인하세요.")
 
@@ -2746,10 +2751,83 @@ async def publish_previous_source_approvals() -> None:
         LOG.exception("Could not prepare previously approved sources")
 
 
+async def open_validated_sources() -> int:
+    """Provisional approval by the checks for sources and packages (provisional.py): a validated employee request with
+    nothing HIGH or above, no known malicious package and a high package reputation is approved for
+    provisional.DEFAULT_DAYS at once; an alert and the administrator's to-do keep it for the review afterwards."""
+    if not await provisional_enabled():
+        return 0
+    rows = await db.fetch_all(
+        """SELECT r.id FROM mcp_intake_requests r JOIN principals p ON p.token=r.submitted_by
+            WHERE r.intake_kind='repository' AND r.status='VALIDATED' AND r.commit_sha IS NOT NULL AND p.role <> 'admin'
+              AND NOT (r.evidence ? 'source_approval') AND NOT (r.evidence ? 'provisional')
+              AND NOT (r.evidence ? 'provisional_ended') AND r.evidence->'reputation_summary'->>'grade' = 'trusted'
+              AND r.risk_level IN ('LOW','MEDIUM')""")
+    opened = 0
+    for item in rows:
+        try:
+            async with INTAKE_APPROVAL_LOCK:
+                row = await db.fetch_one("SELECT * FROM mcp_intake_requests WHERE id=%s AND status='VALIDATED'", (item["id"],))
+                if not row or (row.get("evidence") or {}).get("source_approval"):
+                    continue
+                if provisional.source_eligibility(row, await review.intake_gate(row)):
+                    continue
+                evidence = row.get("evidence") or {}
+                marker = {"basis": "checks", "kind": "source", "executed_by": provisional.ACTOR,
+                          "executed_at": datetime.now(UTC).isoformat(), "valid_days": provisional.DEFAULT_DAYS,
+                          "tools": [], "deferred": [], "package_grade": (evidence.get("reputation_summary") or {}).get("grade"),
+                          "findings": {k: int(evidence.get(k) or 0) for k in ("critical", "high", "medium")}}
+                await publish_source_approval(row, provisional.ACTOR, days=provisional.DEFAULT_DAYS, provisional_marker=marker)
+            fresh = await db.fetch_one("SELECT evidence FROM mcp_intake_requests WHERE id=%s", (item["id"],))
+            await alert_store.emit_alert("provisional-approval", "intake", item["id"],
+                                         {"intake_id": str(item["id"]), "label": row["display_name"], "tools": [], "kind": "source",
+                                          "valid_until": fresh["evidence"]["provisional"]["valid_until"]})
+            opened += 1
+        except HTTPException as exc:
+            LOG.info("provisional source %s stays in review: %s", item["id"], exc.detail)
+        except Exception:
+            LOG.exception("provisional source check failed for %s", item["id"])
+    return opened
+
+
+async def provisional_source_watch() -> None:
+    while True:
+        try:
+            await open_validated_sources()
+        except Exception:
+            LOG.exception("provisional source watch failed")
+        await asyncio.sleep(30)
+
+
+async def formalize_provisional_source(row: dict, actor: str) -> None:
+    """An administrator's approval of a source opened by the checks: the full period, the administrator as approver,
+    and a fresh registration from it (the provisional one is not renewed)."""
+    evidence = row["evidence"]
+    now = datetime.now(UTC)
+    decision = {**evidence["source_approval"], "actor": actor, "at": now.isoformat(),
+                "expires_at": (now + timedelta(days=SOURCE_APPROVAL_DAYS)).isoformat()}
+    plan = await managed_source_plan(row, decision)
+    updated = {**{k: v for k, v in evidence.items() if k != "provisional"}, **plan, "source_approval": decision,
+               "provisional_ended": {"by": actor, "at": now.isoformat(), "how": "formal-approval"}}
+    changed = await review.transition(
+        """UPDATE mcp_intake_requests SET evidence=%s, reviewed_by=%s, reviewed_at=now(), updated_at=now(),
+                  registered_server_id=CASE WHEN %s THEN NULL ELSE registered_server_id END
+            WHERE id=%s AND status='APPROVED' AND evidence=%s RETURNING id""",
+        (Jsonb(updated), actor, bool(plan), row["id"], Jsonb(evidence)),
+        kind="intake-source-approve", outcome="approved", target_kind="intake", target_id=row["id"],
+        actor=actor, applicant=row["submitted_by"], scope={**decision, "provisional_ended": True})
+    if not changed:
+        raise HTTPException(409, "신청이 변경되었습니다. 다시 열어 확인하세요.")
+
+
 @app.post("/api/mcp-requests/{request_id}/source-approve")
 async def approve_intake_source(request_id: UUID, user: dict = Depends(admin_caller)):
     async with INTAKE_APPROVAL_LOCK:
         row = await approval_row(request_id, user)
+        if (row["intake_kind"] == "repository" and row["status"] == "APPROVED"
+                and (provisional_state(row) or {}).get("open") and (row.get("evidence") or {}).get("source_approval")):
+            await formalize_provisional_source(row, user["principal"])
+            return {"message": "정식 승인했습니다. 선허용을 정식 승인으로 바꿨습니다."}
         if row["intake_kind"] != "repository" or row["status"] != "VALIDATED" or not row.get("commit_sha"):
             raise HTTPException(409, "저장소 검사가 끝난 신청만 승인할 수 있습니다.")
         await publish_source_approval(row, user["principal"])

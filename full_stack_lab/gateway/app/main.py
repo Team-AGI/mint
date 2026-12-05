@@ -1385,14 +1385,6 @@ class ProvisionalSettings(StrictModel):
     enabled: bool
 
 
-class PreapprovalSave(StrictModel):
-    endpoint: str = Field(min_length=8, max_length=500)
-    catalog_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    tools: list[str] = Field(min_length=1, max_length=300)
-    destinations: dict[str, list[str]] = Field(default_factory=dict, max_length=300)
-    valid_days: int = provisional.DEFAULT_DAYS
-
-
 class ProvisionalActivation(StrictModel):
     intake_id: uuid.UUID
 
@@ -1407,38 +1399,9 @@ async def provisional_set(request: ProvisionalSettings, user: dict = Depends(adm
     return await provisional.set_enabled(request.enabled, user["principal"])
 
 
-@app.get("/api/provisional/preapprovals")
-async def provisional_list(user: dict = Depends(admin_caller)) -> dict:
-    return {"preapprovals": await provisional.preapprovals()}
-
-
-@app.post("/api/provisional/preapprovals", status_code=201)
-async def provisional_save(request: PreapprovalSave, user: dict = Depends(admin_caller)) -> dict:
-    try:
-        endpoint = core.registration_endpoint(request.endpoint)
-        if not endpoint.startswith("https://"):
-            raise ValueError("사전 승인은 HTTPS 원격 서비스 주소만 할 수 있습니다.")
-        found = await core.discover_for_registration(endpoint)
-        if found["catalog_hash"] != request.catalog_hash:
-            raise ValueError("조회한 뒤 서버의 도구 계약이 바뀌었습니다. 도구 목록을 다시 조회하세요.")
-        return await provisional.save_preapproval(found, endpoint, request.tools, request.destinations, request.valid_days,
-                                                  user["principal"])
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(502, f"MCP 서버에 연결하지 못했습니다: {core._root_cause(exc)}") from exc
-
-
-@app.delete("/api/provisional/preapprovals/{preapproval_id}")
-async def provisional_delete(preapproval_id: int, user: dict = Depends(admin_caller)) -> dict:
-    if not await provisional.delete_preapproval(preapproval_id, user["principal"]):
-        raise HTTPException(404, "사전 승인 항목을 찾지 못했습니다.")
-    return {"deleted": preapproval_id}
-
-
 @app.post("/api/provisional/activate")
 async def provisional_activate(request: ProvisionalActivation, authorization: str | None = Header(default=None)) -> dict:
-    """The one narrow path: only the applicant of a request, and only what its pre-approval row fixes."""
+    """The one narrow path: only the applicant of a request, and only what passes every check (provisional.py)."""
     user = await authenticated_user(authorization, require_scope=CONSOLE_SCOPE)
     return await provisional.activate(request.intake_id, user["principal"])
 

@@ -13,7 +13,7 @@
       "policies": {
         "POL-I-01": {
           "coverage": "partial",
-          "how": "도입 신청 때 공식 등록부, 인증서, 도메인 연령, 게시자를 자동으로 조회해 평판 등급을 심사 기록에 남기고, 관리자가 사전 승인한 주소와 계약 해시에 일치하는 신청만 선허용합니다.",
+          "how": "도입 신청 때 공식 등록부, 인증서, 도메인 연령, 게시자를 자동으로 조회해 평판 등급을 심사 기록에 남기고, 평판이 높고 다른 도입 검사도 모두 통과한 신청만 선허용합니다.",
           "how_en": "At intake the product looks up the official registry, certificate, domain age and publisher, records the reputation grade, and pre-allows only requests that match an address and contract hash an administrator pre-approved.",
           "evidence": [
             "full_stack_lab/gateway/app/supplier_reputation.py:grade",

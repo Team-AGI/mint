@@ -57,7 +57,7 @@ For a remote MCP server, MINT collects the tools it offers and its terms of use.
 | Supplier reputation | Checks the official MCP registry listing and publisher, the TLS certificate, the domain registration date and the GitHub publisher, and rates the supplier high, medium, low or unknown |
 | Onboarding checklist | Shows, for each organization policy that applies to the request, whether it is met, needs review or is not met |
 
-A remote MCP server that an administrator has pre-approved can be used right away under provisional approval only when its supplier reputation is high and its tool descriptions pass inspection. It then goes through regular review.
+With provisional approval on, a request that passes every check opens before an administrator approves it, and the administrator reviews it afterwards. For a remote MCP, the requested read tools open for the requester alone when the supplier reputation is high, the tool descriptions have no findings, the data class is public or internal and the risk tier is medium or lower. For a source or package MCP, the source is approved when the scans found nothing High or above, no known malicious package and a high package reputation. Provisional approval closes after one day unless an administrator approves it formally or withdraws it first.
 
 ### 2. Approval and deployment
 
@@ -185,7 +185,7 @@ Administrators handle most operations in the web console. The console menu is gr
 | --- | --- |
 | To-do items (onboarding requests, call approvals, definition changes, sign-up requests, alerts) and status | Home |
 | Search calls, review alerts, export audit evidence and OCSF events | Record › Calls & audit |
-| Review and approve onboarding requests, manage the provisional approval list | MCP › Intake review |
+| Review and approve onboarding requests, review provisional approvals | MCP › Intake review |
 | Per-server audience and tools, policy checklist, definition change review, emergency stop, termination and disposal | MCP › MCP servers |
 | Add accounts, suspend use, set gateway-only use without the kit | People & endpoints › User |
 | Activate or isolate employee PCs and check their status | People & endpoints › Endpoint |
