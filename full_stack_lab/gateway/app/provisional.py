@@ -24,7 +24,7 @@ from .contract import canonical_hash
 LOG = logging.getLogger(__name__)
 ACTOR = "automatic"
 VALID_DAYS = (1, 3, 7)
-DEFAULT_DAYS = 1
+DEFAULT_DAYS = 3
 DATA_CLASSES = ("public", "nonimportant")
 TIERS = ("low", "medium")
 REASONS = {

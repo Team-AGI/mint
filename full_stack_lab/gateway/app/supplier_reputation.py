@@ -125,7 +125,8 @@ def github_signal(owner: str, repo: str | None, fetch=fetch_json) -> dict:
 
 
 def grade(signals: dict) -> dict:
-    """failed on a known negative, trusted on no negative plus two positives, unknown when nothing could be read."""
+    """failed on a known negative, trusted on no negative plus two positives or a GitHub-verified organization,
+    unknown when nothing could be read."""
     done = {k: v for k, v in signals.items() if v.get("status") == DONE}
     reg, tls, dom, git = (done.get(k) or {} for k in ("registry", "tls", "domain", "github"))
     negative = [code for code, hit in (
@@ -144,7 +145,9 @@ def grade(signals: dict) -> dict:
         ("TLS_ORGANIZATION", tls and tls.get("organization")),
         ("GITHUB_VERIFIED", git.get("found") and git.get("verified")),
         ("GITHUB_ESTABLISHED", git.get("found") and (git.get("account_days") or 0) >= OLD_DAYS and (git.get("stars") or 0) >= STARS)) if hit]
-    return {"grade": "trusted", "reasons": positive} if len(positive) >= 2 else {"grade": "review", "reasons": positive}
+    # GitHub checked that a verified organization owns its domain: that alone is a known supplier.
+    trusted = len(positive) >= 2 or "GITHUB_VERIFIED" in positive
+    return {"grade": "trusted" if trusted else "review", "reasons": positive}
 
 
 def investigate_sync(endpoint: str = "", repository_url: str = "") -> dict:

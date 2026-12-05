@@ -57,7 +57,7 @@ For a remote MCP server, MINT collects the tools it offers and its terms of use.
 | Supplier reputation | Checks the official MCP registry listing and publisher, the TLS certificate, the domain registration date and the GitHub publisher, and rates the supplier high, medium, low or unknown |
 | Onboarding checklist | Shows, for each organization policy that applies to the request, whether it is met, needs review or is not met |
 
-With provisional approval on, a request that passes every check opens before an administrator approves it, and the administrator reviews it afterwards. For a remote MCP, the requested read tools open for the requester alone when the supplier reputation is high, the tool descriptions have no findings, the data class is public or internal and the risk tier is medium or lower. For a source or package MCP, the source is approved when the scans found nothing High or above, no known malicious package and a high package reputation. Provisional approval closes after one day unless an administrator approves it formally or withdraws it first.
+With provisional approval on, a request that passes every check opens before an administrator approves it, and the administrator reviews it afterwards. For a remote MCP, the requested read tools open for the requester alone when the supplier reputation is high, the tool descriptions have no findings, the data class is public or internal and the risk tier is medium or lower. For a source or package MCP, the source is approved when the scans found nothing High or above, no known malicious package and a high package reputation. Provisional approval closes after three days unless an administrator approves it formally or withdraws it first.
 
 ### 2. Approval and deployment
 

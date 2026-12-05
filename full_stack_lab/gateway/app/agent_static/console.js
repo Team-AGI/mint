@@ -680,9 +680,10 @@ async function route() {
   renderNav(id);
   const seq = ++routeSeq;
   const view = $("#view");
-  if (view.dataset.page !== id) view.innerHTML = '<p class="skeleton">불러오는 중…</p>';
-  view.dataset.page = id;
   const moved = view.dataset.at !== `${id}/${at.arg}`;
+  // A request or case detail replaces the whole page and can take seconds (it reads the remote contract again).
+  if (view.dataset.page !== id || (moved && ["intake", "termination"].includes(id))) view.innerHTML = '<p class="skeleton">불러오는 중…</p>';
+  view.dataset.page = id;
   if (moved && ["servers", "endpoints", "connections"].includes(id)) resetCoveragePaging();
   view.dataset.at = `${id}/${at.arg}`;
   try {
@@ -844,6 +845,7 @@ function validityChip(registration) {
   const until = registration?.valid_until ? new Date(registration.valid_until).getTime() : NaN;
   if (!Number.isFinite(until)) return NONE;
   const days = Math.ceil((until - Date.now()) / 86400000);
+  if (registration.provisional && days > 0) return chip("alert", `선허용 · ${days}일 남음`);
   return days <= 0 ? chip("block", "만료") : chip(days <= 14 ? "alert" : "outline", `${days}일 남음`);
 }
 
@@ -1669,7 +1671,7 @@ ROUTES.servers = async (id, tab, query) => {
   const plane = Object.fromEntries((pl?.items || []).filter((i) => i.key.startsWith("gateway:")).map((i) => [i.key.slice(8), i]));
   const servers = reg.servers.map((s) => ({ ...s, registration: reg.registrations?.[s.id], plane: plane[s.id],
     ...(counts[s.id] ? { calls: counts[s.id].calls, blocked: counts[s.id].blocked, tools: counts[s.id].tools } : {}) }));
-  const isDue = (s) => { const left = daysLeft(reg.registrations?.[s.id]?.valid_until); return s.lifecycle !== "RETIRED" && left != null && left <= 14; };
+  const isDue = (s) => { const left = daysLeft(reg.registrations?.[s.id]?.valid_until); return s.lifecycle !== "RETIRED" && !reg.registrations?.[s.id]?.provisional && left != null && left <= 14; };
   const serverFilters = { attention: serverNeedsAttention, due: isDue, disabled: (s) => s.status === "DISABLED" };
   const f = Object.hasOwn(serverFilters, query.get("f")) ? query.get("f") : query.get("attention") === "required" && tab !== "termination" ? "attention" : "";
   const live = servers.filter((s) => !s.lifecycle || s.lifecycle === "OPERATING");
@@ -2634,7 +2636,7 @@ function preapprovalBody(settings) {
       <label class="inline-setting">사용<select data-act-change="provisional-toggle" aria-label="선허용 사용">${preapprovalOption("off", "끔", settings.enabled ? "on" : "off")}${preapprovalOption("on", "켬", settings.enabled ? "on" : "off")}</select></label>`)}
     ${panel("선허용 기준", kv([["원격 MCP", "공급자 평판 높음 · 도구 설명 검사 이상 없음 · 데이터 등급 공개·내부 · 위험 등급 보통 이하"],
       ["소스·패키지 MCP", "High 이상 발견 없음 · 악성 패키지 없음 · 패키지 평판 높음"],
-      ["열리는 범위", "원격: 신청한 읽기 도구(신청자 본인) · 소스·패키지: 신청자 소스 승인"], ["기한", "1일(정식 승인 전까지)"]]))}</div>`;
+      ["열리는 범위", "원격: 신청한 읽기 도구(신청자 본인) · 소스·패키지: 신청자 소스 승인"], ["기한", "3일(정식 승인 전까지)"]]))}</div>`;
 }
 const TRANSPORT = { "streamable-http": "웹 연결", sse: "이벤트 스트림", stdio: "프로세스 연결" };
 
@@ -2797,7 +2799,8 @@ let intakeApproval = null;
 let lastPolicyTunables = [];
 const remoteContract = (r) => r.evidence?.intake_contract || r.evidence?.approval_proposal?.catalog || null;
 const LIGHT_TEXT = { allow: "통과", alert: "주의", block: "차단", outline: "미확인", na: "해당 없음" };
-const intakeLightsView = (r) => html`<span class="lights">${intakeLights(r).map(([key, label, tone]) => html`<span class="light ${tone}" title="${label} · ${LIGHT_TEXT[tone]}"><i aria-hidden="true"></i><span>${label}</span>${tone === "allow" ? "" : html`<b>${LIGHT_TEXT[tone]}</b>`}</span>`)}</span>`;
+const lightText = (key, tone) => (key === "reputation" && tone === "allow" ? "높음" : LIGHT_TEXT[tone]);
+const intakeLightsView = (r) => html`<span class="lights">${intakeLights(r).map(([key, label, tone]) => html`<span class="light ${tone}" title="${label} · ${lightText(key, tone)}"><i aria-hidden="true"></i><span>${label}</span><b>${lightText(key, tone)}</b></span>`)}</span>`;
 async function intakeDetail(id, tab) {
   const [report, intakeCard] = await Promise.all([api(`/api/mcp-requests/${id}/report`), gw(`policy/intake-card/${encodeURIComponent(id)}`).catch(() => null), loadFeatureLedger()]);
   const r = report.request, evidence = r.evidence || {};

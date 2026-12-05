@@ -98,7 +98,7 @@ export function daysLeft(value, now = Date.now()) {
 
 export function serverCards(servers, registrations, now = Date.now(), soon = 14) {
   const live = servers.filter((s) => s.lifecycle !== "RETIRED");
-  const due = count(live, (s) => { const d = daysLeft(registrations?.[s.id]?.valid_until, now); return d != null && d <= soon; });
+  const due = count(live, (s) => { const d = daysLeft(registrations?.[s.id]?.valid_until, now); return d != null && d <= soon && !registrations?.[s.id]?.provisional; });
   return { operating: count(live, (s) => s.lifecycle === "OPERATING" || !s.lifecycle), live: live.length,
     attention: count(live, (s) => ["ERROR", "DRIFT", "PENDING"].includes(s.status)), due,
     unverified: count(live, (s) => s.plane && s.plane.state !== "gateway_enforced" && s.plane.state !== "endpoint_enforced"),
@@ -108,7 +108,7 @@ export function serverCards(servers, registrations, now = Date.now(), soon = 14)
 export function serverOrder(servers, registrations, now = Date.now(), soon = 14) {
   const rank = (s) => {
     const d = daysLeft(registrations?.[s.id]?.valid_until, now);
-    return d != null && d <= soon ? 0 : ["ERROR", "DRIFT", "PENDING"].includes(s.status) ? 1 : 2;
+    return d != null && d <= soon && !registrations?.[s.id]?.provisional ? 0 : ["ERROR", "DRIFT", "PENDING"].includes(s.status) ? 1 : 2;
   };
   const left = (s) => daysLeft(registrations?.[s.id]?.valid_until, now) ?? Infinity;
   return [...servers].sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? left(a) - left(b) : 0));

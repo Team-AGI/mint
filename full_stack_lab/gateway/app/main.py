@@ -551,7 +551,7 @@ async def registry_view(user: dict = Depends(admin_caller)) -> dict:
             "tools": tools, "usage_relationships": relationships,
             # which servers came from a Console registration, and until when they may be used.
             "registrations": {sid: {key: spec.get(key) for key in ("valid_until", "intake_id", "registered_by", "registered_at",
-                                                                    "data_class", "tools", "tool_reviews", "provenance",
+                                                                    "data_class", "tools", "tool_reviews", "provenance", "provisional",
                                                                     "allowed_principals", "allowed_departments", "supplier_assurance", "supplier_assurance_unconfirmed", "residency", "residency_review", "risk_assessment",
                                                                     "blocked_tools")}
                                   | {"address_tools": sorted(name for name, constraint in (spec.get("parameter_constraints") or {}).items()

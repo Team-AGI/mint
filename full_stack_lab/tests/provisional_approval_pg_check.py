@@ -197,13 +197,13 @@ async def main() -> int:
         CHECKS.ok("범위: 신청한 읽기 도구만", server_spec["tools"] == {"list_documents": "r", "open_document": "r"}
                   and set(server_spec["tool_reviews"]) == set(READ_TOOLS), tools=server_spec["tools"])
         CHECKS.ok("범위: 신청자 본인만", server_spec["allowed_principals"] == ["emp-a"], who=server_spec["allowed_principals"])
-        CHECKS.ok("기한: 1일 안", timedelta(hours=23) < window <= timedelta(days=1), window=str(window))
+        CHECKS.ok("기한: 선허용 기간(3일) 안", timedelta(days=provisional.DEFAULT_DAYS) - timedelta(hours=1) < window <= timedelta(days=provisional.DEFAULT_DAYS), window=str(window))
         mark_spec = server_spec.get("provisional") or {}
         CHECKS.ok("임시 표시가 등록에 남음(기준·집행자·기한)", mark_spec.get("basis") == "checks" and mark_spec.get("executed_by") == "automatic"
                   and (mark_spec.get("valid_until") or "")[:19] == server_spec["valid_until"][:19] and "preapproved_by" not in mark_spec, mark=mark_spec)
         marker = first["evidence"]["provisional"]
         CHECKS.ok("승인 표시: 기준·집행자·기한·도구·계약·평판", marker["basis"] == "checks" and marker["executed_by"] == "automatic"
-                  and marker["valid_days"] == 1 and marker["valid_until"][:19] == server_spec["valid_until"][:19] and marker["tools"] == READ_TOOLS
+                  and marker["valid_days"] == provisional.DEFAULT_DAYS and marker["valid_until"][:19] == server_spec["valid_until"][:19] and marker["tools"] == READ_TOOLS
                   and marker["deferred"] == [] and marker["catalog_hash"] == remote.found(ENDPOINT)["catalog_hash"]
                   and marker["supplier_grade"] == "trusted" and "preapproved_by" not in marker, marker=marker)
         ledger = await db.fetch_all("SELECT actor, scope FROM approval_events WHERE kind='intake-approve' AND target_id=%s", (str(first["id"]),))
@@ -422,10 +422,10 @@ async def main() -> int:
             decision, marker = row["evidence"]["source_approval"], row["evidence"]["provisional"]
             span = datetime.fromisoformat(decision["expires_at"]) - datetime.now(UTC)
             CHECKS.ok(f"소스 선허용({name}): 승인됨·자동 집행·1일", row["status"] == "APPROVED" and decision["actor"] == "automatic"
-                      and timedelta(hours=23) < span <= timedelta(days=1) and row["reviewed_by"] == "automatic", decision=decision)
+                      and timedelta(days=provisional.DEFAULT_DAYS) - timedelta(hours=1) < span <= timedelta(days=provisional.DEFAULT_DAYS) and row["reviewed_by"] == "automatic", decision=decision)
             CHECKS.ok(f"소스 선허용({name}): 표시가 승인 기한과 같음", marker["basis"] == "checks" and marker["kind"] == "source"
                       and marker["valid_until"] == decision["expires_at"] and marker["executed_by"] == "automatic"
-                      and marker["valid_days"] == 1 and "preapproved_by" not in marker, marker=marker)
+                      and marker["valid_days"] == provisional.DEFAULT_DAYS and "preapproved_by" not in marker, marker=marker)
             event = await db.fetch_one("SELECT actor, reason FROM approval_events WHERE kind='intake-source-approve' AND target_id=%s", (str(rid),))
             alert = await db.fetch_one("SELECT 1 AS n FROM ops_alerts WHERE kind='provisional-approval' AND evidence->>'intake_id'=%s", (str(rid),))
             CHECKS.ok(f"소스 선허용({name}): 원장·경보", event and event["actor"] == "automatic" and event["reason"] == "검사 기준 선허용" and alert)

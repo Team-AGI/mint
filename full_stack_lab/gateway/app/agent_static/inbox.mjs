@@ -78,9 +78,9 @@ function alertRows(c, alerts) {
     const first = rows.reduce((v, a) => (a.created_at < v.created_at ? a : v), rows[0]);
     const last = rows.reduce((v, a) => (a.created_at > v.created_at ? a : v), rows[0]);
     const detail = c.alertDetail ? c.alertDetail(last) : "";
-    return { key: `alert:${last.id}`, kind: "alert", type: "alert", lane: "alert", at: first.created_at, count: rows.length,
+    return { key: `alert:${last.id}`, kind: "alert", type: "alert", lane: "alert", at: first.created_at, last: last.created_at, count: rows.length,
       work: ALERT_KIND[last.kind] || "경보", action: "대응", basis: ALERT_BASIS[last.kind] || [], who: "",
-      summary: target, sub: detail, href: href || ALERTS_HREF, raw: last };
+      summary: target, sub: detail, target: href, ids: rows.map((a) => a.id), raw: last };
   });
 }
 
@@ -205,7 +205,7 @@ const whoCell = (c, item) => {
 };
 
 const row = (c, item) => {
-  const open = item.type === "alert" || item.href ? c.html`data-act="goto" data-href="${item.href}"` : c.html`data-act="inbox-open" data-key="${item.key}"`;
+  const open = item.href ? c.html`data-act="goto" data-href="${item.href}"` : c.html`data-act="inbox-open" data-key="${item.key}"`;
   return c.html`<tr class="clickable" tabindex="0" ${c.raw(String(open))}>
     <td class="todo-work"><b>${item.work}</b>${item.count > 1 ? c.html`<span class="sub">발생 ${item.count}건</span>` : ""}</td>
     <td class="cut"><b>${item.summary}</b>${item.sub ? c.html`<span class="sub">${c.short(item.sub, 70)}</span>` : ""}</td>
@@ -287,8 +287,20 @@ async function approvalBody(c, item) {
 
 const withBasis = (c, item, body) => c.html`${c.basisPanel ? c.basisPanel(item.basis) : ""}${body}`;
 
+const TARGET_LABEL = { "unapproved-endpoint-mcp": "미등록 MCP 목록 열기", "endpoint-quarantined": "엔드포인트 열기", "endpoint-report-lost": "엔드포인트 열기",
+  "incident-deadline": "사고 보고 열기" };
+
 const bodies = {
   approval: approvalBody,
+  alert: async (c, item) => {
+    const a = item.raw;
+    const calls = alertCallsHref(a);
+    return { title: `${item.work} · ${item.summary}`, body: withBasis(c, item, c.html`${c.kv([["종류", item.work], ["대상", item.summary], ["내용", item.sub],
+      ["발생", `${item.count}건`], ["처음", c.when(item.at)], ["마지막", c.when(item.last)]])}
+      <div class="row-actions inbox-decide"><button class="btn" type="button" data-act="alert-ack" data-ids="${item.ids.join(",")}">읽음 처리</button>
+      ${item.target ? c.html`<a class="btn" href="${item.target}">${TARGET_LABEL[a.kind] || "대상 열기"}</a>` : ""}
+      ${calls ? c.html`<a class="btn" href="${calls}">관련 호출 보기</a>` : ""}</div>`) };
+  },
   signup: async (c, item) => ({ title: item.summary, body: withBasis(c, item, c.html`${c.kv([["아이디", c.html`<code>${item.raw.username}</code>`], ["이름", item.raw.display_name],
     ["요청 시각", c.when(item.raw.requested_at)]])}${decide(c, ["signup-reject", "거부", `data-id="${item.raw.id}"`], ["signup-approve", "승인", `data-id="${item.raw.id}"`])}`) }),
   device: async (c, item) => ({ title: item.summary, body: withBasis(c, item, c.html`${c.kv([["사용자", item.who], ["호스트 이름", item.raw.hostname], ["엔드포인트", c.entityRef(item.raw.endpoint_id)],
