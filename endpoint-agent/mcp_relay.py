@@ -156,6 +156,7 @@ def read_broker(username):
             continue
     return None
 
+
 def broker_header():
     import getpass
     response = read_broker(getpass.getuser())
@@ -168,14 +169,15 @@ def broker_header():
 
 
 def main(argv=None):
-    import argparse
-    parser = argparse.ArgumentParser(prog="mcp_relay", description="MINT stdio MCP relay")
-    parser.add_argument("--url", required=True)
-    parser.add_argument("--ca")
-    args = parser.parse_args(argv)
+    # The Gateway renders this command line; argparse alone would add about 1 MB to every relay.
     if sys.stderr is not None and hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    return bridge(args.url, broker_header, args.ca)
+    args = sys.argv[1:] if argv is None else argv
+    options = dict(zip(args[::2], args[1::2]))
+    if len(args) % 2 or not options.get("--url") or set(options) - {"--url", "--ca"}:
+        print("사용법: mcp_relay.py --url <게이트웨이 서버 경로> [--ca <루트 인증서>]", file=sys.stderr)
+        return 2
+    return bridge(options["--url"], broker_header, options.get("--ca"))
 
 
 if __name__ == "__main__":

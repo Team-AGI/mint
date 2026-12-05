@@ -130,7 +130,8 @@ def secret_values(arguments: Any) -> list[str]:
 _CREDENTIAL_NAME = re.compile(r"(?:^|_)(?:token|secret|passw(?:or)?d|pwd|api_?key|auth|authorization|credentials?|cookie|"
                               r"private_?key|client_?secret|access_?key|session_?(?:id|key|token))(?:$|_)")
 _ASSIGNMENT = re.compile(r"(?i)((?:authorization|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret|"
-                         r"password|passwd|secret|credential|token)[\"']?\s*[:=]\s*[\"']?)([^\s\"'&,;}]{4,})")
+                         r"password|passwd|secret|credential|token)[\"']?\s*[:=]\s*[\"']?(?:(?:bearer|basic|token)\s+)?)"
+                         r"([^\s\"'&,;}]{4,})")
 _SCHEME = re.compile(r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}")
 
 

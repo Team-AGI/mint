@@ -120,6 +120,13 @@ def main():
         failures.append("the relay ends when its input closes")
     server.shutdown()
     failures += merge_checks()
+    seen, real = {}, relay_module.bridge
+    relay_module.bridge = lambda url, authorization, ca: seen.update(url=url, ca=ca) or 0
+    if relay_module.main(["--url", "https://gw/mcp/a/", "--ca", "C:/k/root.crt"]) or seen != {"url": "https://gw/mcp/a/", "ca": "C:/k/root.crt"}:
+        failures.append(f"the relay takes --url and --ca from the rendered command {seen}")
+    if relay_module.main(["--url"]) != 2 or relay_module.main(["--url", "https://gw/", "--x", "y"]) != 2:
+        failures.append("a command line without a route or with another option is refused")
+    relay_module.bridge = real
     print("FAIL: " + "; ".join(failures) if failures else "PASS kit_bridge_check")
     return 1 if failures else 0
 

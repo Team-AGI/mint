@@ -14,7 +14,10 @@ assert masked["apiKey"] == SECRET_MARK and masked["headers"]["Authorization"] ==
 assert masked["items"][0]["client_secret"] == SECRET_MARK, masked
 assert "hunter2" not in masked["note"] and SECRET_MARK in masked["note"], masked["note"]
 assert "zzzzzzzz" not in masked["url"], masked["url"]
-assert mask_credentials({"text": "Authorization: Bearer abcdefghijkl"})["text"].count(SECRET_MARK) == 1
+header = mask_credentials({"text": "Authorization: Bearer abcdefghijkl"})["text"]
+assert header == f"Authorization: Bearer {SECRET_MARK}", header
+note = mask_credentials({"t": "(password=Hunter2Secret99 · Authorization: Bearer mintTESTtoken0123456789)"})["t"]
+assert "Hunter2Secret99" not in note and "mintTESTtoken" not in note, note
 assert mask_credentials({"blob": "opaque-leak-1234"}, whole={"opaque-leak-1234"})["blob"] == SECRET_MARK
 assert args["apiKey"] == "abc123secretvalue", "the original is not changed"
 assert all(credential_name(k) for k in ("api_key", "accessToken", "client-secret", "PASSWORD", "session_id"))
