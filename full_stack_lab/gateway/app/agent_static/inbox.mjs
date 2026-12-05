@@ -1,13 +1,22 @@
 let loaded = [];
-const KINDS = [
-  ["approval", "호출 승인"], ["intake", "도입 신청"], ["endpoint", "엔드포인트 요청"],
-  ["people", "가입·엔드포인트"], ["execution", "실행 확인"], ["change", "정의 변경"],
-];
+// The home queue in four lanes by what the administrator has to do: decide, review what is already open, answer
+// alerts, keep operations within their deadlines. Each row names its work in concrete terms and the policies behind it.
+export const LANES = [["decide", "결정 대기"], ["review", "사후 검토"], ["alert", "경보 대응"], ["ops", "운영 조치"]];
+const LANE_TONE = { decide: "approval", review: "alert", alert: "block", ops: "restrict" };
+const KINDS = ["approval", "intake", "endpoint", "people", "execution", "change"];
 export const KIND_LABEL = { approval: "호출 승인", intake: "도입 신청", endpoint: "엔드포인트 요청", signup: "가입 요청", device: "엔드포인트 활성화",
   execution: "실행 확인", change: "정의 변경" };
 export const ALERTS_HREF = "#/activity?t=alerts&alert_state=new";
 const INTAKE_OPEN = ["HOLD", "VALIDATED", "REMOTE_REVIEWED", "FAILED"];
 const HOUR = 3600000;
+const DUE_DAYS = 14;
+const ALERT_KIND = { "unapproved-endpoint-mcp": "미등록 MCP 사용", "endpoint-quarantined": "엔드포인트 격리", "endpoint-report-lost": "엔드포인트 보고 중단",
+  "unapproved-connection": "미승인 연결", "call-burst": "호출 급증", "policy-exception": "시한부 예외 부여", "new-tool": "새 도구",
+  "package-vulnerability": "패키지 취약점", "incident-deadline": "사고 보고 기한", "policy-self-test-failed": "정책 점검 실패" };
+const ALERT_BASIS = { "new-tool": ["POL-O-01", "POL-O-17"], "call-burst": ["POL-E-17", "POL-O-17"], "unapproved-endpoint-mcp": ["POL-E-06"],
+  "unapproved-connection": ["POL-R-01"], "endpoint-quarantined": ["POL-E-06", "POL-R-18"], "endpoint-report-lost": ["POL-E-25", "POL-O-16"],
+  "package-vulnerability": ["POL-O-07", "POL-O-08"], "policy-exception": ["POL-R-02", "POL-R-03"], "incident-deadline": ["POL-O-18"],
+  "policy-self-test-failed": ["POL-O-16"] };
 
 export function alertCallsHref(a) {
   const e = a.evidence || {};
@@ -31,20 +40,64 @@ export const waitText = (ms) => {
 };
 
 const stamp = (value) => { const n = new Date(value).getTime(); return Number.isFinite(n) ? n : 0; };
+const daysTo = (value, now = Date.now()) => (stamp(value) ? Math.floor((stamp(value) - now) / 86400000) : null);
+
+function intakeWork(r) {
+  const remote = r.intake_kind === "remote-endpoint";
+  const evidence = r.evidence || {};
+  if (r.provisional?.open) {
+    return { lane: "review", work: remote ? "선허용 사후 검토 · 원격 MCP" : "선허용 사후 검토 · 소스 MCP", action: "사후 검토",
+      basis: ["POL-I-01", "POL-R-02", "POL-R-03"], expires: r.provisional.valid_until };
+  }
+  if (r.status === "APPROVED") return evidence.managed_source_error
+    ? { lane: "ops", work: "PC 실행 등록 실패 · 소스 MCP", action: "원인 확인", basis: ["POL-I-08", "POL-R-18"] } : null;
+  if (evidence.one_click_pending) return { lane: "decide", work: "2차 승인 · 위험 높음", action: "2차 승인", basis: ["POL-R-03", "POL-I-11"] };
+  if (r.status === "FAILED") return { lane: "decide", work: "소스 검사 실패 · 재검증 또는 거부", action: "재검증", basis: ["POL-O-06", "POL-I-06"] };
+  if (!remote && r.status === "HOLD") {
+    return { lane: "decide", work: (evidence.reputation_summary || {}).grade === "failed" ? "소스 보류 · 악성 패키지" : "소스 보류 · 치명적 발견",
+      action: "위험 수용 또는 거부", basis: ["POL-O-07", "POL-O-08", "POL-O-06"] };
+  }
+  if (!remote) return { lane: "decide", work: "소스 MCP 도입 심사", action: "심사", basis: ["POL-I-01", "POL-O-06", "POL-O-07"] };
+  const grade = (evidence.supplier_reputation || {}).grade;
+  return { lane: "decide", work: grade && grade !== "trusted" ? "원격 MCP 도입 심사 · 공급자 평판 확인" : "원격 MCP 도입 심사",
+    action: "심사", basis: ["POL-I-01", "POL-I-04", "POL-R-03"] };
+}
+
+function alertRows(c, alerts) {
+  const groups = new Map();
+  for (const a of alerts) {
+    if (a.acked_at || a.resolved_at || a.kind === "provisional-approval") continue;
+    const e = a.evidence || {};
+    const [target, href] = c.alertTarget ? c.alertTarget(a) : [e.server_id || e.hostname || "—", ""];
+    const key = `${a.kind}|${target}`;
+    const group = groups.get(key) || { rows: [], target, href };
+    group.rows.push(a);
+    groups.set(key, group);
+  }
+  return [...groups.values()].map(({ rows, target, href }) => {
+    const first = rows.reduce((v, a) => (a.created_at < v.created_at ? a : v), rows[0]);
+    const last = rows.reduce((v, a) => (a.created_at > v.created_at ? a : v), rows[0]);
+    const detail = c.alertDetail ? c.alertDetail(last) : "";
+    return { key: `alert:${last.id}`, kind: "alert", type: "alert", lane: "alert", at: first.created_at, count: rows.length,
+      work: ALERT_KIND[last.kind] || "경보", action: "대응", basis: ALERT_BASIS[last.kind] || [], who: "",
+      summary: target, sub: detail, href: href || ALERTS_HREF, raw: last };
+  });
+}
 
 export async function loadInbox(c) {
   const failed = new Set();
-  const ok = (name) => (error) => { failed.add(name); return null; };
-  const [first, intents, signups, inventory, requests, asked, unread, ledger, registry] = await Promise.all([
+  const ok = (name) => () => { failed.add(name); return null; };
+  const [first, intents, signups, inventory, requests, asked, alertList, ledger, registry, cases] = await Promise.all([
     c.api("/approvals").catch(ok("approval")),
     c.gw("dispatch-intents").catch(ok("execution")),
     c.api("/api/signup-requests?status=pending").catch(ok("people")),
     c.gw("endpoint/inventory").catch(ok("people")),
     c.api("/api/mcp-requests").catch(ok("intake")),
     c.gw("endpoint/requests").catch(ok("endpoint")),
-    c.gw("audit/alerts?limit=1").catch(() => null),
+    c.gw("audit/alerts?limit=200").catch(ok("alert")),
     c.gw("policy/ledger").catch(() => null),
     c.gw("registry").catch(ok("change")),
+    c.gw("termination/cases?attention=overdue").catch(() => null),
   ]);
   if (ledger) c.setLedger(ledger.policies || []);
   let pending = first?.approvals || [];
@@ -54,88 +107,155 @@ export async function loadInbox(c) {
     pending = pending.concat(more.flatMap((page) => page?.approvals || []));
   }
   if (first) c.setApprovalLists(first, { ...first, approvals: pending, page: 1 });
+  const ruleBasis = c.ruleBasis || ((id) => (/^POL-/.test(id || "") ? [id] : []));
   const items = [];
   for (const a of pending) {
-    items.push({ key: `approval:${a.id}`, kind: "approval", type: "approval", at: a.created_at, expires: a.expires_at, own: a.own,
+    const action = (c.ACTION || {})[a.action];
+    items.push({ key: `approval:${a.id}`, kind: "approval", type: "approval", lane: "decide", at: a.created_at, expires: a.expires_at, own: a.own,
+      work: action ? `호출 승인 · ${action}` : "호출 승인", action: "승인 검토", basis: [...ruleBasis(a.policy_id), "POL-I-10", "POL-E-20"],
       who: a.display_name || a.requested_by, summary: `${a.server_id}.${a.tool}`, sub: a.reason || a.summary || "", raw: a });
   }
   for (const r of requests?.requests || []) {
-    if (!(INTAKE_OPEN.includes(r.status) || (r.status === "APPROVED" && !r.registered_server_id) || r.provisional?.open)) continue;
-    items.push({ key: `intake:${r.id}`, kind: "intake", type: "intake", at: r.created_at, expires: r.provisional?.open ? r.provisional.valid_until : undefined, own: r.own, who: r.submitted_by_name || "—",
-      summary: r.display_name, sub: r.provisional?.open ? "선허용 · 사후 검토" : (c.INTAKE_STATUS[r.status] || [])[1] || "", href: `#/intake/${encodeURIComponent(r.id)}`, raw: r });
+    if (!(INTAKE_OPEN.includes(r.status) || r.status === "APPROVED")) continue;
+    const work = intakeWork(r);
+    if (!work) continue;
+    items.push({ key: `intake:${r.id}`, kind: "intake", type: "intake", at: r.created_at, own: r.own, who: r.submitter_name || r.submitted_by_name || "—",
+      summary: r.display_name, sub: r.endpoint_url || [r.repository_url, r.repository_path].filter(Boolean).join(" · "),
+      href: `#/intake/${encodeURIComponent(r.id)}`, raw: r, ...work });
   }
   for (const r of asked?.requests || []) {
-    items.push({ key: `endpoint:${r.id}`, kind: "endpoint", type: "endpoint", at: r.created_at, who: r.owner_name || r.hostname || "—",
-      summary: r.server_label, sub: r.purpose || "", raw: r });
+    items.push({ key: `endpoint:${r.id}`, kind: "endpoint", type: "endpoint", lane: "decide", at: r.created_at, who: r.owner_name || r.hostname || "—",
+      work: "PC 미등록 MCP 신청 보완", action: "검토", basis: ["POL-E-06", "POL-I-01"], summary: r.server_label, sub: r.purpose || "", raw: r });
   }
   for (const s of signups?.requests || []) {
     if (s.status !== "pending") continue;
-    items.push({ key: `signup:${s.id}`, kind: "people", type: "signup", at: s.requested_at, who: s.display_name || s.username,
-      summary: s.username, sub: "", raw: s });
+    items.push({ key: `signup:${s.id}`, kind: "people", type: "signup", lane: "decide", at: s.requested_at, who: s.display_name || s.username,
+      work: "가입 승인", action: "검토", basis: ["POL-R-15"], summary: s.username, sub: "", raw: s });
   }
   for (const a of inventory?.agents || []) {
     if (a.status === "revoked" || !["pending", "quarantined"].includes(a.managed_state) || !a.policy_hash) continue;
-    items.push({ key: `device:${a.endpoint_id}`, kind: "people", type: "device", at: a.last_seen_at, who: a.owner_name || "—",
-      summary: a.hostname || a.endpoint_id, sub: c.MANAGED_STATE[a.managed_state] || "", raw: a });
+    const quarantined = a.managed_state === "quarantined";
+    items.push({ key: `device:${a.endpoint_id}`, kind: "people", type: "device", lane: "decide", at: a.last_seen_at, who: a.owner_name || "—",
+      work: quarantined ? "엔드포인트 격리 해제 검토" : "엔드포인트 활성화", action: "검토",
+      basis: quarantined ? ["POL-R-20", "POL-E-06"] : ["POL-R-18", "POL-E-06"],
+      summary: a.hostname || a.endpoint_id, sub: (c.MANAGED_STATE || {})[a.managed_state] || "", raw: a });
   }
   for (const u of intents?.rows || []) {
-    items.push({ key: `execution:${u.request_id}`, kind: "execution", type: "execution", at: u.attempted_at, who: u.display_name || u.user_token,
-      summary: `${u.server_id}.${u.tool_name}`, sub: c.ACTION[u.action] || "", raw: u });
+    items.push({ key: `execution:${u.request_id}`, kind: "execution", type: "execution", lane: "review", at: u.attempted_at, who: u.display_name || u.user_token,
+      work: "실행 결과 확인", action: "확인", basis: ["POL-E-22"], summary: `${u.server_id}.${u.tool_name}`, sub: (c.ACTION || {})[u.action] || "", raw: u });
   }
-  // A console-approved remote server whose tools changed waits on a tool-by-tool decision (its changed tools are blocked meanwhile).
+  const now = Date.now();
   for (const s of registry?.servers || []) {
-    if (s.status !== "DRIFT" || !registry.registrations?.[s.id]?.intake_id || s.deployment === "local" || s.lifecycle !== "OPERATING") continue;
-    items.push({ key: `change:${s.id}`, kind: "change", type: "change", at: s.drift_observed_at || s.last_seen_at, who: s.supplier || "—",
-      summary: s.display_name || s.id, sub: s.status_reason || "", href: `#/servers/${encodeURIComponent(s.id)}`, raw: s });
+    const registration = registry.registrations?.[s.id];
+    const href = `#/servers/${encodeURIComponent(s.id)}`;
+    const name = s.display_name || s.id;
+    if (s.lifecycle && s.lifecycle !== "OPERATING") continue;
+    // A console-approved remote server whose tools changed waits on a tool-by-tool decision (its changed tools are blocked meanwhile).
+    if (s.status === "DRIFT" && registration?.intake_id && s.deployment !== "local") {
+      items.push({ key: `change:${s.id}`, kind: "change", type: "change", lane: "decide", at: s.drift_observed_at || s.last_seen_at, who: s.supplier || "—",
+        work: "도구 정의 변경 재승인", action: "변경 검토", basis: ["POL-O-01", "POL-O-09"], summary: name, sub: s.status_reason || "", href, raw: s });
+    }
+    if (s.status === "DISABLED") {
+      items.push({ key: `stopped:${s.id}`, kind: "server", type: "server", lane: "ops", at: s.disabled_at || s.last_seen_at, who: s.supplier || "—",
+        work: "긴급 중지 중 · 재개 또는 종료", action: "서버 열기", basis: ["POL-O-19"], summary: name, sub: s.status_reason || "", href, raw: s });
+    }
+    const left = daysTo(registration?.valid_until, now);
+    if (left != null && left <= DUE_DAYS && !registration?.provisional) {
+      items.push({ key: `due:${s.id}`, kind: "server", type: "server", lane: "ops", at: registration.valid_until, expires: registration.valid_until,
+        who: s.supplier || "—", work: left < 0 ? "사용 기한 지남" : "사용 기한 임박", action: "기한 확인", basis: ["POL-R-02", "POL-R-03"],
+        summary: name, sub: "", href, raw: s });
+    }
   }
-  items.sort((x, y) => (stamp(x.at) || Infinity) - (stamp(y.at) || Infinity));
-  return { items, failed, approvals: first, unreadAlerts: Number(unread?.unread_count) || 0 };
+  for (const k of cases?.cases || []) {
+    items.push({ key: `termination:${k.id}`, kind: "termination", type: "termination", lane: "ops", at: k.due_at, expires: k.due_at,
+      who: k.provider || "—", work: "종료 처리 기한 지남", action: "종료 처리", basis: ["POL-D-01", "POL-D-03"],
+      summary: k.engagement_label || k.server_id, sub: k.outstanding ? `회수 남음 ${k.outstanding}건` : "", href: "#/servers?t=termination", raw: k });
+  }
+  items.push(...alertRows(c, alertList?.alerts || []));
+  items.sort((x, y) => (stamp(x.expires) || Infinity) - (stamp(y.expires) || Infinity) || (stamp(x.at) || Infinity) - (stamp(y.at) || Infinity));
+  return { items, failed, approvals: first, unreadAlerts: Number(alertList?.unread_count) || 0 };
 }
 
-const waitCell = (c, item) => {
-  const now = Date.now();
-  const over = item.expires && stamp(item.expires) <= now;
-  const age = now - stamp(item.at);
-  const tone = over ? "wait-over" : "";
-  return c.html`<td class="num nowrap ${tone}" title="${c.when(item.at)}">${item.at ? waitText(age) : "—"}</td>`;
+const policyCell = (c, ids) => {
+  const list = [...new Set(ids || [])];
+  if (!list.length) return c.html`<td class="todo-basis">—</td>`;
+  const href = c.policyHref || ((id) => `#/policy?detail_kind=organization-policy&detail_id=${id}`);
+  const title = c.policyTitle || (() => "");
+  const [first, ...rest] = list;
+  return c.html`<td class="todo-basis"><a class="pid" href="${href(first)}" title="${title(first)}">${first}</a><span class="ptitle">${title(first)}</span>${rest.length
+    ? c.html`<span class="pmore">${rest.map((id) => c.html`<a class="pid sm" href="${href(id)}" title="${title(id)}">${id}</a>`)}</span>` : ""}</td>`;
 };
 
-const targetCell = (c, item) => {
-  if (item.own) return c.chip("outline", "본인 요청");
-  const [first, ...rest] = String(item.who ?? "").split(" · ");
-  return rest.length ? c.html`<b>${first}</b><span class="sub">${rest.join(" · ")}</span>` : item.who;
+const waitCell = (c, item) => {
+  const age = Date.now() - stamp(item.at);
+  return c.html`<td class="num nowrap" title="${c.when(item.at)}">${item.at && item.lane !== "ops" ? waitText(age) : "—"}</td>`;
+};
+
+const dueCell = (c, item) => {
+  if (!item.expires) return c.html`<td class="num nowrap">—</td>`;
+  const over = stamp(item.expires) <= Date.now();
+  return c.html`<td class="num nowrap ${over ? "wait-over" : ""}">${c.when(item.expires)}</td>`;
+};
+
+const whoCell = (c, item) => {
+  if (item.own) return c.html`<td class="cut">${c.chip("outline", "본인 요청")}</td>`;
+  return c.html`<td class="cut">${item.who || "—"}</td>`;
 };
 
 const row = (c, item) => {
-  const open = item.href ? c.html`data-act="goto" data-href="${item.href}"` : c.html`data-act="inbox-open" data-key="${item.key}"`;
+  const open = item.type === "alert" || item.href ? c.html`data-act="goto" data-href="${item.href}"` : c.html`data-act="inbox-open" data-key="${item.key}"`;
   return c.html`<tr class="clickable" tabindex="0" ${c.raw(String(open))}>
-    <td class="nowrap">${c.chip("outline", KIND_LABEL[item.type])}</td>
-    <td class="cut"><b>${item.summary}</b>${item.sub ? c.html` <span class="muted">${c.short(item.sub, 60)}</span>` : ""}${item.count > 1 ? c.html`<span class="sub">발생 ${item.count}건</span>` : ""}${c.basisMini ? c.basisMini(c.INBOX_BASIS?.[item.type]) : ""}</td>
-    <td class="cut">${targetCell(c, item)}</td>
-    ${waitCell(c, item)}
-    <td class="num nowrap">${item.expires ? c.when(item.expires) : "—"}</td>
-    <td class="num"><button class="btn sm" type="button" ${c.raw(String(open))}>검토</button></td></tr>`;
+    <td class="todo-work"><b>${item.work}</b>${item.count > 1 ? c.html`<span class="sub">발생 ${item.count}건</span>` : ""}</td>
+    <td class="cut"><b>${item.summary}</b>${item.sub ? c.html`<span class="sub">${c.short(item.sub, 70)}</span>` : ""}</td>
+    ${policyCell(c, item.basis)}${whoCell(c, item)}${waitCell(c, item)}${dueCell(c, item)}
+    <td class="num"><button class="btn sm" type="button" ${c.raw(String(open))}>${item.action || "검토"}</button></td></tr>`;
 };
 
+const laneLead = (c, lane, rows) => {
+  if (!rows.length) return "";
+  if (lane === "alert") {
+    const counts = {};
+    for (const r of rows) counts[r.work] = (counts[r.work] || 0) + (r.count || 1);
+    const [top, n] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+    return `${top} ${n}건`;
+  }
+  const due = rows.filter((r) => r.expires).sort((a, b) => stamp(a.expires) - stamp(b.expires))[0];
+  if (due) return `${c.when(due.expires)} ${stamp(due.expires) <= Date.now() ? "지남" : "기한"}`;
+  const oldest = rows.reduce((v, r) => (stamp(r.at) && stamp(r.at) < stamp(v.at) ? r : v), rows[0]);
+  return `가장 오래 ${waitText(Date.now() - stamp(oldest.at))}`;
+};
+
+const laneStrip = (c, groups, active) => c.html`<nav class="lane-strip" aria-label="용건">${LANES.map(([key, label]) => {
+  const rows = groups[key];
+  const n = rows.length;
+  const on = active === key;
+  return c.html`<a class="lane tone-${LANE_TONE[key]}${on ? " on" : ""}${n ? "" : " zero"}" href="#/overview?${new URLSearchParams(on ? { t: "todo" } : { t: "todo", f: key })}"${on ? c.raw(' aria-current="true"') : ""}>
+    <span class="lane-name">${label}</span><b class="lane-n">${n}</b><span class="lane-lead">${laneLead(c, key, rows) || "없음"}</span></a>`;
+})}</nav>`;
+
+const laneSection = (c, key, label, rows) => c.html`<section class="todo-lane tone-${LANE_TONE[key]}" id="lane-${key}" aria-label="${label}">
+  <h2 class="todo-lane-head"><span>${label}</span><b>${rows.length}</b></h2>
+  <div class="panel"><table class="data rows-32 todo-table"><thead><tr><th>업무</th><th>대상</th><th>근거 정책</th><th>요청자</th>
+    <th class="num">대기</th><th class="num">기한</th><th></th></tr></thead><tbody>${rows.map((item) => row(c, item))}</tbody></table></div></section>`;
+
 export async function inboxRoute(c, query, data = null) {
-  const filter = KINDS.some(([key]) => key === query.get("f")) ? query.get("f") : "";
+  const raw = query.get("f") || "";
+  const lane = LANES.some(([key]) => key === raw) ? raw : "";
+  const kind = !lane && KINDS.includes(raw) ? raw : "";
   const history = query.get("view") === "history";
-  const { items, failed, unreadAlerts } = data || await loadInbox(c);
-  const counts = Object.fromEntries(KINDS.map(([key]) => [key, items.filter((item) => item.kind === key).length]));
-  const shown = filter ? items.filter((item) => item.kind === filter) : items;
-  const href = (extra = {}) => `#/overview?${new URLSearchParams({ t: "todo", ...extra })}`;
-  const chips = c.filterChips([["", "전체", items.length, href()], ...KINDS.filter(([key]) => counts[key] || key === filter).map(([key, label]) => [key, label, counts[key], href({ f: key })]),
-    ["history", "처리 이력", null, href({ view: "history" })],
-    ...(unreadAlerts ? [["alerts", "읽지 않은 경보", unreadAlerts, ALERTS_HREF]] : [])], history ? "history" : filter);
-  const table = shown.length ? c.html`<table class="data rows-32 inbox-table"><thead><tr><th>유형</th><th>요약</th><th>대상</th>
-    <th class="num">대기</th><th class="num">만료</th><th></th></tr></thead><tbody>${shown.map((item) => row(c, item))}</tbody></table>`
-    : unreadAlerts && !filter ? c.empty(`읽지 않은 경보 ${unreadAlerts}건 —`, { href: ALERTS_HREF, action: "경보 보기" })
-      : c.empty("처리할 일 없음", { filtered: Boolean(filter) });
-  const status = failed.size ? c.chip("alert", `조회 실패 ${[...failed].map((key) => new Map(KINDS).get(key) || key).join(", ")}`) : "";
+  const { items, failed } = data || await loadInbox(c);
+  const groups = Object.fromEntries(LANES.map(([key]) => [key, items.filter((item) => item.lane === key)]));
+  const visible = (rows) => (kind ? rows.filter((item) => item.kind === kind) : rows);
+  const sections = LANES.filter(([key]) => !lane || key === lane).map(([key, label]) => [key, label, visible(groups[key])]).filter(([, , rows]) => rows.length);
+  const historyLink = c.html`<a class="todo-history${history ? " on" : ""}" href="#/overview?${new URLSearchParams(history ? { t: "todo" } : { t: "todo", view: "history" })}">처리 이력</a>`;
+  const body = history ? c.approvalHistory()
+    : sections.length ? c.html`${sections.map(([key, label, rows]) => laneSection(c, key, label, rows))}`
+      : c.empty("처리할 일 없음", { filtered: Boolean(lane || kind) });
+  const status = failed.size ? c.chip("alert", `조회 실패 ${[...failed].map((key) => KIND_LABEL[key] || new Map(LANES).get(key) || key).join(", ")}`) : "";
   loaded = items;
   return {
-    html: c.html`${chips}${history ? c.approvalHistory() : c.panel("대기 중", table, { flush: true })}`,
-    status, total: items.length + unreadAlerts,
+    html: c.html`<div class="todo-board">${laneStrip(c, groups, lane)}<div class="todo-tools">${historyLink}</div>${body}</div>`,
+    status, total: items.length,
     open: query.get("open") || "",
   };
 }
@@ -155,34 +275,35 @@ async function approvalBody(c, item) {
   const rows = (recent?.rows || []).slice(0, 5);
   const buttons = a.own && !c.soloApproval ? c.chip("outline", "본인 요청")
     : decide(c, ["reject", "거부", `data-id="${a.id}"`], ["approve", a.own ? "단독 승인" : "승인", `data-id="${a.id}"`]);
-  return { title: item.summary, body: c.html`${c.kv([
+  return { title: item.summary, body: c.html`${c.basisPanel ? c.basisPanel(item.basis, { rule: a.policy_id }) : ""}${c.kv([
     ["요청자", `${a.display_name || a.requested_by}${a.department ? ` · ${a.department}` : ""}`],
     ["도구", c.html`<code>${a.server_id}.${a.tool}</code>`], ["행위", c.ACTION[a.action] || a.action], ["데이터 등급", c.DATA_CLASS[a.data_class] || a.data_class],
-    ["적용 정책", a.policy_id ? c.html`${c.policyLabel(a.policy_id)} <span class="muted mono">${a.policy_id}</span>` : ""],
     ["승인 사유", a.reason], ["분류 근거", a.summary], ["요청 시각", c.when(a.created_at, { seconds: true })], ["만료 시각", c.when(a.expires_at)]])}
     ${bundle ? c.html`<h3>설명 증빙</h3>${c.impactExplanation(bundle.explanation)}` : ""}
     <h3>인자</h3>${c.json(a.arguments)}<h3>같은 사용자·서버 최근 호출</h3>${recentCalls(c, rows)}${buttons}` };
 }
 
+const withBasis = (c, item, body) => c.html`${c.basisPanel ? c.basisPanel(item.basis) : ""}${body}`;
+
 const bodies = {
   approval: approvalBody,
-  signup: async (c, item) => ({ title: item.summary, body: c.html`${c.kv([["아이디", c.html`<code>${item.raw.username}</code>`], ["이름", item.raw.display_name],
-    ["요청 시각", c.when(item.raw.requested_at)]])}${decide(c, ["signup-reject", "거부", `data-id="${item.raw.id}"`], ["signup-approve", "승인", `data-id="${item.raw.id}"`])}` }),
-  device: async (c, item) => ({ title: item.summary, body: c.html`${c.kv([["사용자", item.who], ["호스트 이름", item.raw.hostname], ["엔드포인트", c.entityRef(item.raw.endpoint_id)],
+  signup: async (c, item) => ({ title: item.summary, body: withBasis(c, item, c.html`${c.kv([["아이디", c.html`<code>${item.raw.username}</code>`], ["이름", item.raw.display_name],
+    ["요청 시각", c.when(item.raw.requested_at)]])}${decide(c, ["signup-reject", "거부", `data-id="${item.raw.id}"`], ["signup-approve", "승인", `data-id="${item.raw.id}"`])}`) }),
+  device: async (c, item) => ({ title: item.summary, body: withBasis(c, item, c.html`${c.kv([["사용자", item.who], ["호스트 이름", item.raw.hostname], ["엔드포인트", c.entityRef(item.raw.endpoint_id)],
     ["관리 상태", c.MANAGED_STATE[item.raw.managed_state]], ["마지막 보고", c.ago(item.raw.last_seen_at)]])}
-    ${decide(c, ["device-activate", "활성화", `data-id="${item.raw.endpoint_id}" data-hash="${item.raw.policy_hash}"`])}` }),
-  execution: async (c, item) => ({ title: item.summary, body: c.html`${c.kv([["사용자", item.who], ["도구", c.html`<code>${item.summary}</code>`], ["행위", item.sub],
+    ${decide(c, ["device-activate", "활성화", `data-id="${item.raw.endpoint_id}" data-hash="${item.raw.policy_hash}"`])}`) }),
+  execution: async (c, item) => ({ title: item.summary, body: withBasis(c, item, c.html`${c.kv([["사용자", item.who], ["도구", c.html`<code>${item.summary}</code>`], ["행위", item.sub],
     ["전송 시각", c.when(item.raw.attempted_at, { seconds: true })]])}
     ${item.raw.decision_id ? c.html`<a class="btn sm" href="#/activity?d=${item.raw.decision_id}">호출 기록 보기</a>` : ""}
     ${decide(c, ["intent-resolve", "실행 안 됨", `data-id="${item.raw.request_id}" data-outcome="not_executed"`],
-      ["intent-resolve", "실행됨", `data-id="${item.raw.request_id}" data-outcome="executed"`])}` }),
+      ["intent-resolve", "실행됨", `data-id="${item.raw.request_id}" data-outcome="executed"`])}`) }),
   endpoint: async (c, item) => {
     const r = item.raw;
     const draft = new URLSearchParams({ t: "new", name: r.server_label, purpose: r.purpose, source: r.source_url || "", asked: r.id });
-    return { title: item.summary, body: c.html`${c.kv([["엔드포인트", r.hostname], ["사용자", r.owner_name], ["MCP", r.server_label],
+    return { title: item.summary, body: withBasis(c, item, c.html`${c.kv([["엔드포인트", r.hostname], ["사용자", r.owner_name], ["MCP", r.server_label],
       ["출처", r.source_url ? c.html`<code>${c.short(r.source_url, 80)}</code>` : ""], ["사용 목적", r.purpose], ["요청 시각", c.when(r.created_at)]])}
       <div class="row-actions inbox-decide"><button class="btn" type="button" data-act="endpoint-request-close" data-id="${r.id}" data-name="${r.server_label}" data-endpoint="${r.hostname}">검토 종료</button>
-      <a class="btn" href="#/intake?${draft}">검토 정보 보완</a></div>` };
+      <a class="btn" href="#/intake?${draft}">검토 정보 보완</a></div>`) };
   },
 };
 
@@ -190,7 +311,7 @@ export function inboxActions(c) {
   return {
     async "inbox-open"(el) {
       const item = loaded.find((x) => x.key === el.dataset.key);
-      if (!item) return;
+      if (!item || !bodies[item.type]) return;
       const { title, body } = await bodies[item.type](c, item);
       c.openDrawer(title, body);
     },

@@ -20,10 +20,17 @@ const make = (alertsPayload) => ({
   },
 });
 
-test("the unread alert count comes from the server and alerts are not queue rows", async () => {
-  const data = await loadInbox(make({ unread_count: 7, alerts: [{ id: 1 }] }));
+test("alerts become grouped rows in the alert lane, the server count is kept", async () => {
+  const alerts = [{ id: 1, kind: "unapproved-endpoint-mcp", created_at: "2026-12-02T02:00:00Z", evidence: { hostname: "pc1" } },
+    { id: 2, kind: "unapproved-endpoint-mcp", created_at: "2026-12-02T03:00:00Z", evidence: { hostname: "pc1" } },
+    { id: 3, kind: "call-burst", created_at: "2026-12-02T04:00:00Z", acked_at: "2026-12-02T05:00:00Z", evidence: {} }];
+  const data = await loadInbox(make({ unread_count: 7, alerts }));
   assert.equal(data.unreadAlerts, 7);
-  assert.deepEqual(data.items.map((i) => i.kind), ["people", "approval"]);
+  assert.deepEqual(data.items.map((i) => [i.kind, i.lane]), [["people", "decide"], ["approval", "decide"], ["alert", "alert"]]);
+  const alert = data.items.find((i) => i.kind === "alert");
+  assert.equal(alert.count, 2);
+  assert.equal(alert.work, "미등록 MCP 사용");
+  assert.deepEqual(alert.basis, ["POL-E-06"]);
   assert.equal(data.failed.size, 0);
 });
 
@@ -33,21 +40,25 @@ test("a failed alert lookup does not hide the queue", async () => {
   const data = await loadInbox(c);
   assert.equal(data.unreadAlerts, 0);
   assert.equal(data.items.length, 2);
+  assert.ok(data.failed.has("alert"));
 });
 
-test("the todo tab has filter chips and one unread-alert link instead of KPI cards", async () => {
-  const out = await inboxRoute(make({ unread_count: 3 }), new URLSearchParams("t=todo"));
-  assert.equal(out.total, 5);
-  assert.match(out.html, /<on #\/overview\?t=todo>전체 2/);
-  assert.match(out.html, /#\/overview\?t=todo&f=approval>호출 승인 1/);
-  assert.match(out.html, /<off #\/activity\?t=alerts&alert_state=new>읽지 않은 경보 3/);
-  assert.doesNotMatch(out.html, /평균 대기|가장 오래된 대기|\#\/inbox/);
+test("the todo tab shows four lanes and one table per lane with work, policy numbers and an action", async () => {
+  const out = await inboxRoute(make({ unread_count: 3, alerts: [] }), new URLSearchParams("t=todo"));
+  assert.equal(out.total, 2);
+  for (const label of ["결정 대기", "사후 검토", "경보 대응", "운영 조치"]) assert.match(out.html, new RegExp(label));
+  assert.match(out.html, /lane tone-approval[^"]*" href="#\/overview\?t=todo&f=decide"/);
+  assert.match(out.html, /<b>가입 승인<\/b>/);
+  assert.match(out.html, /class="pid"[^>]*>POL-R-15</);
+  assert.match(out.html, />승인 검토<\/button>/);
+  assert.doesNotMatch(out.html, /평균 대기|가장 오래된 대기|\#\/inbox|읽지 않은 경보 3/);
 });
 
-test("no alert line when nothing is unread, and history keeps the chip active", async () => {
-  const out = await inboxRoute(make({ unread_count: 0 }), new URLSearchParams("t=todo&view=history"));
-  assert.doesNotMatch(out.html, /읽지 않은 경보/);
-  assert.match(out.html, /<on #\/overview\?t=todo&view=history>처리 이력/);
+test("a lane filter keeps only that lane, and history replaces the tables", async () => {
+  const only = await inboxRoute(make({ unread_count: 0, alerts: [] }), new URLSearchParams("t=todo&f=review"));
+  assert.match(only.html, /처리할 일 없음/);
+  const out = await inboxRoute(make({ unread_count: 0, alerts: [] }), new URLSearchParams("t=todo&view=history"));
+  assert.match(out.html, /todo-history on/);
   assert.match(out.html, /HISTORY/);
 });
 
@@ -71,14 +82,10 @@ test("old addresses are redirected and the browser no longer stores alert read s
   assert.doesNotMatch(source, /mcp-console-alerts-seen|alertsSeen|markAlertsSeen|read_ranges/);
 });
 
-test("zero unread alerts and zero queue shows the plain empty state, unread alerts become the next action", async () => {
+test("an empty queue shows the plain empty state and zero lanes", async () => {
   const none = (payload) => { const c = make(payload); c.api = async () => ({ approvals: [], total: 0, requests: [] }); c.gw = async (path) => (path.startsWith("audit/alerts") ? payload : { rows: [], requests: [], agents: [], policies: [] }); return c; };
-  const quiet = await inboxRoute(none({ unread_count: 0 }), new URLSearchParams("t=todo"));
+  const quiet = await inboxRoute(none({ unread_count: 0, alerts: [] }), new URLSearchParams("t=todo"));
   assert.equal(quiet.total, 0);
   assert.match(quiet.html, /처리할 일 없음/);
-  const alerts = await inboxRoute(none({ unread_count: 6 }), new URLSearchParams("t=todo"));
-  assert.equal(alerts.total, 6);
-  assert.doesNotMatch(alerts.html, /처리할 일 없음/);
-  assert.match(alerts.html, /읽지 않은 경보 6건/);
-  assert.doesNotMatch(alerts.html, /호출 승인 0|도입 신청 0|엔드포인트 요청 0/);
+  assert.match(quiet.html, /lane tone-block zero/);
 });

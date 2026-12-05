@@ -5267,6 +5267,7 @@ const FORMS = {
 };
 
 const inboxContext = () => ({ html, raw, chip, kv, when, ago, short, empty, panel, head, filterChips, chartBox, json, entityRef, charts, openDrawer, basisMini, INBOX_BASIS,
+  basisPanel, ruleBasis, policyHref, policyTitle, alertTarget, alertDetail,
   get soloApproval() { return viewer?.solo_approval; },
   api, gw, ACTION, DATA_CLASS, INTAKE_STATUS, MANAGED_STATE, decisionChip, policyLabel, impactExplanation,
   approvalHistory, setApprovalLists, setLedger: (rows) => { policyLedger = rows; }, reload, refreshBadges });
