@@ -127,6 +127,51 @@ def secret_values(arguments: Any) -> list[str]:
     return sorted(found, key=len, reverse=True)
 
 
+_CREDENTIAL_NAME = re.compile(r"(?:^|_)(?:token|secret|passw(?:or)?d|pwd|api_?key|auth|authorization|credentials?|cookie|"
+                              r"private_?key|client_?secret|access_?key|session_?(?:id|key|token))(?:$|_)")
+_ASSIGNMENT = re.compile(r"(?i)((?:authorization|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret|"
+                         r"password|passwd|secret|credential|token)[\"']?\s*[:=]\s*[\"']?)([^\s\"'&,;}]{4,})")
+_SCHEME = re.compile(r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}")
+
+
+def credential_name(key: Any) -> bool:
+    """An argument name that holds a credential: api_key, accessToken, client-secret, password, …"""
+    words = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(key)).lower().replace("-", "_")
+    return bool(_CREDENTIAL_NAME.search(words))
+
+
+def mask_credentials(value: Any, whole: frozenset[str] | set[str] = frozenset()) -> Any:
+    """A copy with credentials replaced by SECRET_MARK, for records that keep argument values: values under
+    credential names, known secret shapes, key=value assignments, Bearer/Basic tokens, and the strings in `whole`
+    (found by Gitleaks, which reports a rule and no span) entirely. Everything else stays as it was."""
+    if isinstance(value, dict):
+        return {k: SECRET_MARK if isinstance(v, str) and v.strip() and credential_name(k) else mask_credentials(v, whole)
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [mask_credentials(v, whole) for v in value]
+    if not isinstance(value, str) or not value:
+        return value
+    if value in whole:
+        return SECRET_MARK
+    for pattern in SECRET_PATTERNS.values():
+        value = re.sub(pattern, SECRET_MARK, value)
+    value = _ASSIGNMENT.sub(lambda m: m.group(1) + SECRET_MARK, value)
+    return _SCHEME.sub(lambda m: f"{m.group(1)} {SECRET_MARK}", value)
+
+
+def string_leaves(value: Any) -> list[str]:
+    found, pending = [], [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            found.append(item)
+        elif isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return found
+
+
 def _policy_input(document: dict, values: list[str]) -> dict:
     document = copy.deepcopy(document)
     for path in _ARGUMENT_PATHS:

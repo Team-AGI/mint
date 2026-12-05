@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import math
@@ -3248,7 +3249,11 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
         decide_only = bool(payload.get("_decide_only"))
         if result["decision"] == "Approval" and not decide_only:
             new_approval_id = str(uuid.uuid4())
-            stored = {k: payload.get(k) for k in ("server_id", "tool", "arguments", "user_token", "client", "transport_claims")}
+            stored = {k: payload.get(k) for k in ("server_id", "tool", "user_token", "client", "transport_claims")}
+            # POL-E-05·E-28: the request keeps its arguments with credentials masked; the approval is bound to the exact
+            # arguments by a keyed digest, so the original never has to be stored to recognise the approved retry.
+            stored["arguments"] = await _masked_arguments(arguments, cls.dlp)
+            stored["arguments_digest"] = audit_minimize.arguments_digest(arguments)
             # The reasons the approver is shown; a period approval later covers these and nothing else.
             stored["covered_policy_ids"] = sorted({result["policy_id"]} | (
                 {policy_basis["policy_id"]} if policy_basis.get("decision") == "Approval" else set()))
@@ -3263,9 +3268,9 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                 waiting = await (await connection.execute(
                     """SELECT id FROM approvals WHERE status='PENDING' AND expires_at > now() AND requested_by=%s
                          AND request_payload->>'server_id'=%s AND request_payload->>'tool'=%s
-                         AND request_payload->'arguments'=%s AND request_payload->'covered_policy_ids'=%s
+                         AND request_payload->>'arguments_digest'=%s AND request_payload->'covered_policy_ids'=%s
                        ORDER BY created_at LIMIT 1""",
-                    (user_token, server_id, tool, Jsonb(arguments), Jsonb(stored["covered_policy_ids"])))).fetchone()
+                    (user_token, server_id, tool, stored["arguments_digest"], Jsonb(stored["covered_policy_ids"])))).fetchone()
                 if waiting:
                     new_approval_id, explanation = str(waiting["id"]), None
                 else:
@@ -3405,6 +3410,26 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
         return response
 
 
+async def _masked_arguments(arguments: dict, dlp: list[str]) -> dict:
+    """The arguments as a record may keep them. A Gitleaks finding names a rule, not a span: when the whole request
+    had one, each string is scanned on its own and a string with a finding is masked entirely."""
+    whole = set()
+    if any(label.startswith("gitleaks:") for label in dlp or []):
+        for text in set(audit_minimize.string_leaves(arguments)):
+            try:
+                if await secret_scan.labels(text):
+                    whole.add(text)
+            except privacy.InspectionUnavailable:
+                whole.add(text)  # unknown is not stored in the clear
+    return audit_minimize.mask_credentials(arguments, whole)
+
+
+def _same_arguments(stored: dict, arguments: dict) -> bool:
+    if stored.get("arguments_digest"):
+        return hmac.compare_digest(stored["arguments_digest"], audit_minimize.arguments_digest(arguments))
+    return stored.get("arguments") == arguments  # requests recorded before arguments were masked
+
+
 async def _open_grant(user_token: str, server_id: str, tool: str, review_item: dict, arguments: dict) -> dict | None:
     """The newest usable approval this requester has for this tool under the current review scope:
     a period approval for any arguments, or a one-use approval for exactly the approved arguments."""
@@ -3420,7 +3445,7 @@ async def _open_grant(user_token: str, server_id: str, tool: str, review_item: d
     for row in rows or []:
         stored = row.get("request_payload") or {}
         if (stored.get("impact_scope_sha256") == scope and canonical_hash(stored) == row.get("request_fingerprint")
-                and high_impact.live(row, now) and (high_impact.window(row) or stored.get("arguments") == arguments)):
+                and high_impact.live(row, now) and (high_impact.window(row) or _same_arguments(stored, arguments))):
             return row
     return None
 
