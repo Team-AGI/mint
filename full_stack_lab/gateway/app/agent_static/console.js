@@ -246,7 +246,9 @@ const REVIEW_OUTCOME = { approved: ["allow", "승인"], rejected: ["block", "거
 const SCAN_STATE = { DONE: ["allow", "완료"], FAILED: ["block", "실패"] };
 const UNSUPPORTED_POLICY = new Set(["PAC-05-DELEGATION-UNSUPPORTED"]);
 // An approved request whose server was terminated or retired says so instead of a green 「승인」 (QA-DEMO-008).
-const intakeStatusChip = (r) => r.provisional?.open ? ["alert", "선허용"] : r.status === "APPROVED" && r.registered_lifecycle === "RETIRED" ? ["block", "폐기"]
+const intakeStatusChip = (r) => r.provisional?.open ? ["alert", "선허용"]
+  : r.status === "APPROVED" && r.evidence?.deregistered ? ["block", r.evidence?.provisional ? "회수" : "등록 해제"]
+  : r.status === "APPROVED" && r.registered_lifecycle === "RETIRED" ? ["block", "폐기"]
   : r.status === "APPROVED" && r.registered_lifecycle === "TERMINATING" ? ["alert", "종료 중"]
   // A source approval registers a server only when the scan found how to run it; otherwise it opens the download alone.
   : r.status === "APPROVED" && r.intake_kind === "repository" && !r.registered_server_id
