@@ -118,7 +118,7 @@ MCP 서버 이용을 끝낼 때는 MCP 서버의 종료·폐기 탭에서 해당
 | Claude Code | 관리형 설정 | 관리형 설정으로 차단 |
 | Codex (CLI, 데스크톱 앱) | 관리형 설정 | 관리형 설정으로 차단 |
 | GitHub Copilot (Copilot CLI, VS Code) | 사용자 설정 `~/.copilot/mcp-config.json`에 키트 중계로 등록 | Copilot 관리형 설정의 허용 목록으로 차단 |
-| OpenCode | 시스템 설정(`/etc/opencode`, `%ProgramData%\opencode`) | 시스템 설정의 정책으로 차단 |
+| OpenCode | 시스템 설정(`/etc/opencode`, `%ProgramData%\opencode`) | 시스템 설정의 도구 패턴으로 차단 |
 | Cursor, Grok Build | 사용자 설정 `~/.cursor/mcp.json`에 키트 중계로 등록(Grok Build도 이 파일을 읽음) | 미등록 MCP로 탐지하고 경보. 차단은 Cursor·Grok Build의 팀 관리 기능에서 설정 |
 | Claude 데스크톱 앱 | 제공하지 않음 | Windows에서 직접 추가한 로컬 MCP와 데스크톱 확장을 막음 |
 

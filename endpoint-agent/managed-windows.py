@@ -1101,6 +1101,14 @@ def desktop_configs(profile):
             str(Path(profile) / "AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude/claude_desktop_config.json")]
 
 
+def client_configs(profile):
+    """The user files of Cursor and Grok Build, GitHub Copilot and OpenCode, so a server the employee adds there shows as
+    unregistered MCP (the kit's relay entries read as their Gateway route). Files, not folders: ~/.grok also holds the
+    program and its runtime."""
+    return [str(Path(profile) / ".cursor/mcp.json"), str(Path(profile) / ".copilot/mcp-config.json"),
+            str(Path(profile) / ".grok/config.toml"), str(Path(profile) / ".config/opencode/opencode.json")]
+
+
 def serve(args):
     config = json.loads(args.config.read_text(encoding="utf-8"))
     verify_transport(config)
@@ -1113,7 +1121,7 @@ def serve(args):
         "ENDPOINT_GATEWAY_URL": config["gateway_url"], "ENDPOINT_DEVICE_KEY": config["device_key"], "ENDPOINT_ID": config["endpoint_id"],
         "ENDPOINT_CA_CERTIFICATE": config.get("ca_certificate", ""), "ENDPOINT_CA_SHA256": config.get("ca_sha256", ""),
         "ENDPOINT_CONFIG_PATHS": os.pathsep.join([str(Path(config["profile"]) / ".claude.json"), str(Path(config["profile"]) / ".codex"),
-                                                  *desktop_configs(config["profile"]),
+                                                  *desktop_configs(config["profile"]), *client_configs(config["profile"]),
                                                   str(FILES["managed-mcp.json"].parent), str(FILES["requirements.toml"].parent)]),
         "ENDPOINT_TAILSCALE_NODE_ID": config["tailscale_node_id"], "ENDPOINT_MANAGED_SID": config["sid"],
         "ENDPOINT_PROCESS_SID": config["sid"], "ENDPOINT_PROCESS_SCAN": "1", "ENDPOINT_NETSCAN": "0",

@@ -12,6 +12,7 @@
   - OpenCode: 시스템 설정(`/etc/opencode/opencode.json`, `%ProgramData%\opencode\opencode.json`)에 승인 서버를 넣고 도구 패턴(`tools`: 모든 서버 도구 끔, 승인 서버 도구만 켬)으로 다른 서버의 도구를 막습니다. 시스템 설정은 사용자·프로젝트 설정보다 우선하므로 사용자가 같은 패턴을 켜도 막힙니다(OpenCode 1.19.6 실측). `mcp.use` 정책도 함께 넣어 두지만 1.19.6에서는 사용자 서버를 막지 못했습니다.
   - Cursor, Grok Build: 사용자 `~/.cursor/mcp.json`에 승인 서버를 중계로 등록합니다(Grok Build도 이 파일을 읽음). 로컬 파일로는 다른 서버를 막을 수 없어 미등록 MCP로 탐지·경보하며, 차단은 각 제품의 팀 관리 기능에서 설정합니다.
   - 직원이 쓰던 `mcp.json`의 다른 항목은 그대로 두고 키트의 중계 항목만 교체합니다. 클라이언트 폴더가 없으면 쓰지 않고, 링크·정션을 따라가지 않으며, 키트를 제거하면 중계 항목과 키트가 쓴 시스템 파일을 지웁니다. 미등록 MCP 탐지는 중계 항목을 게이트웨이 경로로 보고 Copilot·Grok Build 설정 파일도 읽습니다.
+  - Windows 키트가 `~/.cursor/mcp.json`, `~/.copilot/mcp-config.json`, `~/.grok/config.toml`, `~/.config/opencode/opencode.json`도 설정 탐지 대상으로 읽어, 직원이 여기에 직접 넣은 서버를 미등록 MCP로 알립니다. 키트의 중계 항목은 게이트웨이 경로로 읽혀 등록 서버로 분류됩니다(Linux 키트는 홈 폴더 전체를 이미 읽음).
   - 격리 계정 모드와 macOS는 아직 Claude Code·Codex만 지원합니다.
 - **모델 프록시 허용 주소** — 격리 계정 모드의 모델 프록시가 DeepSeek(`deepseek.com`), Grok(`x.ai`, `grok.com`), GitHub Copilot(`githubcopilot.com`, `api.github.com`, `github.com`, `copilot-proxy.githubusercontent.com`), OpenCode(`opencode.ai`, `models.dev`), Cursor(`cursor.sh`, `cursor.com`)도 허용합니다.
 

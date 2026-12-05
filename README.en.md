@@ -118,7 +118,7 @@ The console screens are shown in [Screen tour](docs/user-guide/screenshots.md).
 | Claude Code | Managed settings | Blocked by managed settings |
 | Codex (CLI, desktop app) | Managed settings | Blocked by managed settings |
 | GitHub Copilot (Copilot CLI, VS Code) | The kit's relay in the user settings `~/.copilot/mcp-config.json` | Blocked by the allow list in Copilot's managed settings |
-| OpenCode | System settings (`/etc/opencode`, `%ProgramData%\opencode`) | Blocked by policies in the system settings |
+| OpenCode | System settings (`/etc/opencode`, `%ProgramData%\opencode`) | Blocked by the tool patterns in the system settings |
 | Cursor, Grok Build | The kit's relay in the user settings `~/.cursor/mcp.json` (Grok Build reads this file too) | Detected and alerted as unregistered MCP; blocking is set in the team management of Cursor or Grok Build |
 | Claude desktop app | Not provided | On Windows, local MCP servers added directly and desktop extensions are blocked |
 
