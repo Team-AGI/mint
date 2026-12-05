@@ -1,0 +1,283 @@
+{
+ "approval": {
+  "granted": false
+ },
+ "contract": {
+  "critical_vulnerabilities": 0,
+  "description_hash_match": true,
+  "enabled": true,
+  "known_tools_only": true,
+  "metadata_safe": true,
+  "registered": true,
+  "schema_hash_match": true,
+  "supplier_approved": true,
+  "version_match": true
+ },
+ "destinations": [],
+ "environment": "prod",
+ "now": "2026-10-01T00:00:00Z",
+ "pac": {
+  "facts": {
+   "action": {
+    "normalized": "READ",
+    "verified": true
+   },
+   "approval": {
+    "actions": [
+     "READ"
+    ],
+    "allowed_argument_keys": [
+     "path"
+    ],
+    "auth_issuer": "https://auth.example.test",
+    "baseline": {
+     "feature_definition_hash": "sha256:feature-v1",
+     "policy_version": "pac15-v1",
+     "schema_hash": "sha256:schema-v1",
+     "server_version": "1.0.0"
+    },
+    "conditions_met": true,
+    "connections": [
+     {
+      "endpoint_id": "endpoint-1",
+      "final_target_id": "target-1",
+      "server_id": "filesystem"
+     }
+    ],
+    "data_scopes": [
+     {
+      "asset_id": "/shared/public/company-intro.md",
+      "grade": "public"
+     }
+    ],
+    "environments": [
+     "prod"
+    ],
+    "features": [
+     {
+      "definition_hash": "sha256:feature-v1",
+      "id": "read_text_file",
+      "server_id": "filesystem",
+      "type": "tool"
+     }
+    ],
+    "limits": {
+     "allow_automated": false,
+     "max_calls": 10,
+     "max_chain_depth": 3,
+     "max_concurrency": 2,
+     "max_execution_ms": 30000,
+     "max_retries": 2
+    },
+    "parameter_bindings": [
+     {
+      "argument_path": [
+       "path"
+      ],
+      "target_type": "file"
+     }
+    ],
+    "production_controls": true,
+    "server_id": "filesystem",
+    "status": "APPROVED",
+    "subject": {
+     "agent_id": "agent-1",
+     "session_id": "session-1",
+     "user_id": "fixture-partner"
+    },
+    "targets": {
+     "commands": [],
+     "files": [
+      "/shared/public/company-intro.md"
+     ],
+     "recipients": []
+    },
+    "transfer_pairs": [
+     {
+      "destination_id": "dest-1",
+      "grade": "internal"
+     }
+    ],
+    "valid_from_ns": 1700000000000000000,
+    "valid_until_ns": 1900000000000000000
+   },
+   "approval_workflow_available": true,
+   "auth": {
+    "audience": "filesystem",
+    "issuer": "https://auth.example.test",
+    "mode": "http",
+    "not_revoked": true,
+    "scopes": [
+     "READ"
+    ],
+    "valid_from_ns": 1700000000000000000,
+    "valid_until_ns": 1900000000000000000,
+    "verified": true
+   },
+   "baseline": {
+    "feature_definition_hash": "sha256:feature-v1",
+    "policy_version": "pac15-v1",
+    "schema_hash": "sha256:schema-v1",
+    "server_version": "1.0.0",
+    "verified": true
+   },
+   "catalog_feature": {
+    "definition_hash": "sha256:feature-v1",
+    "id": "read_text_file",
+    "server_id": "filesystem",
+    "type": "tool",
+    "verified": true
+   },
+   "classification": {
+    "automated": false,
+    "high_risk": false,
+    "on_behalf_of": false,
+    "transfer_required": false,
+    "verified": true
+   },
+   "connection": {
+    "endpoint_id": "endpoint-1",
+    "final_target_id": "target-1",
+    "final_target_verified": true,
+    "server_id": "filesystem",
+    "verified": true
+   },
+   "data": {
+    "asset_id": "/shared/public/company-intro.md",
+    "grade": "public",
+    "verified": true
+   },
+   "delegation": {
+    "agent_actions": [
+     "READ"
+    ],
+    "agent_id": "agent-1",
+    "delegated_actions": [
+     "READ"
+    ],
+    "user_actions": [
+     "READ"
+    ],
+    "user_id": "user-1",
+    "valid_from_ns": 1700000000000000000,
+    "valid_until_ns": 1900000000000000000,
+    "verified": true
+   },
+   "environment": {
+    "id": "prod",
+    "production_equivalent": false,
+    "verified": true
+   },
+   "execution": {
+    "active_concurrency": 1,
+    "atomic_reservation_verified": true,
+    "chain_depth": 1,
+    "duplicate_status": "clear",
+    "previous_mutation_status": "clear",
+    "requested_timeout_ms": 5000,
+    "reservation_expires_ns": 1800000001000000000,
+    "reservation_request_id": "normal-public-read",
+    "retry_count": 0,
+    "total_calls": 1
+   },
+   "identity": {
+    "agent_id": "agent-1",
+    "allowed_actions": [
+     "READ"
+    ],
+    "session_id": "session-1",
+    "user_id": "fixture-partner",
+    "verified": true
+   },
+   "now_ns": 1800000000000000000,
+   "parameters": {
+    "canonical_arguments": {
+     "path": "/shared/public/company-intro.md"
+    },
+    "coverage_complete": true,
+    "derived_targets": {
+     "commands": [],
+     "files": [
+      "/shared/public/company-intro.md"
+     ],
+     "recipients": []
+    },
+    "normalized": true,
+    "schema_valid": true,
+    "verified": true
+   },
+   "revocation": {
+    "agent": false,
+    "approval": false,
+    "feature": false,
+    "fresh": true,
+    "server": false,
+    "user": false,
+    "verified": true
+   },
+   "transfer": {
+    "data_grade": "internal",
+    "final_destination_id": "dest-1",
+    "final_destination_verified": true,
+    "verified": true
+   },
+   "trusted": true
+  },
+  "request": {
+   "action": "READ",
+   "agent_id": "agent-1",
+   "arguments": {
+    "path": "/shared/public/company-intro.md"
+   },
+   "automated": false,
+   "data": {
+    "asset_id": "/shared/public/company-intro.md",
+    "grade": "public"
+   },
+   "environment": "prod",
+   "feature_id": "read_text_file",
+   "feature_type": "tool",
+   "high_risk": false,
+   "id": "normal-public-read",
+   "on_behalf_of": false,
+   "server_id": "filesystem",
+   "session_id": "session-1",
+   "targets": {
+    "commands": [],
+    "files": [
+     "/shared/public/company-intro.md"
+    ],
+    "recipients": []
+   },
+   "transfer": {
+    "destination_id": "",
+    "enabled": false
+   },
+   "user_id": "fixture-partner"
+  }
+ },
+ "principal": {
+  "department": "협력사 A",
+  "role": "partner",
+  "shadow_endpoints": 0,
+  "shadow_listeners": 0
+ },
+ "request": {
+  "dlp": [],
+  "pii_types": [],
+  "sequence_flags": [],
+  "untrusted_markers": []
+ },
+ "resource": {
+  "data_class": "public",
+  "id": "/shared/public/company-intro.md",
+  "kind": "path"
+ },
+ "tool": {
+  "action": "r",
+  "base_action": "r",
+  "name": "read_text_file",
+  "restrictable": [],
+  "server": "filesystem"
+ }
+}

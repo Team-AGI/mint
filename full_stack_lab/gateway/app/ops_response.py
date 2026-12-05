@@ -272,9 +272,8 @@ async def self_test(opa_url):
     try:
         if not info or not info["matches"]:
             raise RuntimeError("배포 정책 일치 확인 실패")
-        corpus = json.loads((Path(os.getenv("POLICY_PATH", "/policy/policy.rego")).parent / "replay_cases_pac15.json").read_text(encoding="utf-8"))
-        corpus = corpus["pac15_replay"]
-        baseline = {**corpus["base"], **next(c["patch"] for c in corpus["cases"] if c["id"] == "normal-public-read")}
+        # The normal public read of the PAC15 replay corpus, kept beside this module: the corpus is not shipped.
+        baseline = json.loads((Path(__file__).with_name("self_test_baseline.json")).read_text(encoding="utf-8"))
         async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
             for case in self_test_cases(baseline):
                 response = await client.post(opa_url, json={"input": case["input"]})
