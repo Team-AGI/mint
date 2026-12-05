@@ -1691,7 +1691,8 @@ async def intake_report_row(request_id: UUID, authorization: str | None) -> dict
     user = await current_identity(authorization)
     if "admin" not in user["roles"]:
         raise HTTPException(403, "상세 보안 보고서는 관리자만 볼 수 있습니다.")
-    row = await db.fetch_one("SELECT * FROM mcp_intake_requests WHERE id=%s", (request_id,))
+    row = await db.fetch_one("""SELECT r.*, COALESCE(p.display_name, p.user_id, r.submitted_by) AS submitter_name FROM mcp_intake_requests r
+                                  LEFT JOIN principals p ON p.token=r.submitted_by WHERE r.id=%s""", (request_id,))
     if not row:
         raise HTTPException(404, "도입 요청을 찾지 못했습니다.")
     return row
