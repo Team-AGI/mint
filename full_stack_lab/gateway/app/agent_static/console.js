@@ -835,6 +835,7 @@ const audienceBody = (fd) => {
   return { audience, audience_users: audience === "selected" ? list("audience_users") : [],
     audience_departments: audience === "departments" ? list("audience_departments") : [] };
 };
+const actorName = (r, who) => who === "automatic" ? "자동 집행(선허용)" : who && who === r.submitted_by ? r.submitter_name || who : who;
 const audienceText = (principals, departments = []) => departments?.length ? `부서 ${departments.join(", ")} · ${(principals || []).length}명`
   : (principals || []).includes("*") ? AUDIENCE.all : (principals || []).join(", ") || NONE;
 function validityChip(registration) {
@@ -3102,15 +3103,15 @@ function intakeTabsOf(id, report, registered, proposedRisk = null, proposal = nu
     return [
       {key: "contract", label: "계약·범위", body: html`<div class="stack">
         ${panel("서비스", kv([["MCP 주소", html`<span class="mono">${r.endpoint_url}</span>`], ["사용 목적", r.purpose]]))}
-        ${review ? panel("계약 검토", kv([["검토 내용", review.review_note], ["검토자", `${review.reviewed_by} · ${when(review.reviewed_at)}`],
-          ["허용 사용자", audienceText(review.allowed_principals)], ["사용 기한", when(review.valid_until)],
+        ${review ? panel("계약 검토", kv([["검토 내용", review.review_note], ["검토자", `${actorName(r, review.reviewed_by)} · ${when(review.reviewed_at)}`],
+          ["허용 사용자", audienceText((review.allowed_principals || []).map((who) => actorName(r, who)))], ["사용 기한", when(review.valid_until)],
           ["서버", `${review.advertised_name} ${review.version}`], ["계약 해시", html`<code>${review.registration.catalog_hash}</code>`],
           ["승인 도구", Object.keys(review.registration.tools || {}).join(", ")]]))
           : panel("수집한 계약", catalog ? kv([["서버", [catalog.server_name, catalog.version].filter(Boolean).join(" ") || NONE],
             ["계약 지문", catalog.catalog_hash ? html`<code>${catalog.catalog_hash}</code>` : NONE], ["신청 도구", requested.join(", ") || NONE],
             ...(evidence.intake_contract?.collected_at ? [["수집 시각", when(evidence.intake_contract.collected_at)]] : [])]) : empty("수집 전"))}
         ${panel("허용 인자 범위", review || offered ? html`<pre>${JSON.stringify((review || offered).parameter_constraints || {}, null, 2)}</pre>` : empty("검토 전"))}
-        ${panel("도입 승인", approval ? kv([["승인", `${approval.actor} · ${when(approval.at)}`], ["위험 수용", approval.risk_acceptance],
+        ${panel("도입 승인", approval ? kv([["승인", `${actorName(r, approval.actor)} · ${when(approval.at)}`], ["위험 수용", approval.risk_acceptance],
           ["검토 해시", html`<code>${approval.review_digest}</code>`]]) : empty("승인 전"))}
       </div>`},
       {key: "scope", label: "범위", body: review ? scopeTable(review.registration.tools, review.registration.tool_reviews, review.registration.data_class)

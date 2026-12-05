@@ -3812,6 +3812,7 @@ export const EN = {
   "원격: 신청한 읽기 도구(신청자 본인) · 소스·패키지: 신청자 소스 승인": "Remote: requested read tools (applicant alone) · Source and package: source approval for the applicant",
   "1일(정식 승인 전까지)": "1 day (until formal approval)",
   "검사 기준 선허용 등록": "Provisional registration from checks",
+  "자동 집행(선허용)": "Automatic (provisional approval)",
   "검사 기준 선허용": "Provisional access from checks",
   "정식 승인했습니다. 선허용을 정식 승인으로 바꿨습니다.": "Formally approved. Provisional access was changed to formal approval.",
   "서버의 도구 목록을 읽지 못했습니다.": "The server's tool list could not be read.",
