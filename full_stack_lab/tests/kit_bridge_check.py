@@ -1,4 +1,4 @@
-"""The kit's stdio relay (kit_access.bridge) against a fake Gateway route: session id carried after initialize,
+"""The kit's stdio relay (mcp_relay.bridge) against a fake Gateway route: session id carried after initialize,
 JSON and SSE answers, notifications without an answer, a stale token refreshed once on 401, and a slow call that
 does not hold back a later one (the approval hold keeps a call open for up to 120 s)."""
 import importlib.util
@@ -10,9 +10,17 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location("kit_access", Path(__file__).resolve().parents[2] / "endpoint-agent" / "kit_access.py")
-access = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(access)
+KIT = Path(__file__).resolve().parents[2] / "endpoint-agent"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, KIT / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+access, relay_module = load("kit_access"), load("mcp_relay")
 
 SEEN = []
 
@@ -58,6 +66,10 @@ def merge_checks():
                "args": ["-I", "-S", r"C:\Program Files\MCPGatewayManaged\managed-windows.py", "bridge", "--url", "https://gw/mcp/w/"]}
     if not (access.relay_entry(windows) and access.relay_url(windows) == "https://gw/mcp/w/"):
         failures.append("the Windows relay command is recognized with its route")
+    small = {"command": r"C:\Program Files\MCPGatewayManaged\python\python.exe",
+             "args": ["-I", "-S", r"C:\Program Files\MCPGatewayManaged\mcp_relay.py", "--url", "https://gw/mcp/s/"]}
+    if not (access.relay_entry(small) and access.relay_url(small) == "https://gw/mcp/s/"):
+        failures.append("the Windows mcp_relay.py command is recognized with its route")
     if access.relay_entry({"command": "npx", "args": ["--url", "https://evil/"]}):
         failures.append("an ordinary command with --url is not taken for the relay")
     spec = importlib.util.spec_from_file_location("agent", Path(__file__).resolve().parents[2] / "endpoint-agent" / "agent.py")
@@ -67,6 +79,9 @@ def merge_checks():
                                                                "https://gw/mcp/srv/"]})
     if seen != {"server_label": "srv", "transport": "streamable-http", "endpoint_ref": "https://gw/mcp/srv/"}:
         failures.append(f"inventory reports a relay entry by its Gateway route {seen}")
+    seen = agent.describe("s", small)
+    if seen != {"server_label": "s", "transport": "streamable-http", "endpoint_ref": "https://gw/mcp/s/"}:
+        failures.append(f"inventory reports an mcp_relay.py entry by its Gateway route {seen}")
     return failures
 
 
@@ -78,7 +93,7 @@ def main():
     read_in, write_in = os.pipe()
     read_out, write_out = os.pipe()
     stdin, stdout = os.fdopen(read_in, "rb"), os.fdopen(write_out, "wb")
-    relay = threading.Thread(target=access.bridge, args=(url, lambda: {"Authorization": next(tokens)}),
+    relay = threading.Thread(target=relay_module.bridge, args=(url, lambda: {"Authorization": next(tokens)}),
                              kwargs={"stdin": stdin, "stdout": stdout}, daemon=True)
     relay.start()
     feed, answers = os.fdopen(write_in, "wb"), os.fdopen(read_out, "rb")

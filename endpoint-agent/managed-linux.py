@@ -45,7 +45,8 @@ TOKEN_CACHE_SECONDS = 180
 # Copied to PROGRAMS by install. The digest of their text is the kit version, the same one /api/health reports
 # The release manifest and continuity check keep the two lists equal.
 PROGRAM_FILES = ("managed-linux.py", "enforce-linux.py", "broker_binding.py", "agent.py", "os-observer.py",
-                 "offline_buffer.py", "local-runner.py", "stdio_source.py", "stdio_windows.py", "kit_screen.py", "kit_access.py")
+                 "offline_buffer.py", "local-runner.py", "stdio_source.py", "stdio_windows.py", "kit_screen.py", "kit_access.py",
+                 "mcp_relay.py")
 STATUS_SHIM = Path("/usr/local/bin/mint")
 OLD_STATUS_SHIM = Path("/usr/local/bin/mcpgw-status")
 SHIM_MARK = "# mcpgw managed status"
@@ -1428,7 +1429,7 @@ def main():
     relay.add_argument("--socket", required=True)
     relay.add_argument("--url", required=True)
     relay.add_argument("--ca")
-    relay.set_defaults(run=lambda a: load_module("kit_access", Path(__file__).with_name("kit_access.py")).bridge(
+    relay.set_defaults(run=lambda a: load_module("mcp_relay", Path(__file__).with_name("mcp_relay.py")).bridge(
         a.url, lambda: broker_header(a.socket), a.ca))
     # 직원이 치는 `mint`는 이 하위 명령이다. 도움말은 직원이 쓰는 옵션만 직원의 말로 보인다.
     access = load_module("kit_access", Path(__file__).with_name("kit_access.py"))

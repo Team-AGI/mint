@@ -12,6 +12,7 @@ This is not remote attestation against a compromised administrator.
 import argparse
 import contextlib
 import ctypes
+import functools
 import hashlib
 import ipaddress
 import importlib.util
@@ -59,10 +60,6 @@ TASK = "MCPGatewayManaged-{user}"
 # The cached credential has to outlive one slow round (60 s pause + the observers' 40 s and 45 s limits),
 # or the harness is given the not-active placeholder between two rounds of an active device.
 TOKEN_CACHE_SECONDS = 180
-
-
-def pipe_name(username):
-    return r"\\.\pipe\mcpgw-" + username.lower()
 
 
 def powershell(script, payload=None, timeout=60):
@@ -464,10 +461,7 @@ def request(config, path, body=None, *, credential=True, download=None, deadline
 
 
 def verify_transport(config):
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("transport_observer", Path(__file__).with_name("agent.py"))
-    observer = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(observer)
+    observer = sibling("agent.py")
     observer.GATEWAY_URL = config["gateway_url"]
     observer.CONFIG["ENDPOINT_TAILSCALE_NODE_ID"] = config.get("tailscale_node_id", "")
     observer.validate_gateway()
@@ -529,10 +523,7 @@ def firewall_enforcing(config, rules, baseline):
 
 
 def checks(config, policy, *, findings=None):
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("command_settings", Path(__file__).with_name("agent.py"))
-    observer = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(observer)
+    observer = sibling("agent.py")
     commands_ok, commands = observer.user_command_settings(config["profile"])
     # 계정 사용자 환경의 CODEX_HOME·CLAUDE_CONFIG_DIR는 하네스를 위 검사가 읽지 않는 설정 폴더로 보낸다.
     # 값은 읽지 않고(보고 금지) 존재만 보며, 고정 표기로만 보고한다. 읽기 실패는 모두 실패(fail closed).
@@ -616,11 +607,30 @@ def host_report(config):
 
 # -- named pipe (header broker) ----------------------------------------------------
 
-def kit_access():
-    spec = importlib.util.spec_from_file_location("kit_access", Path(__file__).with_name("kit_access.py"))
+@functools.cache
+def sibling(name):
+    """A kit module, executed once per process: the service runs for days, and executing agent.py and kit_access.py
+    again every round grew it (on a Windows test PC about 0.14 MB a round)."""
+    spec = importlib.util.spec_from_file_location(Path(name).stem.replace("-", "_"), Path(__file__).with_name(name))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def kit_access():
+    return sibling("kit_access.py")
+
+
+def pipe_name(username):
+    return sibling("mcp_relay.py").pipe_name(username)
+
+
+def read_broker(username):
+    return sibling("mcp_relay.py").read_broker(username)
+
+
+def broker_header():
+    return sibling("mcp_relay.py").broker_header()
 
 
 def serve_pipe(config, cache, lock, source=False):
@@ -701,49 +711,14 @@ def serve_pipe(config, cache, lock, source=False):
             handle = waiting
 
 
-def read_broker(username):
-    """The service's one answer on its pipe, or None when the pipe cannot be reached (service stopped or restarting)."""
-    for _ in range(20):
-        try:
-            # os.open, not open(): the buffered file object's setup fails on a pipe with EINVAL.
-            descriptor = os.open(pipe_name(username), os.O_RDONLY | os.O_BINARY)
-        except OSError:  # busy, or the service is restarting
-            time.sleep(0.1)
-            continue
-        data = b""
-        try:
-            # One small answer, then the broker disconnects (reported as EINVAL/EPIPE, not EOF).
-            while chunk := os.read(descriptor, 8192):
-                data += chunk
-        except OSError:
-            pass
-        finally:
-            os.close(descriptor)
-        try:
-            return json.loads(data)
-        except ValueError:
-            continue
-    return None
-
-
-def broker_header():
-    import getpass
-    response = read_broker(getpass.getuser())
-    if not isinstance(response, dict) or set(response) != {"Authorization"}:
-        # 헤더가 없으면 하네스가 OAuth 인증 대기로 표시·캐시해 복구 뒤에도 연결하지 않는다.
-        # 게이트웨이가 거부하는 고정 값이면 연결 실패로만 남아 다음 연결에서 다시 시도된다.
-        print("관리형 연결 불가: 엔드포인트 활성화·정책 연결이 필요합니다", file=sys.stderr)
-        response = {"Authorization": "Bearer endpoint-not-active"}
-    return response
-
-
 def header(args):
     print(json.dumps(broker_header()))
 
 
 def bridge(args):
     """A local MCP server for AI clients without a header command; the relay adds the device token."""
-    return kit_access().bridge(args.url, broker_header, args.ca)
+    relay = sibling("mcp_relay.py")
+    return relay.bridge(args.url, relay.broker_header, args.ca)
 
 
 # -- commands ---------------------------------------------------------------------
@@ -951,11 +926,14 @@ def enroll(args):
     if not protected([Path(sys.executable), Path(sys.executable).parent]):
         raise ValueError("보호된 설치 경로의 실행 파일이 필요합니다. 설치 마법사에서 다시 시도하세요")
     helper = f'"{python}" -I -S "{PROGRAMS / "managed-windows.py"}" header'
+    # The relay AI clients without a header command start once per approved server: its own small file.
+    relay = f'"{python}" -I -S "{PROGRAMS / "mcp_relay.py"}"'
     bundle["device_key"] = secrets.token_urlsafe(32)
     try:
         enrolled = request(bundle, "/oauth/device-enroll", {
             "enrollment_token": bundle["enrollment_token"], "device_key": bundle["device_key"], "hostname": socket.gethostname(),
             "platform": "windows", "local_username": args.user, "local_sid": person["sid"], "helper_command": helper,
+            "relay_command": relay,
             "mode": "isolated" if isolated else "simple"}, credential=False)
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403, 409, 410):
@@ -1004,7 +982,8 @@ def install(args):
     companion, source_person = registration["companion"], registration["source_person"]
     python = PROGRAMS / "python" / "python.exe"
     lock_down(PROGRAMS)
-    for name in ("managed-windows.py", "agent.py", "os-observer-windows.py", "offline_buffer.py", "windows_status.py", "kit_screen.py", "kit_access.py"):
+    for name in ("managed-windows.py", "agent.py", "os-observer-windows.py", "offline_buffer.py", "windows_status.py", "kit_screen.py", "kit_access.py",
+                 "mcp_relay.py"):
         source = Path(__file__).parent / name
         if source.resolve() != (PROGRAMS / name).resolve():
             write_file(PROGRAMS / name, source.read_text(encoding="utf-8"))
@@ -1244,11 +1223,7 @@ def serve(args):
             except (OSError, KeyError, ValueError, IndexError):
                 pass  # informational; never holds back the heartbeat
             try:
-                import importlib.util
-                spec = importlib.util.spec_from_file_location("probe", Path(__file__).with_name("agent.py"))
-                probe = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(probe)
-                beat["network_quality"] = probe.measure_gateway(config["gateway_url"], context=verify_transport(config))
+                beat["network_quality"] = sibling("agent.py").measure_gateway(config["gateway_url"], context=verify_transport(config))
             except (OSError, KeyError, ValueError):
                 pass  # a failed measurement is simply absent
             try:
@@ -1415,10 +1390,7 @@ def probe(args):
     """The tray's 연결 확인, as the signed-in employee (never elevated): ① a model answer from their own harness,
     ② the tool count and ③ one approved server's initialize, with the header their harness gets."""
     import getpass
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("probe_observer", Path(__file__).with_name("agent.py"))
-    observer = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(observer)
+    observer = sibling("agent.py")
     settings = json.loads(Path(args.settings).read_text(encoding="utf-8"))
     status = json.loads(Path(settings["status_path"]).read_text(encoding="utf-8"))
     servers = status.get("servers") or []

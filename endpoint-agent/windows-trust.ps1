@@ -130,7 +130,7 @@ function Get-EndpointApprovedKit {
     Assert-EndpointProtectedPath $approvalPath
     $approval = Get-Content -LiteralPath $approvalPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $required = @('install.cmd', 'setup.ps1', 'windows-common.ps1', 'windows-worker.ps1', 'windows-trust.ps1', 'tray.ps1',
-        'runtime-check.py', 'windows_status.py', 'kit_screen.py', 'kit_access.py', 'install.py', 'install-windows.ps1', 'managed-windows.py',
+        'runtime-check.py', 'windows_status.py', 'kit_screen.py', 'kit_access.py', 'mcp_relay.py', 'install.py', 'install-windows.ps1', 'managed-windows.py',
         'agent.py', 'os-observer-windows.py', 'offline_buffer.py', 'local-runner.py', 'stdio_source.py', 'stdio_windows.py', 'pip.zip', 'python.zip', 'windows-python.json')
     $names = @($approval.files.PSObject.Properties.Name)
     $caFiles = @('root.crt', 'root.sha256', 'mcpgw_pc.py')

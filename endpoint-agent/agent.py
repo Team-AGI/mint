@@ -456,7 +456,8 @@ def describe(name: str, config: dict) -> dict | None:
         if isinstance(command, list):  # OpenCode: "command": ["npx", "-y", "server"]
             command, args = (command or [""])[0], [*command[1:], *args]
         # The kit's own relay for Cursor, Copilot, OpenCode and Grok: it reaches the Gateway route after --url.
-        if "--url" in args and args.index("--url") + 1 < len(args) and (str(command).endswith("mcp-bridge") or "bridge" in args):
+        if "--url" in args and args.index("--url") + 1 < len(args) and (
+                str(command).endswith("mcp-bridge") or "bridge" in args or any(str(a).endswith("mcp_relay.py") for a in args)):
             return {"server_label": name, "transport": "streamable-http",
                     "endpoint_ref": safe_endpoint_ref(str(args[args.index("--url") + 1]))}
         return {

@@ -1145,6 +1145,7 @@ async def set_endpoint_settings(actor: str, auto_activate: bool) -> dict:
 async def consume_enrollment(raw: str, key: str, hostname: str, username: str, uid: int | None, *,
                              platform: str = "linux", local_sid: str | None = None,
                              helper_command: str | None = None, machine_id: str | None = None,
+                             relay_command: str | None = None,
                              mode: str = "isolated") -> dict:
     endpoint_id = "managed-" + str(uuid.uuid4())
     async with db.transaction() as connection:
@@ -1181,6 +1182,8 @@ async def consume_enrollment(raw: str, key: str, hostname: str, username: str, u
             inherited = None if held else earlier[0]
         detail = ({"local_sid": local_sid, "helper_command": helper_command} if platform == "windows"
                   else {"managed_platform": "macos"} if platform == "macos" else {})
+        if relay_command and platform == "windows":
+            detail["relay_command"] = relay_command
         detail["mode"] = mode
         if machine_id:
             detail["machine_id"] = machine_id
@@ -1377,7 +1380,9 @@ async def managed_policy(device: dict, *, connection=None) -> dict:
 
     def bridge_command(url: str) -> list | None:
         """The kit's stdio relay for one route: AI clients that take no header command start it as a local server."""
-        if windows:
+        if windows and detail.get("relay_command"):
+            args = [a or b for a, b in re.findall(r'"([^"]*)"|(\S+)', detail["relay_command"])]
+        elif windows:
             args = [a or b for a, b in re.findall(r'"([^"]*)"|(\S+)', helper or "")]
             if not args or args[-1] != "header":
                 return None
