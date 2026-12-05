@@ -9,7 +9,7 @@
 
 - **GitHub Copilot, OpenCode, Cursor, Grok Build 지원(간편 모드 Windows·Linux)** — 이 클라이언트들은 Claude Code·Codex처럼 매 요청 인증 헤더를 명령으로 받지 못하므로, 키트가 로컬 중계(`mcp-bridge`, Windows는 `managed-windows.py bridge`)를 둡니다. 클라이언트는 중계를 로컬 MCP 서버로 실행하고, 중계는 키트 서비스에서 장치 토큰을 받아(2분마다 갱신, 401이면 한 번 다시 받음) 게이트웨이의 서버 경로로 JSON-RPC를 그대로 전달합니다. 승인 대기처럼 오래 걸리는 호출이 다른 호출을 막지 않도록 요청마다 따로 처리합니다. 게이트웨이는 PC 정책의 `client_files`에 클라이언트별 설정을 내려 주고(이전 키트는 이 항목을 무시), 새 키트는 하트비트마다 적용합니다.
   - GitHub Copilot: 사용자 `~/.copilot/mcp-config.json`에 승인 서버를 중계로 등록하고, 관리형 설정(`/etc/github-copilot/managed-settings.json`, `%ProgramFiles%\GitHubCopilot\managed-settings.json`)의 `allowedMcpServers`에 그 중계 명령만 넣어 다른 서버를 막습니다.
-  - OpenCode: 시스템 설정(`/etc/opencode/opencode.json`, `%ProgramData%\opencode\opencode.json`)에 승인 서버를 넣고 `mcp.use` 정책으로 다른 서버 이름을 막습니다. 시스템 설정은 사용자·프로젝트 설정보다 우선합니다.
+  - OpenCode: 시스템 설정(`/etc/opencode/opencode.json`, `%ProgramData%\opencode\opencode.json`)에 승인 서버를 넣고 도구 패턴(`tools`: 모든 서버 도구 끔, 승인 서버 도구만 켬)으로 다른 서버의 도구를 막습니다. 시스템 설정은 사용자·프로젝트 설정보다 우선하므로 사용자가 같은 패턴을 켜도 막힙니다(OpenCode 1.19.6 실측). `mcp.use` 정책도 함께 넣어 두지만 1.19.6에서는 사용자 서버를 막지 못했습니다.
   - Cursor, Grok Build: 사용자 `~/.cursor/mcp.json`에 승인 서버를 중계로 등록합니다(Grok Build도 이 파일을 읽음). 로컬 파일로는 다른 서버를 막을 수 없어 미등록 MCP로 탐지·경보하며, 차단은 각 제품의 팀 관리 기능에서 설정합니다.
   - 직원이 쓰던 `mcp.json`의 다른 항목은 그대로 두고 키트의 중계 항목만 교체합니다. 클라이언트 폴더가 없으면 쓰지 않고, 링크·정션을 따라가지 않으며, 키트를 제거하면 중계 항목과 키트가 쓴 시스템 파일을 지웁니다. 미등록 MCP 탐지는 중계 항목을 게이트웨이 경로로 보고 Copilot·Grok Build 설정 파일도 읽습니다.
   - 격리 계정 모드와 macOS는 아직 Claude Code·Codex만 지원합니다.
