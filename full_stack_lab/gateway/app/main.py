@@ -1373,6 +1373,21 @@ async def registry_server_audience(server_id: str, request: ServerAudience,
         raise HTTPException(422, str(exc)) from exc
 
 
+class ServerExtension(StrictModel):
+    days: int
+    reason: str = Field(min_length=10, max_length=500)
+
+
+@app.post("/api/registry/servers/{server_id}/extend")
+async def registry_extend(server_id: str, request: ServerExtension, user: dict = Depends(admin_caller)) -> dict:
+    try:
+        return await core.extend_approval(server_id, user["principal"], request.days, request.reason)
+    except LookupError as exc:
+        raise HTTPException(404, "Console에서 등록한 서버가 아닙니다.") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @app.delete("/api/registry/servers/{server_id}")
 async def registry_deregister(server_id: str, user: dict = Depends(admin_caller)) -> dict:
     try:

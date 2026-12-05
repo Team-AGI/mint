@@ -1558,6 +1558,52 @@ async def renew_approvals(now: datetime | None = None) -> list[dict]:
     return renewed
 
 
+EXTEND_DAYS = (30, 90, 180)
+
+
+async def extend_approval(server_id: str, actor: str, days: int, reason: str, now: datetime | None = None) -> dict:
+    """An administrator extends a Console registration's use approval, also after it lapsed. The server must be operating
+    with no tool change waiting for review and no critical vulnerability; the supplier's support end and the risk-tier grace
+    still cap the date, as for the automatic renewal. A provisional registration is made formal from its request instead."""
+    if days not in EXTEND_DAYS:
+        raise ValueError("연장 기간은 30일, 90일, 180일 중에서 고르세요.")
+    reason = (reason or "").strip()
+    if len(reason) < 10:
+        raise ValueError("연장 사유를 10자 이상 적으세요.")
+    now = now or datetime.now(UTC)
+    async with REGISTER_LOCK:
+        doc = registry.runtime()
+        spec = doc["servers"].get(server_id)
+        if not spec or not spec.get("valid_until") or not spec.get("registered_at"):
+            raise LookupError(server_id)
+        if spec.get("provisional"):
+            raise ValueError("선허용 등록은 도입 신청에서 정식 승인으로 사용 기한을 정합니다.")
+        server = await db.fetch_one("SELECT status, lifecycle FROM mcp_servers WHERE id=%s", (server_id,))
+        if not server or (server["lifecycle"] or "OPERATING") != "OPERATING":
+            raise ValueError("운영 중인 서버만 사용 기한을 연장할 수 있습니다.")
+        if server["status"] == "DRIFT":
+            raise ValueError("도구 정의가 바뀌었습니다. 변경 검토를 먼저 마치세요.")
+        tools = await db.fetch_all("SELECT name FROM mcp_tools WHERE server_id=%s AND enabled", (server_id,))
+        contracts = [await _contract(server_id, row["name"]) for row in tools]
+        if any(c.get("critical_vulnerabilities") for c in contracts):
+            raise ValueError("치명적 취약점이 있는 서버는 연장할 수 없습니다. MCP 서버 › 취약점 영향에서 먼저 조치하세요.")
+        until = datetime.fromisoformat(spec["valid_until"])
+        support_end = (spec.get("supplier_assurance") or {}).get("support_end")
+        proposed = risk_tier.cap_until(supplier_assurance.renewal_until(max(until, now), days, support_end), spec,
+                                       doc.get("risk_tier_grace_started_at"))
+        if proposed <= until:
+            raise ValueError("공급자 지원 종료일이나 위험 등급 유예 기한 때문에 더 연장할 수 없습니다.")
+        spec["valid_until"] = proposed.isoformat(timespec="seconds")
+        doc["history"].append({"type": "approval-extended", "server_id": server_id, "actor": actor, "at": now.isoformat(timespec="seconds"),
+                               "from": until.isoformat(timespec="seconds"), "valid_until": spec["valid_until"], "days": days})
+        registry.save_runtime(doc)
+        await registry.sync()
+    await review.record_event("server-extend", "approved", "server", server_id, actor, reason=reason,
+                              scope={"server": server_id, "from": until.isoformat(timespec="seconds"), "deadline": spec["valid_until"],
+                                     "days": days, "lapsed": until <= now})
+    return {"server_id": server_id, "from": until.isoformat(timespec="seconds"), "valid_until": spec["valid_until"]}
+
+
 async def apply_risk_grace(now: datetime | None = None) -> list[dict]:
     """Approvals without a stated risk input are assumed to be the highest tier. They stay valid for
     the grace period counted from the first run of this check, then lapse into re-approval through the

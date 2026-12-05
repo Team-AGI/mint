@@ -221,7 +221,7 @@ const REVIEW_KIND = {
   "risk-lapse": "위험 수용 만료", "intake-reject": "거부", "intake-hold": "보류", "provenance-mismatch": "보류",
   "server-register": "게이트웨이 등록", "tool-scope-review": "범위 심사", "tool-block": "도구 차단", "tool-unblock": "도구 차단 해제", "tool-confirm-on": "본인 확인 켜기", "tool-confirm-off": "본인 확인 끄기", "tool-window-volume": "시간창 한도 변경", "residency-review": "처리 위치 검토", "intake-cosign": "1차 승인", "risk-input": "영향평가 입력", "intake-preapproval": "사전 승인", "provisional-settings": "선허용 설정",
   "tool-sunset": "자동 비활성", "tool-sunset-extension": "이용 기간 연장", "tool-sunset-review": "도구 재심사",
-  "tool-sunset-check": "이용 상태 확인", "policy-exception": "시한부 예외", "tool-approval-extension": "승인 기간 연장",
+  "tool-sunset-check": "이용 상태 확인", "policy-exception": "시한부 예외", "server-extend": "사용 기한 연장", "tool-approval-extension": "승인 기간 연장",
   "auto-suspend-count-failed": "자동 중지 집계 실패",
   "alert-ack": "경보 확인", "baseline-adopted": "승인 기준 채택", "baseline-reapprove": "변경 승인", "intake-source-publish": "소스 재배포",
   "intake-one-click": "도입 승인",
@@ -1762,6 +1762,7 @@ async function showServer(id) {
     ${reviewable && s.status === "DRIFT" ? html`<button class="btn sm primary" type="button" data-act="revision-review" data-id="${s.id}" data-name="${s.display_name}">변경 검토</button>` : ""}
     ${s.status === "DRIFT" && (s.status_reason || "").startsWith("승인 기준과 다름") ? html`<button class="btn sm primary" data-act="approve-baseline" data-id="${s.id}">변경 승인</button>` : ""}
     ${registration && tools.some((t) => registration.tools?.[t.name] && !registration.tool_reviews?.[t.name]) ? html`<button class="btn sm primary" type="button" data-act="tool-scope" data-id="${s.id}">범위 심사</button>` : ""}
+    ${registration?.intake_id && s.lifecycle === "OPERATING" && !registration.provisional ? html`<button class="btn sm${(daysLeft(registration.valid_until) ?? 99) <= 14 ? " primary" : ""}" type="button" data-act="server-extend" data-id="${s.id}" data-name="${s.display_name}" data-until="${registration.valid_until}">기한 연장</button>` : ""}
     ${s.lifecycle === "OPERATING" ? (s.status === "DISABLED" ? html`<button class="btn sm" type="button" data-act="server-resume" data-id="${s.id}" data-name="${s.display_name}">재개</button>`
       : html`<button class="btn sm danger" type="button" data-act="server-suspend" data-id="${s.id}" data-name="${s.display_name}">긴급 중지</button>`) : ""}`;
   const more = html`${s.lifecycle !== "RETIRED" ? html`<button type="button" data-act="server-check" data-id="${s.id}">연결 확인</button>` : ""}
@@ -4899,6 +4900,15 @@ const ACTIONS = {
     closeDrawer(); toast("PC를 격리했습니다."); reload();
   },
   "shadow-group": (el) => showShadowGroup(Number(el.dataset.index)),
+  async "server-extend"(el) {
+    const fd = await ask({ title: `사용 기한 연장 · ${el.dataset.name}`, confirm: "연장", fields: html`${kv([["현재 기한", when(el.dataset.until)]])}
+      <label>연장 기간<select name="days">${[30, 90, 180].map((d) => html`<option value="${d}" ${d === 90 ? raw("selected") : ""}>${d}일</option>`)}</select></label>
+      <label>연장 사유<textarea name="reason" required minlength="10" maxlength="500" placeholder="계속 쓰는 이유와 확인한 내용을 적으세요."></textarea></label>` });
+    if (!fd) return;
+    const result = await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/extend`, { method: "POST",
+      body: { days: Number(fd.get("days")), reason: String(fd.get("reason")).trim() } });
+    closeDrawer(); toast(`사용 기한을 ${when(result.valid_until)}까지 연장했습니다.`); reload(); refreshBadges();
+  },
   async "server-audience"(el) {
     const s = registry?.servers.find((row) => row.id === el.dataset.id);
     if (!s) return;

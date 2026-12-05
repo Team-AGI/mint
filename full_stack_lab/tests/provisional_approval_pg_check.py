@@ -244,11 +244,40 @@ async def main() -> int:
                 patch.object(core, "_contract", AsyncMock(return_value=contract)):
             skipped = await core.renew_approvals(now=until - timedelta(hours=2))
             CHECKS.ok("자동 연장에서 제외", skipped == [] and registry.runtime()["servers"][server_id]["valid_until"] == server_spec["valid_until"])
+            try:
+                await core.extend_approval(server_id, "admin-late", 30, "선허용 중인 서버를 연장 시도")
+                provisional_refused = False
+            except ValueError:
+                provisional_refused = True
+            CHECKS.ok("연장: 선허용 등록은 관리자 연장도 거절(정식 승인으로)", provisional_refused)
             doc = registry.runtime()
             mark = doc["servers"][server_id].pop("provisional")
             registry.save_runtime(doc)
             extended = await core.renew_approvals(now=until - timedelta(hours=2))
             CHECKS.ok("대조: 표시가 없으면 같은 등록은 연장됨(시험이 연장 경로를 실제로 지남)", len(extended) == 1, extended=len(extended))
+            # An administrator's extension: by the chosen days from the later of the deadline and now, with a recorded reason.
+            before = datetime.fromisoformat(registry.runtime()["servers"][server_id]["valid_until"])
+            refused = []
+            for days, reason in ((45, "사유를 충분히 길게 적었습니다"), (30, "짧음")):
+                try:
+                    await core.extend_approval(server_id, "admin-late", days, reason)
+                except ValueError:
+                    refused.append(days)
+            CHECKS.ok("연장: 정해진 기간·10자 이상 사유만 받음", refused == [45, 30], refused=refused)
+            done = await core.extend_approval(server_id, "admin-late", 90, "다음 분기 업무에도 계속 사용합니다")
+            after = datetime.fromisoformat(registry.runtime()["servers"][server_id]["valid_until"])
+            event = await db.fetch_one("SELECT actor, reason, scope FROM approval_events WHERE kind='server-extend' AND target_id=%s ORDER BY id DESC LIMIT 1", (server_id,))
+            CHECKS.ok("연장: 기한이 90일 늘고 승인 기록에 사유·전후 기한", abs((after - before - timedelta(days=90)).total_seconds()) < 2
+                      and done["valid_until"][:19] == after.isoformat()[:19] and event and event["actor"] == "admin-late"
+                      and event["reason"] == "다음 분기 업무에도 계속 사용합니다" and event["scope"]["days"] == 90, done=done, event=event)
+            await db.execute("UPDATE mcp_servers SET status='DRIFT' WHERE id=%s", (server_id,))
+            try:
+                await core.extend_approval(server_id, "admin-late", 30, "정의가 바뀐 채로 연장 시도")
+                drift_refused = False
+            except ValueError:
+                drift_refused = True
+            await db.execute("UPDATE mcp_servers SET status='READY' WHERE id=%s", (server_id,))
+            CHECKS.ok("연장: 도구 정의 변경 검토 전에는 거절", drift_refused)
             doc = registry.runtime()
             doc["servers"][server_id]["provisional"] = mark
             doc["servers"][server_id]["valid_until"] = server_spec["valid_until"]
