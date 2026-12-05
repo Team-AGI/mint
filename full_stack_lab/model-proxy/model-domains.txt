@@ -3,3 +3,14 @@
 (^|\.)anthropic\.com$
 (^|\.)claude\.ai$
 (^|\.)claude\.com$
+(^|\.)deepseek\.com$
+(^|\.)x\.ai$
+(^|\.)grok\.com$
+(^|\.)githubcopilot\.com$
+^api\.github\.com$
+^github\.com$
+^copilot-proxy\.githubusercontent\.com$
+(^|\.)opencode\.ai$
+^models\.dev$
+(^|\.)cursor\.sh$
+(^|\.)cursor\.com$

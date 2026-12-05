@@ -1004,3 +1004,169 @@ def serve_ui(address, status_lines, check, open_browser=True, idle=1800):
     finally:
         server.shutdown()
     return 0
+
+
+# ── stdio MCP relay for AI clients other than Claude Code and Codex ────────────────────────────────────────
+# Cursor, Copilot, OpenCode and the like take a static header or a local command, not a header command per
+# request. They run this relay as a local MCP server; it adds the device-bound token (refreshed before it
+# expires) and forwards every JSON-RPC message to one Gateway route, so the call is decided like any other.
+BRIDGE_TOKEN_SECONDS = 120
+BRIDGE_TIMEOUT = 600  # above the approval hold (120 s) and the longest tool timeout a managed harness gets
+
+
+def bridge(url, authorization, cafile=None, stdin=None, stdout=None):
+    """Relay newline-delimited JSON-RPC between stdin/stdout and the Gateway's Streamable HTTP route `url`.
+    `authorization()` returns {"Authorization": "Bearer ..."} from the kit service."""
+    import sys
+    stdin, stdout = stdin or sys.stdin.buffer, stdout or sys.stdout.buffer
+    context = ssl.create_default_context(cafile=cafile) if cafile and Path(cafile).is_file() else ssl.create_default_context()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+    state = {"session": None, "protocol": None, "token": None, "at": 0.0}
+    lock, out = threading.Lock(), threading.Lock()
+
+    def headers(fresh=False):
+        with lock:
+            if fresh or not state["token"] or time.monotonic() - state["at"] > BRIDGE_TOKEN_SECONDS:
+                state["token"], state["at"] = authorization()["Authorization"], time.monotonic()
+            h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                 "Authorization": state["token"]}
+            if state["session"]:
+                h["Mcp-Session-Id"] = state["session"]
+            if state["protocol"]:
+                h["MCP-Protocol-Version"] = state["protocol"]
+            return h
+
+    def emit(message):
+        with out:
+            stdout.write(json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n")
+            stdout.flush()
+
+    def deliver(message, response):
+        if message.get("method") == "initialize":
+            session = response.headers.get("Mcp-Session-Id")
+            with lock:
+                state["session"] = session or state["session"]
+        kind = (response.headers.get("Content-Type") or "").split(";")[0].strip()
+        if kind == "text/event-stream":
+            data = []
+            for raw in response:
+                line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                if line.startswith("data:"):
+                    data.append(line[5:].lstrip())
+                elif not line and data:
+                    received(json.loads("\n".join(data)), message)
+                    data = []
+            if data:
+                received(json.loads("\n".join(data)), message)
+            return
+        body = response.read()
+        if body.strip():
+            document = json.loads(body)
+            for item in document if isinstance(document, list) else [document]:
+                received(item, message)
+
+    def received(item, message):
+        if message.get("method") == "initialize" and isinstance(item.get("result"), dict):
+            with lock:
+                state["protocol"] = item["result"].get("protocolVersion") or state["protocol"]
+        emit(item)
+
+    def handle(message):
+        request_id = message.get("id")
+        for attempt in (0, 1):
+            data = json.dumps(message).encode("utf-8")
+            try:
+                with opener.open(urllib.request.Request(url, data=data, headers=headers(fresh=attempt == 1), method="POST"),
+                                 timeout=BRIDGE_TIMEOUT) as response:
+                    deliver(message, response)
+                return
+            except urllib.error.HTTPError as exc:
+                if exc.code == 401 and attempt == 0:
+                    continue
+                if exc.code == 404 and state["session"]:
+                    with lock:
+                        state["session"] = None
+                text = f"MINT 게이트웨이가 요청을 거부했습니다 (HTTP {exc.code})"
+            except (OSError, ValueError, KeyError) as exc:
+                text = f"MINT 게이트웨이에 연결하지 못했습니다 ({type(exc).__name__})"
+            if request_id is not None:
+                emit({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": text}})
+            return
+
+    workers = []
+    for raw in iter(stdin.readline, b""):
+        if not raw.strip():
+            continue
+        try:
+            message = json.loads(raw)
+        except ValueError:
+            emit({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON이 아닌 입력"}})
+            continue
+        if not isinstance(message, dict):
+            emit({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "메시지 하나씩 보내야 합니다"}})
+            continue
+        # initialize sets the session the rest depend on, so it finishes before anything else is sent.
+        if message.get("method") == "initialize":
+            handle(message)
+            continue
+        worker = threading.Thread(target=handle, args=(message,), daemon=True)
+        worker.start()
+        workers.append(worker)
+        workers = [w for w in workers if w.is_alive()]
+    for worker in workers:
+        worker.join(BRIDGE_TIMEOUT)
+    return 0
+
+
+# ── AI client settings: the relay servers the Gateway renders for each client ────────────────────────────────
+# System files (Copilot's managed settings, OpenCode's system config) are the kit's alone. The employee's own
+# mcp.json files keep the employee's entries; only the kit's relay entries are replaced (the employee's others
+# are reported as unregistered MCP). A client folder that does not exist means the client is not installed there.
+CLIENT_USER_FILES = {"copilot-mcp-config.json": (".copilot", "mcp-config.json"), "cursor-mcp.json": (".cursor", "mcp.json")}
+
+
+def relay_entry(entry):
+    """An mcpServers entry that starts the kit's relay (Linux mcp-bridge, Windows managed-windows.py bridge)."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("args"), list):
+        return False
+    return "--url" in entry["args"] and (str(entry.get("command", "")).endswith("mcp-bridge") or "bridge" in entry["args"])
+
+
+def relay_url(entry):
+    args = entry.get("args") or []
+    return args[args.index("--url") + 1] if relay_entry(entry) and args.index("--url") + 1 < len(args) else None
+
+
+def client_servers_json(current, rendered):
+    """The employee's mcp.json with the kit's relay entries replaced by `rendered`'s; None leaves the file alone."""
+    try:
+        document = json.loads(current) if current.strip() else {}
+        desired = json.loads(rendered).get("mcpServers") or {}
+    except ValueError:
+        return None
+    if not isinstance(document, dict):
+        return None
+    servers = document.get("mcpServers") if isinstance(document.get("mcpServers"), dict) else {}
+    document["mcpServers"] = {**{k: v for k, v in servers.items() if not relay_entry(v) and k not in desired}, **desired}
+    return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+
+
+def apply_client_files(files, home, system, write_system, read_user, write_user):
+    """Write what changed; returns the names written. Missing client folders are skipped."""
+    done = []
+    for name, target in system.items():
+        if name in files and (not target.is_file() or target.read_text(encoding="utf-8") != files[name]):
+            write_system(target, files[name])
+            done.append(name)
+    for name, (folder, file) in CLIENT_USER_FILES.items():
+        if name not in files or not (Path(home) / folder).is_dir():
+            continue
+        path = Path(home) / folder / file
+        current = read_user(path)
+        if current is None:
+            continue
+        merged = client_servers_json(current, files[name])
+        if merged is not None and merged != current:
+            write_user(path, merged)
+            done.append(name)
+    return done

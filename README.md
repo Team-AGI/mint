@@ -22,7 +22,7 @@ MINT는 기업의 AI 에이전트가 쓰는 MCP 서버를 도입부터 폐기까
 MINT는 기능마다 충족하는 정책을 대장으로 관리하므로, 보안 담당자는 조직 정책 90개 중 제품이 자동으로 집행하는 정책과 별도 조치가 필요한 정책을 구분해 볼 수 있습니다.
 MCP 서버마다 적용 정책의 충족 상태는 점검표와 점수로 확인합니다.
 
-지원하는 AI 코딩 에이전트는 Claude Code와 Codex CLI입니다.
+지원하는 AI 클라이언트는 Claude Code, Codex, GitHub Copilot, OpenCode, Cursor, Grok Build이며, DeepSeek 등 다른 모델도 이 클라이언트에서 골라 쓸 수 있습니다.
 
 <p align="center">
   <img src="assets/architecture.png" alt="MINT 단독형 구성도" width="100%">
@@ -113,11 +113,17 @@ MCP 서버 이용을 끝낼 때는 MCP 서버의 종료·폐기 탭에서 해당
 
 ## 지원 환경
 
-| AI 코딩 에이전트 | 지원 여부 |
-| --- | --- |
-| Claude Code | 지원 |
-| Codex CLI | 지원 (Codex 데스크톱 앱도 같은 관리형 설정을 따름) |
-| Claude 데스크톱 앱 | 게이트웨이 서버는 제공하지 않음. Windows에서는 직접 추가한 로컬 MCP와 데스크톱 확장을 막음 |
+| AI 클라이언트 | 승인 MCP 배포 | 승인 외 MCP |
+| --- | --- | --- |
+| Claude Code | 관리형 설정 | 관리형 설정으로 차단 |
+| Codex (CLI, 데스크톱 앱) | 관리형 설정 | 관리형 설정으로 차단 |
+| GitHub Copilot (Copilot CLI, VS Code) | 사용자 설정 `~/.copilot/mcp-config.json`에 키트 중계로 등록 | Copilot 관리형 설정의 허용 목록으로 차단 |
+| OpenCode | 시스템 설정(`/etc/opencode`, `%ProgramData%\opencode`) | 시스템 설정의 정책으로 차단 |
+| Cursor, Grok Build | 사용자 설정 `~/.cursor/mcp.json`에 키트 중계로 등록(Grok Build도 이 파일을 읽음) | 미등록 MCP로 탐지하고 경보. 차단은 Cursor·Grok Build의 팀 관리 기능에서 설정 |
+| Claude 데스크톱 앱 | 제공하지 않음 | Windows에서 직접 추가한 로컬 MCP와 데스크톱 확장을 막음 |
+
+GitHub Copilot, OpenCode, Cursor, Grok Build는 간편 모드로 설치한 Windows·Linux PC에서 쓸 수 있고, 키트를 새 판으로 설치해야 합니다. 이 클라이언트들은 게이트웨이 인증 토큰을 스스로 갱신하지 못하므로, 키트가 PC에 둔 로컬 중계(`mcp-bridge`)가 장치 토큰을 붙여 게이트웨이로 전달합니다.
+DeepSeek와 Grok 같은 모델은 위 클라이언트에서 모델로 골라 씁니다. 격리 계정 모드 PC의 모델 프록시는 `api.deepseek.com`, `x.ai`, `grok.com`, GitHub Copilot, OpenCode, Cursor의 모델 주소도 허용합니다.
 
 | 직원 PC 운영체제 | 설치 방법 | 지원 여부 |
 | --- | --- | --- |

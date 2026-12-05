@@ -205,6 +205,52 @@ def apply_policy(policy):
         target.chmod(0o644)
 
 
+CLIENT_SYSTEM = {"copilot-managed-settings.json": Path("/etc/github-copilot/managed-settings.json"),
+                 "opencode.json": Path("/etc/opencode/opencode.json")}
+
+
+def user_file(path, uid, text=None):
+    """Read (text None) or replace a file in the employee's own folder as root without following a link they placed:
+    the folder is opened O_NOFOLLOW and owned by them, the file is opened relative to it, and a new file is theirs."""
+    folder = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if os.fstat(folder).st_uid != uid:
+            return None
+        if text is None:
+            try:
+                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder)
+            except FileNotFoundError:
+                return ""
+            with os.fdopen(fd, encoding="utf-8") as handle:
+                return handle.read() if os.fstat(handle.fileno()).st_uid == uid else None
+        temporary = "." + path.name + "." + secrets.token_hex(4)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            os.fchown(handle.fileno(), uid, pwd.getpwuid(uid).pw_gid)
+        os.rename(temporary, path.name, src_dir_fd=folder, dst_dir_fd=folder)
+        return text
+    finally:
+        os.close(folder)
+
+
+def system_client_file(target, text):
+    target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    if not protected(target.parent) or target.is_symlink():
+        raise ValueError("AI 클라이언트 관리형 설정 경로가 보호되지 않았습니다")
+    private_write(target, text)
+    target.chmod(0o644)
+
+
+def apply_client_files(config, policy, files=None):
+    """Cursor, Grok Build, Copilot and OpenCode settings for the Gateway's relay; the names written."""
+    uid = pwd.getpwnam(config["username"]).pw_uid
+    access = load_module("kit_access", Path(__file__).with_name("kit_access.py"))
+    return access.apply_client_files(policy.get("client_files") or {} if files is None else files,
+                                     pwd.getpwuid(uid).pw_dir, CLIENT_SYSTEM, system_client_file,
+                                     lambda path: user_file(path, uid), lambda path, text: user_file(path, uid, text))
+
+
 def checks(config, policy, *, findings=None):
     uid, name = config["uid"], "mcpgw-" + config["username"]
     account = pwd.getpwnam(config["username"])
@@ -471,6 +517,10 @@ def write_helper(user):
     helper = folder / "header-helper"
     private_write(helper, f"#!/bin/sh\nexec /usr/bin/python3 -I -S {PROGRAMS}/managed-linux.py header --socket /run/mcpgw-{user}.sock\n")
     helper.chmod(0o755)
+    # AI clients without a header command (Cursor, Copilot, OpenCode, ...) start this as a local MCP server.
+    relay = folder / "mcp-bridge"
+    private_write(relay, f"#!/bin/sh\nexec /usr/bin/python3 -I -S {PROGRAMS}/managed-linux.py bridge --socket /run/mcpgw-{user}.sock \"$@\"\n")
+    relay.chmod(0o755)
 
 
 def redact_diagnostic(text, credentials=()):
@@ -1190,6 +1240,13 @@ def serve(args):
                 config["policy_hash"] = policy["policy_hash"]
                 private_write(args.config, json.dumps(config))
             previous = policy["policy_hash"]
+            if config.get("mode") == "simple":
+                try:
+                    written = apply_client_files(config, policy)
+                    if written:
+                        print(json.dumps({"client_settings": written}), flush=True)
+                except (OSError, ValueError) as exc:
+                    print(json.dumps({"client_settings": "failed", "error": type(exc).__name__}), flush=True)
             if known is not None and set(policy["servers"]) - known:
                 summary["added"] = {"servers": sorted(set(policy["servers"]) - known), "at": time.time()}
             known = set(policy["servers"])
@@ -1288,6 +1345,12 @@ def rollback(args):
         else:
             if config or (target.is_file() and ours(target.read_text(), "")):
                 target.unlink(missing_ok=True)
+    # AI client settings: the kit's relay entries leave the employee's files; system files go if they hold only the kit's.
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        apply_client_files({"username": args.user}, {}, {name: '{"mcpServers": {}}\n' for name in ("cursor-mcp.json", "copilot-mcp-config.json")})
+    for target in CLIENT_SYSTEM.values():
+        if target.is_file() and not target.is_symlink() and "mcp-bridge" in target.read_text(encoding="utf-8", errors="replace"):
+            target.unlink(missing_ok=True)
     Path(f"/run/mcpgw-{args.user}.sock").unlink(missing_ok=True)
     for suffix in ("json", "txt"):
         status_path(args.user, suffix).unlink(missing_ok=True)
@@ -1319,12 +1382,12 @@ def rollback(args):
 UNAVAILABLE = {"Authorization": "Bearer endpoint-not-active"}
 
 
-def header(args):
+def broker_header(path):
     reason = ""
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(8)
-            connection.connect(args.socket)
+            connection.connect(path)
             response = json.loads(connection.recv(8192))
         if set(response) != {"Authorization"}:
             # The service says why it has no token; the Gateway turns the suffix into the 401 line the employee sees .
@@ -1336,7 +1399,11 @@ def header(args):
         # 게이트웨이가 거부하는 고정 값이면 연결 실패로만 남아 다음 연결에서 다시 시도된다.
         print("관리형 연결 불가: " + str(exc), file=sys.stderr)
         response = {"Authorization": UNAVAILABLE["Authorization"] + ("." + reason if reason else "")}
-    print(json.dumps(response))
+    return response
+
+
+def header(args):
+    print(json.dumps(broker_header(args.socket)))
 
 
 def main():
@@ -1357,6 +1424,12 @@ def main():
     helper = commands.add_parser("header")
     helper.add_argument("--socket", required=True)
     helper.set_defaults(run=header)
+    relay = commands.add_parser("bridge")
+    relay.add_argument("--socket", required=True)
+    relay.add_argument("--url", required=True)
+    relay.add_argument("--ca")
+    relay.set_defaults(run=lambda a: load_module("kit_access", Path(__file__).with_name("kit_access.py")).bridge(
+        a.url, lambda: broker_header(a.socket), a.ca))
     # 직원이 치는 `mint`는 이 하위 명령이다. 도움말은 직원이 쓰는 옵션만 직원의 말로 보인다.
     access = load_module("kit_access", Path(__file__).with_name("kit_access.py"))
     access.korean_argparse()

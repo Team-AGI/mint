@@ -260,7 +260,8 @@ CONFIG_NAMES = {
     "settings.json",         # Gemini CLI ~/.gemini, /etc/gemini-cli; VS Code
     "mcp_config.json",       # Antigravity
     "opencode.json",
-    "config.toml",           # Codex ~/.codex
+    "mcp-config.json",       # GitHub Copilot ~/.copilot
+    "config.toml",           # Codex ~/.codex, Grok Build ~/.grok
     "managed_config.toml",   # Codex /etc/codex (IT-managed)
 }
 
@@ -373,7 +374,7 @@ def candidate_files() -> list[Path]:
             # 깊게 파고들면 node_modules 같은 곳의 JSON을 전부 읽게 된다.
             if len(path.relative_to(root).parts) > 4 or "node_modules" in path.parts:
                 continue
-            if path.suffix == ".toml" and path.name == "config.toml" and path.parent.name != ".codex":
+            if path.suffix == ".toml" and path.name == "config.toml" and path.parent.name not in (".codex", ".grok"):
                 continue
             if path.name in CONFIG_NAMES or path.parent.name in {".cursor", ".vscode", ".claude"}:
                 found.append(path)
@@ -454,6 +455,10 @@ def describe(name: str, config: dict) -> dict | None:
             args = [str(args)]
         if isinstance(command, list):  # OpenCode: "command": ["npx", "-y", "server"]
             command, args = (command or [""])[0], [*command[1:], *args]
+        # The kit's own relay for Cursor, Copilot, OpenCode and Grok: it reaches the Gateway route after --url.
+        if "--url" in args and args.index("--url") + 1 < len(args) and (str(command).endswith("mcp-bridge") or "bridge" in args):
+            return {"server_label": name, "transport": "streamable-http",
+                    "endpoint_ref": safe_endpoint_ref(str(args[args.index("--url") + 1]))}
         return {
             "server_label": name,
             "transport": "stdio",

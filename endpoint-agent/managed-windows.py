@@ -10,6 +10,7 @@ the account a short-lived token over a named pipe whose DACL admits only that ac
 This is not remote attestation against a compromised administrator.
 """
 import argparse
+import contextlib
 import ctypes
 import hashlib
 import ipaddress
@@ -295,6 +296,41 @@ def apply_policy(config, policy):
     if config.get("username") and folder.is_dir():
         write_file(folder / CODEX_BLOCK, files[CODEX_BLOCK])
     apply_desktop_policy()
+
+
+CLIENT_SYSTEM = {"copilot-managed-settings.json": PROGRAM_FILES / "GitHubCopilot" / "managed-settings.json",
+                 "opencode.json": PROGRAM_DATA / "opencode" / "opencode.json"}
+
+
+def reparse(path):
+    """A link or junction the employee could point at a system file; the service never writes through one."""
+    try:
+        return bool(os.lstat(path).st_file_attributes & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+    except FileNotFoundError:
+        return False
+
+
+def user_client_read(path):
+    if reparse(path.parent) or reparse(path):
+        return None
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def user_client_write(path, text):
+    if reparse(path.parent) or reparse(path):
+        raise ValueError("AI 클라이언트 설정 경로가 링크입니다")
+    write_file(path, text)
+
+
+def system_client_write(target, text):
+    lock_down(target.parent)
+    write_file(target, text)
+
+
+def apply_client_files(config, policy, files=None):
+    """Cursor, Grok Build, Copilot and OpenCode settings for the Gateway's relay; the names written."""
+    return kit_access().apply_client_files(policy.get("client_files") or {} if files is None else files, Path(config["profile"]),
+                                           CLIENT_SYSTEM, system_client_write, user_client_read, user_client_write)
 
 
 def apply_desktop_policy():
@@ -690,7 +726,7 @@ def read_broker(username):
     return None
 
 
-def header(args):
+def broker_header():
     import getpass
     response = read_broker(getpass.getuser())
     if not isinstance(response, dict) or set(response) != {"Authorization"}:
@@ -698,7 +734,16 @@ def header(args):
         # 게이트웨이가 거부하는 고정 값이면 연결 실패로만 남아 다음 연결에서 다시 시도된다.
         print("관리형 연결 불가: 엔드포인트 활성화·정책 연결이 필요합니다", file=sys.stderr)
         response = {"Authorization": "Bearer endpoint-not-active"}
-    print(json.dumps(response))
+    return response
+
+
+def header(args):
+    print(json.dumps(broker_header()))
+
+
+def bridge(args):
+    """A local MCP server for AI clients without a header command; the relay adds the device token."""
+    return kit_access().bridge(args.url, broker_header, args.ca)
 
 
 # -- commands ---------------------------------------------------------------------
@@ -1170,6 +1215,13 @@ def serve(args):
             previous = policy["policy_hash"]
             if config.get("mode") == "simple" and restore_codex_block(config, policy):
                 record({"codex_block": "restored"})
+            if config.get("mode") == "simple":
+                try:
+                    written = apply_client_files(config, policy)
+                    if written:
+                        record({"client_settings": written})
+                except (OSError, ValueError) as exc:
+                    record({"client_settings": "failed", "error": type(exc).__name__})
             try:
                 if apply_desktop_policy():
                     record({"claude_desktop_policy": "restored"})
@@ -1293,6 +1345,12 @@ def rollback(args):
             target.unlink()
     if path.exists():
         write_file(path, current)
+    # AI client settings: the kit's relay entries leave the employee's files; system files go if they hold only the kit's.
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        apply_client_files(config, {}, {name: '{"mcpServers": {}}\n' for name in ("cursor-mcp.json", "copilot-mcp-config.json")})
+    for target in CLIENT_SYSTEM.values():
+        if target.is_file() and not reparse(target) and "managed-windows.py" in target.read_text(encoding="utf-8", errors="replace"):
+            target.unlink()
     set_user_environment(config, {}, owned_only=not config_path.exists())
     launcher_folder = PROGRAMS / "launchers" / config["sid"]
     for name in ("root.crt", "claude.cmd", "codex.cmd"):
@@ -1441,6 +1499,10 @@ def main():
     service.add_argument("--config", type=Path, required=True)
     service.set_defaults(run=serve)
     commands.add_parser("header").set_defaults(run=header)
+    relay = commands.add_parser("bridge")
+    relay.add_argument("--url", required=True)
+    relay.add_argument("--ca")
+    relay.set_defaults(run=bridge)
     sources = commands.add_parser("sources")
     sources.add_argument("--settings", type=Path, required=True)
     sources.add_argument("--server")

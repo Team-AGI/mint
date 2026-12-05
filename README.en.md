@@ -22,7 +22,7 @@ Every decision and record carries the number and title of the security policy be
 Because MINT keeps a ledger of which policies each feature fulfils, security teams can tell which of the organization's 90 policies the product enforces on its own and which need measures outside the product.
 For each MCP server, a checklist and a score show how the applicable policies are being met.
 
-MINT supports the Claude Code and Codex CLI AI coding agents.
+MINT supports the Claude Code, Codex, GitHub Copilot, OpenCode, Cursor and Grok Build AI clients; models such as DeepSeek can be chosen inside these clients.
 
 <p align="center">
   <img src="assets/architecture.png" alt="MINT standalone architecture" width="100%">
@@ -113,11 +113,17 @@ The console screens are shown in [Screen tour](docs/user-guide/screenshots.md).
 
 ## Supported environments
 
-| AI coding agent | Support |
-| --- | --- |
-| Claude Code | Supported |
-| Codex CLI | Supported (the Codex desktop app follows the same managed settings) |
-| Claude desktop app | Gateway servers are not provided. On Windows, local MCP servers added directly and desktop extensions are blocked |
+| AI client | Approved MCP servers delivered through | Other MCP servers |
+| --- | --- | --- |
+| Claude Code | Managed settings | Blocked by managed settings |
+| Codex (CLI, desktop app) | Managed settings | Blocked by managed settings |
+| GitHub Copilot (Copilot CLI, VS Code) | The kit's relay in the user settings `~/.copilot/mcp-config.json` | Blocked by the allow list in Copilot's managed settings |
+| OpenCode | System settings (`/etc/opencode`, `%ProgramData%\opencode`) | Blocked by policies in the system settings |
+| Cursor, Grok Build | The kit's relay in the user settings `~/.cursor/mcp.json` (Grok Build reads this file too) | Detected and alerted as unregistered MCP; blocking is set in the team management of Cursor or Grok Build |
+| Claude desktop app | Not provided | On Windows, local MCP servers added directly and desktop extensions are blocked |
+
+GitHub Copilot, OpenCode, Cursor and Grok Build work on Windows and Linux PCs installed in simple mode, with the new kit version. These clients cannot renew the gateway token themselves, so a local relay the kit places on the PC (`mcp-bridge`) adds the device token and forwards their calls to the gateway.
+Models such as DeepSeek and Grok are chosen inside these clients. The model proxy for isolated account mode PCs also allows `api.deepseek.com`, `x.ai`, `grok.com` and the model hosts of GitHub Copilot, OpenCode and Cursor.
 
 | Employee PC OS | Installation | Support |
 | --- | --- | --- |

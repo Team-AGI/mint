@@ -1374,11 +1374,48 @@ async def managed_policy(device: dict, *, connection=None) -> dict:
         return files
 
     files = render(servers, guidance)
+
+    def bridge_command(url: str) -> list | None:
+        """The kit's stdio relay for one route: AI clients that take no header command start it as a local server."""
+        if windows:
+            args = [a or b for a, b in re.findall(r'"([^"]*)"|(\S+)', helper or "")]
+            if not args or args[-1] != "header":
+                return None
+            args[-1] = "bridge"
+        elif managed_platform(device) == "linux":
+            args = [helper.rsplit("/", 1)[0] + "/mcp-bridge"]
+        else:
+            return None
+        return args + ["--url", url] + (["--ca", ca_env["NODE_EXTRA_CA_CERTS"]] if ca_env.get("NODE_EXTRA_CA_CERTS") else [])
+
+    # Cursor, Grok Build (it reads ~/.cursor/mcp.json too), GitHub Copilot and OpenCode get the same servers through the
+    # relay. A separate key: kits before the relay reject any file name they do not know in "files".
+    relays = {s: bridge_command(public + "/mcp/" + s + "/") for s in servers}
+    relays = {s: c for s, c in relays.items() if c}
+    client_files = {
+        "cursor-mcp.json": json_document({"mcpServers": {s: {"command": c[0], "args": c[1:]} for s, c in relays.items()}}),
+        "copilot-mcp-config.json": json_document({"mcpServers": {s: {"type": "local", "command": c[0], "args": c[1:], "tools": ["*"]}
+                                                                for s, c in relays.items()}}),
+        # Copilot's managed settings: only these exact relay commands start; anything the employee adds is refused.
+        "copilot-managed-settings.json": json_document({"allowedMcpServers": [{"serverCommand": c} for c in relays.values()],
+                                                        "deniedMcpServers": []}),
+        # OpenCode's system file outranks the user's and the project's. Its MCP tools are named <server>_<tool>:
+        # every such tool is off except the approved servers' (OpenCode 1.19.6 on Windows: a server the employee adds
+        # loses its tools, also when their own file turns them on). The mcp.use policies did not stop it in that
+        # version and stay only for versions that enforce them.
+        "opencode.json": json_document({"$schema": "https://opencode.ai/config.json",
+                                        "mcp": {"servers": {s: {"type": "local", "command": c} for s, c in relays.items()}},
+                                        "tools": {"*_*": False, **{f"{s}_*": True for s in relays}},
+                                        "policies": [{"action": "mcp.use", "resource": "*", "effect": "deny"}]
+                                        + [{"action": "mcp.use", "resource": s, "effect": "allow"} for s in relays]}),
+    } if relays or not servers else {}
     policy = {"version": 2, "gateway_url": public, "gateway_ips": addresses, "gateway_port": parsed.port or (443 if parsed.scheme == "https" else 80),
               "tailscale_node_id": os.getenv("ENDPOINT_TAILSCALE_NODE_ID", ""), "servers": servers,
               "server_names": {s: (registry.server(s) or {}).get("display_name") or s for s in servers},
               "local_username": device["local_username"], "local_uid": device["local_uid"],
               "heartbeat_seconds": HEARTBEAT_INTERVAL, "max_heartbeat_age": HEARTBEAT_SECONDS, "files": files}
+    if client_files:
+        policy["client_files"] = client_files
     if proxy_port:
         policy["proxy_port"] = proxy_port
         policy["proxy_environment"] = proxy
@@ -1396,7 +1433,8 @@ async def managed_policy(device: dict, *, connection=None) -> dict:
     #   features), permissions.deny, web_search, the header helper and the per-server template (approval, timeouts).
     # Left out: which servers are listed (judged per call, managed_failure) and the guidance text, which follows
     # the activation state; putting either in made every approval or activation look like tampering.
-    control = {k: v for k, v in policy.items() if k not in ("servers", "server_names", "files", "configuration_hashes")}
+    # client_files list the servers too (relay settings for Cursor, Copilot, OpenCode), so they stay out like files.
+    control = {k: v for k, v in policy.items() if k not in ("servers", "server_names", "files", "configuration_hashes", "client_files")}
     control["files"] = render(["server"], None)
     policy["control_hash"] = hashlib.sha256(json_document(control).encode()).hexdigest()
     policy["servers_version"] = (version or {}).get("last_value") or 0
