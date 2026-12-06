@@ -1123,14 +1123,15 @@ function homeTiles(m) {
   const calls = Object.values(totals).reduce((a, b) => a + b, 0);
   const agents = (m.inventory?.agents || []).filter((a) => a.status !== "revoked");
   const healthy = agents.filter((a) => a.managed_state === "active" && reportState(a) === "fresh").length;
+  const held = agents.filter((a) => a.managed_state === "quarantined").length, waiting = agents.filter((a) => a.managed_state === "pending").length;
   const scope = dashboardScope(m.r.since, m.r.until, "");
   const tile = (cls, name, label, value, sub, href) => html`<a class="hero-tile ${cls}" href="${href}"><span class="t-icon">${icon(name)}</span>
-    <span class="t-label">${label}</span><b class="t-value">${value}</b><span class="t-sub${sub ? "" : " none"}">${sub || "·"}</span></a>`;
+    <span class="t-label">${label}</span><b class="t-value">${value}</b>${sub ? html`<span class="t-sub">${sub}</span>` : ""}</a>`;
   return html`<div class="hero-tiles">
     ${tile("g1", "servers", "운영 중인 MCP 서버", servers.length.toLocaleString(), attention ? `점검 필요 ${attention}` : "", "#/servers")}
     ${tile("g2", "activity", "도구 호출", calls.toLocaleString(), (DASH_RANGES[m.r.key] || [""])[0], dashboardHref("activity", scope))}
     ${tile("g3", "coverage", "차단", (totals.Block || 0).toLocaleString(), calls ? `${((totals.Block || 0) / calls * 100).toFixed(1)}%` : "", dashboardHref("activity", dashboardScope(m.r.since, m.r.until, "", { decision: "Block" })))}
-    ${tile("g4", "endpoints", "정상 엔드포인트", `${healthy} / ${agents.length}`, "", "#/endpoints?t=devices")}</div>`;
+    ${tile("g4", "endpoints", "정상 엔드포인트", `${healthy} / ${agents.length}`, held ? `격리 ${held}` : waiting ? `활성화 대기 ${waiting}` : "", "#/endpoints?t=devices")}</div>`;
 }
 
 function homeStatus(m) {

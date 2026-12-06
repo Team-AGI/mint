@@ -3484,6 +3484,8 @@ export const EN = {
   "소스 MCP 판 갱신": "Source MCP revision update",
   "판 검토": "Review revision",
   "처음 승인": "Initial approval",
+  "활성화 대기 {}": "{1} waiting for activation",
+  "격리 {}": "{1} quarantined",
   "운영 중인 MCP 서버": "MCP servers in operation",
   "정상 엔드포인트": "Healthy endpoints",
   "점검 필요 {}": "{1} need attention",
