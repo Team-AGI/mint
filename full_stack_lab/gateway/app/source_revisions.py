@@ -224,7 +224,9 @@ async def apply_swap(server_id: str, intake_id: str, action: str, rev: int, acto
         blockers = [b["message"] for b in gate["blockers"] if action != "rollback" or b["code"] not in ("vuln-db-stale", "vuln-db-unknown")]
         if blockers:
             raise ValueError(" / ".join(blockers))
-        local = local_jobs.local_block(managed["manifest"], managed["signature"], spec["local"]["observer_device"], server_id)
+        # The observer the request is bound to (the probe may have rebound it); authorized joins the two.
+        observer = row.get("local_observer_device") or spec["local"]["observer_device"]
+        local = local_jobs.local_block(managed["manifest"], managed["signature"], observer, server_id)
         if local["manifest"]["source"]["commit"] != row["commit_sha"]:
             raise ValueError("서명한 소스 커밋이 승인한 커밋과 다릅니다.")
         stopped = await db.fetch_one("SELECT 1 FROM local_run_stops WHERE server_id=%s AND user_token='' AND device_id=''", (server_id,))
@@ -304,7 +306,10 @@ async def probe(server_id: str, intake_id: str) -> dict:
     if not row or not signed or not spec.get("local"):
         raise ValueError("새 판을 관찰 PC에서 확인할 서명이 없습니다. 다시 채택하세요.")
     probe_id = intake_proposal.server_id(row)
-    local = local_jobs.local_block(signed["manifest"], signed["signature"], spec["local"]["observer_device"], probe_id)
+    # The applicant's active PC, rebound when the one recorded at registration is gone (a reinstalled kit is a new
+    # device): the same rule as an intake's observation (local_jobs.applicant_device).
+    observer = await local_jobs.applicant_device(row["submitted_by"], str(intake_id))
+    local = local_jobs.local_block(signed["manifest"], signed["signature"], observer, probe_id)
     token = local_jobs.registering.set(local)
     try:
         await local_jobs.approve_manifest(local, str(intake_id))

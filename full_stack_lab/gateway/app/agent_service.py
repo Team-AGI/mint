@@ -1514,7 +1514,12 @@ async def publish_internal_repo(row: dict) -> tuple[str, dict]:
                 made = await client.post(f"{path}/branches", json={"new_branch_name": branch, "old_ref_name": row["commit_sha"]})
                 if made.status_code not in (201, 409):
                     raise HTTPException(502, f"검증한 커밋으로 내부 저장소 브랜치를 만들지 못했습니다 (Gitea {made.status_code}).")
-                moved = await client.patch(path, json={"default_branch": branch})
+                for _ in range(5):
+                    # Gitea answers 500 for a moment right after an import; the same request succeeds a little later.
+                    moved = await client.patch(path, json={"default_branch": branch})
+                    if moved.is_success:
+                        break
+                    await asyncio.sleep(2)
                 if not moved.is_success:
                     raise HTTPException(502, f"내부 저장소 기본 브랜치를 바꾸지 못했습니다 (Gitea {moved.status_code}).")
                 info = moved.json()

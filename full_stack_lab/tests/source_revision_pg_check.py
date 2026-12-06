@@ -161,15 +161,19 @@ async def main() -> int:
     seen = {"tools": [{"name": "get_time", "description": "지금 시각을 알려 줍니다", "input_schema": {"type": "object"}},
                       {"name": "convert", "description": "시간대 변환", "input_schema": {"type": "object"}}], "version": "2.1"}
     with patch.object(registry, "runtime", return_value=runtime), \
-            patch.object(local_jobs, "local_block", side_effect=lambda m, s, d, sid: {"manifest": m, "server": sid}), \
+            patch.object(local_jobs, "applicant_device", AsyncMock(return_value="dev-now")) as rebound, \
+            patch.object(local_jobs, "local_block", side_effect=lambda m, s, d, sid: {"manifest": m, "server": sid, "device": d}), \
             patch.object(local_jobs, "approve_manifest", AsyncMock()) as approved, \
             patch.object(upstream, "discover", AsyncMock(return_value=seen)) as discovered:
         observed = await source_revisions.probe(SID, str(probe_row["id"]))
     CHECKS.ok("채택 전 관찰은 서버 ID가 아니라 후보 자신의 ID로", discovered.await_args.args[0] != local_jobs.PREFIX + SID
               and approved.await_args.args[0]["server"] != SID)
+    CHECKS.ok("관찰은 신청자의 지금 활성 PC로(재설치로 바뀐 기기에 다시 묶음)",
+              rebound.await_args.args[0] == "emp-sr" and approved.await_args.args[0]["device"] == "dev-now")
     CHECKS.ok("관찰 결과로 바뀐·새·사라진 도구와 서버 판본을 냄",
               observed == {"version": "2.1", "tools": {"added": ["convert"], "removed": ["old_tool"], "changed": ["get_time"]}}, observed=observed)
     with patch.object(registry, "runtime", return_value=runtime), \
+            patch.object(local_jobs, "applicant_device", AsyncMock(return_value="dev-now")), \
             patch.object(local_jobs, "local_block", side_effect=lambda m, s, d, sid: {"manifest": m}), \
             patch.object(local_jobs, "approve_manifest", AsyncMock()), \
             patch.object(upstream, "discover", AsyncMock(side_effect=RuntimeError("prepare failed"))):
