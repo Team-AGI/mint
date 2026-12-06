@@ -882,6 +882,11 @@ def prepare_once(config, request, log, account, done, folders, failed):
                 engine_configuration(config,manifest,seconds=PREFETCH_SECONDS)
             done.add(key)
             failed.pop(key,None)
+            try:
+                # 게이트웨이는 이 보고 전까지 이 PC의 호출에 직전 판을 쓴다(판 갱신 인계). 모르는 경로(이전 게이트웨이)는 무시한다.
+                request(config,'/api/endpoint/local-manifests/prepared',{'server_id':entry['server_id'],'manifest_sha256':entry['manifest_sha256']})
+            except Exception:
+                pass
             preparation.update(ready=len(done),note='')
             log({'local_runner':'prepared','server':name})
         except Exception as exc:

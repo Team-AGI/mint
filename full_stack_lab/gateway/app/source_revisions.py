@@ -228,10 +228,17 @@ async def apply_swap(server_id: str, intake_id: str, action: str, rev: int, acto
         if local["manifest"]["source"]["commit"] != row["commit_sha"]:
             raise ValueError("서명한 소스 커밋이 승인한 커밋과 다릅니다.")
         stopped = await db.fetch_one("SELECT 1 FROM local_run_stops WHERE server_id=%s AND user_token='' AND device_id=''", (server_id,))
+        # Adoption: PCs that have not prepared the new revision keep the replaced one for a while (local_jobs.authorized).
+        # A rollback leaves the revision it replaces at once: that one is being taken back.
+        if action == "adopt":
+            await local_jobs.open_handover(server_id, spec["local"])
+        else:
+            await local_jobs.close_handover(server_id)
         await local_jobs.quiesce(server_id=server_id)
         try:
             await local_jobs.approve_manifest(local, str(intake_id), observed=True)
         except Exception:
+            await local_jobs.close_handover(server_id)
             if not stopped:
                 await local_jobs.resume(server_id=server_id)
             raise

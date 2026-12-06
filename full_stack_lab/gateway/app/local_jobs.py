@@ -326,6 +326,7 @@ async def exchange(device_id: str, local: dict, method: str, params: dict, timeo
     principal=transport_context.get().get('_principal')
     if (principal is not None and principal!=device['owner_token']) or (method=='tools/call' and principal is None):
         raise NotStarted('전송 신원과 실행 엔드포인트 소유자가 다릅니다.')
+    local = await handover_local(device, local)
     approval_window(local['manifest'])
     job = str(uuid.uuid4())
     run_timeout = min(timeout, RUN_SECONDS)
@@ -343,7 +344,8 @@ async def exchange(device_id: str, local: dict, method: str, params: dict, timeo
         await lock_execution(connection,{'user_token':device['owner_token'],'device_id':device_id,
                                         'server_id':server,'token_jti':transport_context.get().get('jti')})
         await cleanup(connection)
-        if not await authorized(connection, device, server, local['manifest_sha256'], method):
+        allowed = await authorized(connection, device, server, local['manifest_sha256'], method)
+        if not allowed:
             raise NotStarted("로컬 실행 승인 또는 정책이 변경됐습니다.")
         # A job that arrives while another runs waits in the queue; claim() hands a device one job at a time
         # (ACTIVE_LIMIT). Refusing it here turned a harness's parallel tool calls, and an approval observing the
@@ -362,12 +364,11 @@ async def exchange(device_id: str, local: dict, method: str, params: dict, timeo
         await connection.execute(
             """INSERT INTO local_jobs(id,device_id,user_token,server_id,manifest_sha256,manifest,signature,method,params,deadline,
                                      policy_generation,device_epoch,device_policy,request_id,token_jti,control_sha256,policy_version,run_seconds)
-               SELECT %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,a.policy_generation,%s,%s,%s,%s,%s,
-                 (SELECT source_sha256 FROM policy_versions WHERE status='ACTIVE' ORDER BY activated_at DESC LIMIT 1),%s
-                 FROM local_approvals a WHERE a.server_id=%s""",
+               SELECT %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
+                 (SELECT source_sha256 FROM policy_versions WHERE status='ACTIVE' ORDER BY activated_at DESC LIMIT 1),%s""",
             (job,device_id,device['owner_token'],server,local['manifest_sha256'],Jsonb(local['manifest']),local['signature'],
-             method,Jsonb(params),datetime.now(UTC)+timedelta(seconds=timeout),device['device_epoch'],control,
-             (event or {}).get('request_id'),transport_context.get().get('jti'),control_generation(server),run_timeout,server))
+             method,Jsonb(params),datetime.now(UTC)+timedelta(seconds=timeout),allowed['policy_generation'],device['device_epoch'],control,
+             (event or {}).get('request_id'),transport_context.get().get('jti'),control_generation(server),run_timeout))
     if event is not None and method=='tools/call':
         # An unreadable job is uncertain until a durable row proves it was never claimed.
         event['upstream_attempted']=True
@@ -447,7 +448,13 @@ async def cleanup(connection):
         AND EXISTS(SELECT 1 FROM local_job_events e WHERE e.job_id=j.id)""", (RETENTION_SECONDS,))
 
 
+HANDOVER_MINUTES = 30
+
+
 async def authorized(connection, device, server, digest, method, *, generation=None):
+    # The current approval, or during its window the handover of the revision an adoption replaced (source_revisions):
+    # a PC that has not yet prepared the new revision keeps running the previous one instead of failing the call.
+    # The handover is only as good as the current approval: a revoked one ends it.
     row = await (await connection.execute("""SELECT a.*,s.lifecycle,s.status AS server_status,s.deployment,p.status AS account_status,
         e.managed_state,e.status AS device_status,e.policy_hash,e.device_epoch,e.owner_token,e.local_uid,
         EXISTS(SELECT 1 FROM user_server_suspensions x WHERE x.user_token=e.owner_token
@@ -457,12 +464,20 @@ async def authorized(connection, device, server, digest, method, *, generation=N
         EXISTS(SELECT 1 FROM disposal_blocks x WHERE x.server_id=a.server_id AND x.kind IN ('server','credential')) AS disposed,
         EXISTS(SELECT 1 FROM local_manifest_revocations r WHERE r.server_id=a.server_id
                AND r.signature_generation>=a.signature_generation) AS withdrawn
-        FROM local_approvals a JOIN endpoint_agents e ON e.endpoint_id=%s JOIN principals p ON p.token=e.owner_token
+        FROM (SELECT server_id,intake_id,observer_device,manifest_sha256,signature_generation,policy_generation,expires_at,
+                     revoked,observed,false AS handover FROM local_approvals WHERE server_id=%s AND manifest_sha256=%s
+              UNION ALL
+              SELECT h.server_id,h.intake_id,h.observer_device,h.manifest_sha256,h.signature_generation,h.policy_generation,
+                     h.expires_at,c.revoked,h.observed,true AS handover FROM local_approval_handover h
+                JOIN local_approvals c ON c.server_id=h.server_id
+               WHERE h.server_id=%s AND h.manifest_sha256=%s AND h.until>clock_timestamp()) a
+        JOIN endpoint_agents e ON e.endpoint_id=%s JOIN principals p ON p.token=e.owner_token
         JOIN mcp_intake_requests i ON i.id=a.intake_id AND i.local_observer_device=a.observer_device
              -- 원클릭 승인은 승인 전에 신청자 PC에서 계약을 관찰한다. 운영 실행은 아래 observed·OPERATING 조건이 막는다.
              AND (i.status='APPROVED' OR (NOT a.observed AND i.status IN ('HOLD','VALIDATED')))
         LEFT JOIN mcp_servers s ON s.id=a.server_id WHERE a.server_id=%s
-        AND EXISTS(SELECT 1 FROM policy_versions WHERE status='ACTIVE')""", (device['endpoint_id'],server))).fetchone()
+        AND EXISTS(SELECT 1 FROM policy_versions WHERE status='ACTIVE')""",
+        (server, digest, server, digest, device['endpoint_id'], server))).fetchone()
     if not row or row['revoked'] or row['withdrawn'] or row['expires_at']<=datetime.now(UTC) or row['manifest_sha256']!=digest:
         return None
     if (row['account_status']!='active' or row['device_status']!='active' or row['managed_state']!='active'
@@ -478,6 +493,56 @@ async def authorized(connection, device, server, digest, method, *, generation=N
                                          or (row['server_status'] not in ('PENDING','READY','DRIFT') and not reapproval)):
         return None
     return row if method in ('initialize','tools/list') and row['observer_device']==device['endpoint_id'] else None
+
+
+async def handover_local(device: dict, local: dict) -> dict:
+    """The manifest this PC runs now: the current one, or the handover while the PC has not reported the current one
+    prepared and the window is open. Registration and discovery (their own server IDs) never have a handover."""
+    server = local['manifest']['server_id']
+    row = await db.fetch_one(
+        """SELECT h.local FROM local_approval_handover h JOIN local_approvals c ON c.server_id=h.server_id
+            WHERE h.server_id=%s AND c.manifest_sha256=%s AND NOT c.revoked AND h.until>clock_timestamp()
+              AND NOT EXISTS(SELECT 1 FROM local_prepared p WHERE p.device_id=%s AND p.server_id=h.server_id
+                               AND p.manifest_sha256=c.manifest_sha256)""",
+        (server, local['manifest_sha256'], device['endpoint_id']))
+    return row['local'] if row else local
+
+
+async def open_handover(server_id: str, previous: dict, *, minutes: int = HANDOVER_MINUTES) -> None:
+    """Keep the replaced revision's approval for `minutes` (called before the new manifest is approved)."""
+    old = await db.fetch_one("SELECT * FROM local_approvals WHERE server_id=%s", (server_id,))
+    if not old or old['revoked'] or old['manifest_sha256'] != previous.get('manifest_sha256'):
+        return
+    await db.execute(
+        """INSERT INTO local_approval_handover(server_id,intake_id,observer_device,manifest_sha256,signature_generation,
+                                               policy_generation,expires_at,observed,local,until)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+make_interval(mins=>%s))
+           ON CONFLICT (server_id) DO UPDATE SET intake_id=EXCLUDED.intake_id,observer_device=EXCLUDED.observer_device,
+             manifest_sha256=EXCLUDED.manifest_sha256,signature_generation=EXCLUDED.signature_generation,
+             policy_generation=EXCLUDED.policy_generation,expires_at=EXCLUDED.expires_at,observed=EXCLUDED.observed,
+             local=EXCLUDED.local,until=EXCLUDED.until""",
+        (server_id, old['intake_id'], old['observer_device'], old['manifest_sha256'], old['signature_generation'],
+         old['policy_generation'], old['expires_at'], old['observed'],
+         Jsonb({k: previous[k] for k in ('manifest', 'signature', 'manifest_sha256', 'observer_device')}), minutes))
+
+
+async def close_handover(server_id: str) -> None:
+    await db.execute("DELETE FROM local_approval_handover WHERE server_id=%s", (server_id,))
+
+
+async def record_prepared(device: dict, server_id: str, digest: str) -> bool:
+    """A PC says it holds the approved source of this manifest, installed. Only the current or handover manifest counts."""
+    known = await db.fetch_one(
+        """SELECT 1 FROM local_approvals WHERE server_id=%s AND manifest_sha256=%s
+           UNION ALL SELECT 1 FROM local_approval_handover WHERE server_id=%s AND manifest_sha256=%s""",
+        (server_id, digest, server_id, digest))
+    if not known:
+        return False
+    await db.execute(
+        """INSERT INTO local_prepared(device_id,server_id,manifest_sha256) VALUES (%s,%s,%s)
+           ON CONFLICT (device_id,server_id) DO UPDATE SET manifest_sha256=EXCLUDED.manifest_sha256,prepared_at=clock_timestamp()""",
+        (device['endpoint_id'], server_id, digest))
+    return True
 
 
 class LocalClient:
@@ -688,7 +753,7 @@ async def validate_job(device: dict, job_id: str, *, start=False) -> dict:
             if renewed.rowcount!=1:
                 raise NotStarted('로컬 실행 수령 임대를 갱신하지 못했습니다.')
         spec = registry.server(row['server_id']) or {}
-        if allowed['observed'] and (spec.get('local') or {}).get('manifest_sha256')!=row['manifest_sha256']:
+        if allowed['observed'] and not allowed['handover'] and (spec.get('local') or {}).get('manifest_sha256')!=row['manifest_sha256']:
             raise NotStarted("현재 승인 매니페스트와 다릅니다.")
         return {'policy_generation':allowed['policy_generation'],'manifest_sha256':allowed['manifest_sha256'],
                 'signature_generation':allowed['signature_generation'],'revoked':False,'lifecycle':allowed['lifecycle'] or 'OBSERVING',

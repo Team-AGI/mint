@@ -77,6 +77,10 @@ async def authorized_source(device, server_id, digest):
         if not row:
             raise HTTPException(409, '소스 신청을 확인할 수 없습니다.')
         local = (registry.server(server_id) or {}).get('local') or {}
+        if approval['handover']:
+            # The revision an adoption replaced, still served to PCs that have not prepared the new one yet.
+            kept = await (await connection.execute('SELECT local FROM local_approval_handover WHERE server_id=%s', (server_id,))).fetchone()
+            local = (kept or {}).get('local') or {}
         spec = local.get('manifest') if approval['observed'] else (row.get('evidence') or {}).get('local_run')
         source = (spec or {}).get('source')
         try:

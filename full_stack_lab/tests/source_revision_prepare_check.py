@@ -78,9 +78,14 @@ with tempfile.TemporaryDirectory() as home:
     served = {}
     calls = []
 
+    reports = []
+
     def request(cfg, path, body=None, download=None, deadline=None):
         if path == "/api/endpoint/local-manifests":
             return {"servers": served["list"]}
+        if path == "/api/endpoint/local-manifests/prepared":
+            reports.append(body)
+            return {"recorded": True}
         calls.append(path)
         mode = served["mode"]
         if mode == "down":
@@ -133,9 +138,16 @@ with tempfile.TemporaryDirectory() as home:
     served["mode"] = "ok"
     failed.clear()
     runner.prepare_once(config, request, log.append, account, done, folders, failed)
-    new_folder = base / digest_of(new)[:16]
+    new_folder = base / digest_of(new["source"])[:16]
     check("the new revision is prepared in its own folder", done == {(SERVER, digest_of(new))} and (new_folder / ".ready.json").is_file())
     check("the old revision folder is still there", (old_folder / ".ready.json").is_file() and new_folder != old_folder)
+    check("the PC reports each prepared manifest to the Gateway (handover ends for it)",
+          {"server_id": SERVER, "manifest_sha256": digest_of(new)} in reports)
+    resigned = {**old, "approval": {**old.get("approval", {}), "generation": 99}}
+    calls.clear()
+    _, again, _ = stdio_source.prepare(config, resigned, request)
+    check("the same source signed again (rollback, observation, renewal) reuses its folder without a download",
+          again == old_folder and not calls)
 
     # mint request: a revision request is an answer, not a duplicate notice.
     sent = {"kind": "revision-request", "server_id": SERVER, "rev": 4, "message": "이미 승인된 서버입니다. 새 판 검토를 관리자에게 요청했습니다."}

@@ -2322,6 +2322,17 @@ async def endpoint_local_manifests(device: dict = Depends(endpoint_device("enfor
         raise HTTPException(409, str(exc)) from exc
 
 
+class PreparedManifest(StrictModel):
+    server_id: str = Field(min_length=1, max_length=80)
+    manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@app.post("/api/endpoint/local-manifests/prepared")
+async def endpoint_local_prepared(report: PreparedManifest, device: dict = Depends(endpoint_device("enforcement"))) -> dict:
+    """The PC installed this manifest's source: calls from it switch to the new revision of an adopted server."""
+    return {"recorded": await local_jobs.record_prepared(device, report.server_id, report.manifest_sha256)}
+
+
 @app.get("/api/endpoint/local-sources/{server_id}")
 async def endpoint_local_source(server_id: str, manifest: str,
                                 lock: str | None = None,

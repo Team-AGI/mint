@@ -185,3 +185,25 @@ CREATE TABLE IF NOT EXISTS upstream_watch_state (
   last_checked_at timestamptz,
   last_result text
 );
+-- 판 전환 인계: 채택으로 바뀐 서버의 직전 매니페스트를 정해진 시간 동안 남겨, 새 판 준비를 아직 알리지 않은
+-- PC의 호출에 쓴다. 현재 승인이 철회·만료되면 인계도 쓰지 않는다(authorized가 현재 승인과 함께 본다).
+CREATE TABLE IF NOT EXISTS local_approval_handover (
+  server_id text PRIMARY KEY,
+  intake_id uuid NOT NULL,
+  observer_device text NOT NULL,
+  manifest_sha256 text NOT NULL,
+  signature_generation bigint NOT NULL,
+  policy_generation bigint NOT NULL,
+  expires_at timestamptz NOT NULL,
+  observed boolean NOT NULL,
+  local jsonb NOT NULL,
+  until timestamptz NOT NULL
+);
+-- PC가 승인 매니페스트의 소스를 받아 설치까지 마쳤다고 알린 기록(서버당 마지막 하나).
+CREATE TABLE IF NOT EXISTS local_prepared (
+  device_id text NOT NULL,
+  server_id text NOT NULL,
+  manifest_sha256 text NOT NULL,
+  prepared_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (device_id, server_id)
+);

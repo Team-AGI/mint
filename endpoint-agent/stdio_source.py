@@ -161,9 +161,11 @@ def prepare(config, manifest, request, check=None, seconds=1800):
                 raise ValueError('검사한 Linux wheel에는 glibc 2.28 이상이 필요합니다')
     base = Path(config['source_root'])
     digest = hashlib.sha256(json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    # 64자 이름은 wheel의 깊은 파일을 Windows 경로 한도(260자) 너머로 민다: 설치(짧은 prepare-* 폴더)는 되지만
-    # 긴 이름으로 바꾸면 검증·실행이 실패한다(onnxruntime 263자). 설치 폴더와 같은 16자로 둔다. 내용은 .ready.json이 고정한다.
-    folder = base / digest[:16]
+    # 설치 폴더는 소스(커밋·트리 해시·잠금·진입 파일)로 정한다. 같은 소스를 다시 서명한 매니페스트(채택 전 관찰,
+    # 되돌리기, 기한 갱신)는 이미 설치한 폴더를 그대로 쓴다. 매니페스트의 나머지(서버 ID·세대·환경)는 설치 내용을 바꾸지 않는다
+    # (pip --isolated, npm ci). 64자 이름은 wheel의 깊은 파일을 Windows 경로 한도(260자) 너머로 민다: 16자로 둔다.
+    installed = hashlib.sha256(json.dumps(source, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    folder = base / installed[:16]
     end = time.monotonic() + seconds
     def current():
         if check:
