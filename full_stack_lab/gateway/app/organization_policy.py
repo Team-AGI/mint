@@ -42,6 +42,8 @@ EVENT_BASIS = {
     "intake-preapproval": ["POL-I-01", "POL-R-02"], "provisional-settings": ["POL-I-01", "POL-R-02"],
     "tool-sunset": ["POL-O-14"], "tool-sunset-extension": ["POL-O-14"], "tool-sunset-review": ["POL-O-14"], "tool-sunset-check": ["POL-O-14"],
     "policy-exception": ["POL-R-02", "POL-R-03"], "tool-approval-extension": ["POL-R-02"], "server-extend": ["POL-R-02", "POL-R-03"],
+    "revision-candidate": ["POL-O-07", "POL-O-09"],
+    "revision-reject": ["POL-O-09"], "revision-rollback": ["POL-O-10"], "revision-watch": ["POL-O-07"],
     "auto-suspend-count-failed": ["POL-O-19"], "automatic-suspension": ["POL-O-19", "POL-E-17"], "automatic-suspension-resume": ["POL-O-19"],
     "alert-ack": ["POL-O-18"], "baseline-adopted": ["POL-O-09"], "baseline-reapprove": ["POL-O-09"], "contract-reapprove": ["POL-O-01", "POL-O-09"],
     "revision-adopt": ["POL-O-01", "POL-O-13", "POL-O-15"], "mcp-source-download": ["POL-R-20", "POL-O-06"], "local-source-download": ["POL-R-20", "POL-O-06"],

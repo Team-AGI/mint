@@ -111,12 +111,15 @@ async def lifespan(_: FastAPI):
         await reconcile_gitea_accounts()
     publish_pending = asyncio.create_task(publish_previous_source_approvals())
     provisional_sources = asyncio.create_task(provisional_source_watch())
+    from . import upstream_watch
+    revisions = asyncio.create_task(upstream_watch.watch())
     try:
         yield
     finally:
         publish_pending.cancel()
         provisional_sources.cancel()
-        await asyncio.gather(publish_pending, provisional_sources, return_exceptions=True)
+        revisions.cancel()
+        await asyncio.gather(publish_pending, provisional_sources, revisions, return_exceptions=True)
         await db.close()
 
 
@@ -1324,12 +1327,13 @@ async def intake_rows(user: dict) -> list[dict]:
                       COALESCE(s.deployment, '') <> 'local' AS endpoint_reapproval_required
                FROM mcp_intake_requests r LEFT JOIN principals p ON p.token = r.submitted_by
                LEFT JOIN mcp_servers s ON s.id = r.registered_server_id
+              WHERE r.revision_server_id IS NULL
 """
     me = (user["principal"], user.get("user_id"))
     if "admin" in user["roles"]:
         rows = await db.fetch_all(query + " ORDER BY r.created_at DESC LIMIT 100", me)
         return await with_risk(rows, counted=True)
-    return await with_risk(await db.fetch_all(query + " WHERE r.submitted_by=%s ORDER BY r.created_at DESC LIMIT 100",
+    return await with_risk(await db.fetch_all(query + " AND r.submitted_by=%s ORDER BY r.created_at DESC LIMIT 100",
                                               (*me, user["principal"])))
 
 
@@ -1503,6 +1507,17 @@ async def publish_internal_repo(row: dict) -> tuple[str, dict]:
                 info = existing.json()
             else:
                 raise HTTPException(502, f"내부 저장소 확인 실패 (Gitea {existing.status_code}).")
+            if await repo_head(client, path, info) != row["commit_sha"] and row.get("revision_server_id"):
+                # A revision is a tag or commit, not always the branch head: the copy's default branch is made that commit
+                # and keep_approved_branch below removes the rest, so the copy still holds only the verified commit.
+                branch = f"approved-{row['commit_sha'][:12]}"
+                made = await client.post(f"{path}/branches", json={"new_branch_name": branch, "old_ref_name": row["commit_sha"]})
+                if made.status_code not in (201, 409):
+                    raise HTTPException(502, f"검증한 커밋으로 내부 저장소 브랜치를 만들지 못했습니다 (Gitea {made.status_code}).")
+                moved = await client.patch(path, json={"default_branch": branch})
+                if not moved.is_success:
+                    raise HTTPException(502, f"내부 저장소 기본 브랜치를 바꾸지 못했습니다 (Gitea {moved.status_code}).")
+                info = moved.json()
             if await repo_head(client, path, info) != row["commit_sha"]:
                 raise HTTPException(409, "검증한 커밋과 현재 원격 저장소의 기본 브랜치가 달라졌습니다. 재검증하세요.")
             recorded = ((row.get("provenance") or {}).get("artifact") or {}).get("sha256")
@@ -1549,6 +1564,14 @@ async def create_mcp_request(request: McpIntake, authorization: str | None = Hea
     # approved again with the input it lacks. A registration taken back out (DISABLED) frees the
     # target too: the new request goes through the full review again, and without this the source could
     # never be approved a second time, e.g. to correct a tool's read/write class.
+    if request.intake_kind == "repository" and not request.endpoint_request_id:
+        from . import upstream_watch
+        running = await upstream_watch.existing_server(repository_url, repository_path)
+        if running:
+            try:
+                return await upstream_watch.request_revision(running, user["principal"])
+            except RuntimeError as exc:
+                raise HTTPException(502, str(exc)) from exc
     existing = await db.fetch_one(
         "SELECT id, status FROM mcp_intake_requests r"
         " WHERE intake_kind=%s AND COALESCE(endpoint_url,repository_url)=%s AND repository_path=%s"
@@ -1896,6 +1919,8 @@ async def approve_mcp_request(request_id: UUID, approval: IntakeApproval | None 
     if "admin" not in user["roles"]:
         raise HTTPException(403, "도입 승인은 관리자만 할 수 있습니다.")
     await review.lapse_expired_acceptances()
+    if await db.fetch_one("SELECT 1 FROM mcp_intake_requests WHERE id=%s AND revision_server_id IS NOT NULL", (request_id,)):
+        raise HTTPException(409, "판 갱신 검사입니다. 서버 상세 › 판에서 채택하거나 거부하세요.")
     remote = await db.fetch_one(
         """SELECT r.*, p.user_id AS submitter_user_id FROM mcp_intake_requests r
            LEFT JOIN principals p ON p.token = r.submitted_by WHERE r.id=%s""", (request_id,))
@@ -2473,6 +2498,8 @@ async def approval_row(request_id: UUID, user: dict, *, connection=None) -> dict
            LEFT JOIN principals p ON p.token=r.submitted_by WHERE r.id=%s""", (request_id,), connection=connection)
     if not row or row["status"] not in {"HOLD", "VALIDATED", "REMOTE_REVIEWED", "APPROVED"}:
         raise HTTPException(409, "검증이 끝난 신청만 검토할 수 있습니다. 검사 상태를 확인하세요.")
+    if row.get("revision_server_id"):
+        raise HTTPException(409, "판 갱신 검사입니다. 서버 상세 › 판에서 채택하거나 거부하세요.")
     # A request whose server was deregistered or went through termination keeps its old proposal on record only.
     if (row.get("evidence") or {}).get("deregistered") or (row.get("registered_server_id") and await db.fetch_one(
             "SELECT 1 FROM mcp_servers WHERE id=%s AND lifecycle IN ('TERMINATING','RETIRED')",
@@ -2761,6 +2788,7 @@ async def open_validated_sources() -> int:
     rows = await db.fetch_all(
         """SELECT r.id FROM mcp_intake_requests r JOIN principals p ON p.token=r.submitted_by
             WHERE r.intake_kind='repository' AND r.status='VALIDATED' AND r.commit_sha IS NOT NULL AND p.role <> 'admin'
+              AND r.revision_server_id IS NULL
               AND NOT (r.evidence ? 'source_approval') AND NOT (r.evidence ? 'provisional')
               AND NOT (r.evidence ? 'provisional_ended') AND r.evidence->'reputation_summary'->>'grade' = 'trusted'
               AND r.risk_level IN ('LOW','MEDIUM')""")
@@ -3359,6 +3387,74 @@ GATEWAY_PROXY_PREFIXES = ("overview", "latency", "activity", "registry", "health
                           "supply-chain/", "risk-catalog", "lab/", "dispatch-intents", "suspensions", "user-suspensions/", "ops/",
                           "provisional/settings", "provisional/preapprovals")
 # Several Gateway read APIs are open to any authenticated caller; the Console adds
+# ── Source MCP revisions (stage 2): the same server ID, a new upstream commit ────────────────────────────────
+# Here and not in the Gateway: adopting and rolling back re-sign the server's manifest, and the key is only here.
+
+class RevisionAdoption(StrictModel):
+    reason: str = Field(min_length=4, max_length=500)
+    accepted_risks: dict[str, str] = Field(default_factory=dict, max_length=200)
+
+
+class RevisionReason(StrictModel):
+    reason: str = Field(min_length=4, max_length=500)
+
+
+class RevisionWatchMode(StrictModel):
+    mode: Literal["tags", "head"]
+
+
+@app.get("/api/registry/revisions/pending")
+async def revisions_pending(user: dict = Depends(admin_caller)):
+    from . import upstream_watch
+    return await upstream_watch.pending()
+
+
+@app.get("/api/registry/servers/{server_id}/revisions")
+async def server_revisions(server_id: str, user: dict = Depends(admin_caller)):
+    from . import upstream_watch
+    try:
+        return await upstream_watch.server_view(server_id)
+    except LookupError as exc:
+        raise HTTPException(404, "승인되어 운영 중인 소스 서버가 아닙니다.") from exc
+
+
+@app.post("/api/registry/servers/{server_id}/revisions/check")
+async def check_revisions(server_id: str, user: dict = Depends(admin_caller)):
+    from . import source_revisions
+    return await source_revisions.check(server_id, user["principal"])
+
+
+@app.post("/api/registry/servers/{server_id}/revisions/watch")
+async def set_revision_watch(server_id: str, request: RevisionWatchMode, user: dict = Depends(admin_caller)):
+    from . import upstream_watch
+    try:
+        return await upstream_watch.set_mode(server_id, request.mode, user["principal"])
+    except LookupError as exc:
+        raise HTTPException(404, "승인되어 운영 중인 소스 서버가 아닙니다.") from exc
+
+
+@app.post("/api/registry/servers/{server_id}/revisions/{rev}/adopt")
+async def adopt_revision(server_id: str, rev: int, request: RevisionAdoption, authorization: str | None = Header(default=None),
+                         user: dict = Depends(admin_caller)):
+    from . import source_revisions
+    async with INTAKE_APPROVAL_LOCK:
+        return await source_revisions.adopt(server_id, rev, request.reason.strip(), request.accepted_risks, user, authorization)
+
+
+@app.post("/api/registry/servers/{server_id}/revisions/{rev}/reject")
+async def reject_revision(server_id: str, rev: int, request: RevisionReason, user: dict = Depends(admin_caller)):
+    from . import source_revisions
+    return await source_revisions.reject(server_id, rev, request.reason.strip(), user)
+
+
+@app.post("/api/registry/servers/{server_id}/revisions/{rev}/rollback")
+async def rollback_revision(server_id: str, rev: int, request: RevisionReason, authorization: str | None = Header(default=None),
+                            user: dict = Depends(admin_caller)):
+    from . import source_revisions
+    async with INTAKE_APPROVAL_LOCK:
+        return await source_revisions.rollback(server_id, rev, request.reason.strip(), user, authorization)
+
+
 # the role boundary here so an employee's session cannot read the organisation's
 # registry, policy ledger or endpoint inventory through it.
 EMPLOYEE_PROXY_PREFIXES = ("activity", "health")

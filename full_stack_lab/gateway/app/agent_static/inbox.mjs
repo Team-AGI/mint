@@ -3,9 +3,9 @@ let loaded = [];
 // alerts, keep operations within their deadlines. Each row names its work in concrete terms and the policies behind it.
 export const LANES = [["decide", "결정 대기"], ["review", "사후 검토"], ["alert", "경보 대응"], ["ops", "운영 조치"]];
 const LANE_TONE = { decide: "approval", review: "alert", alert: "block", ops: "restrict" };
-const KINDS = ["approval", "intake", "endpoint", "people", "execution", "change"];
+const KINDS = ["approval", "intake", "endpoint", "people", "execution", "change", "revision"];
 export const KIND_LABEL = { approval: "호출 승인", intake: "도입 신청", endpoint: "엔드포인트 요청", signup: "가입 요청", device: "엔드포인트 활성화",
-  execution: "실행 확인", change: "정의 변경" };
+  execution: "실행 확인", change: "정의 변경", revision: "판 갱신" };
 export const ALERTS_HREF = "#/activity?t=alerts&alert_state=new";
 const INTAKE_OPEN = ["HOLD", "VALIDATED", "REMOTE_REVIEWED", "FAILED"];
 const HOUR = 3600000;
@@ -87,7 +87,7 @@ function alertRows(c, alerts) {
 export async function loadInbox(c) {
   const failed = new Set();
   const ok = (name) => () => { failed.add(name); return null; };
-  const [first, intents, signups, inventory, requests, asked, alertList, ledger, registry, cases] = await Promise.all([
+  const [first, intents, signups, inventory, requests, asked, alertList, ledger, registry, cases, revisions] = await Promise.all([
     c.api("/approvals").catch(ok("approval")),
     c.gw("dispatch-intents").catch(ok("execution")),
     c.api("/api/signup-requests?status=pending").catch(ok("people")),
@@ -98,6 +98,7 @@ export async function loadInbox(c) {
     c.gw("policy/ledger").catch(() => null),
     c.gw("registry").catch(ok("change")),
     c.gw("termination/cases?attention=overdue").catch(() => null),
+    c.api("/api/registry/revisions/pending").catch(ok("revision")),
   ]);
   if (ledger) c.setLedger(ledger.policies || []);
   let pending = first?.approvals || [];
@@ -167,6 +168,13 @@ export async function loadInbox(c) {
         who: "", work: left < 0 ? "사용 기한 지남" : "사용 기한 임박", action: "기한 확인", basis: ["POL-R-02", "POL-R-03"],
         summary: name, sub: "", href, raw: s });
     }
+  }
+  for (const r of revisions?.items || []) {
+    const range = `${String(r.from_commit || "").slice(0, 7)} → ${String(r.to_commit || "").slice(0, 7)}${r.ref ? ` · ${r.ref}` : ""}`;
+    items.push({ key: `revision:${r.server_id}:${r.rev}`, kind: "revision", type: "revision", lane: "decide", at: r.created_at,
+      who: r.origin === "request" ? r.requested_by || "—" : r.origin === "watch" ? "상류 감시" : "관리자 확인",
+      work: r.critical ? `소스 MCP 판 갱신 · 치명적 발견 ${r.critical}건` : "소스 MCP 판 갱신", action: "판 검토",
+      basis: ["POL-I-01", "POL-O-06", "POL-O-07"], summary: r.display_name || r.server_id, sub: range, raw: r });
   }
   for (const k of cases?.cases || []) {
     items.push({ key: `termination:${k.id}`, kind: "termination", type: "termination", lane: "ops", at: k.due_at, expires: k.due_at,
@@ -292,6 +300,10 @@ const TARGET_LABEL = { "unapproved-endpoint-mcp": "미등록 MCP 목록 열기",
 
 const bodies = {
   approval: approvalBody,
+  revision: async (c, item) => {
+    const out = await c.revisionReview(item.raw.server_id, item.raw.rev);
+    return { title: out.title, body: withBasis(c, item, out.body) };
+  },
   alert: async (c, item) => {
     const a = item.raw;
     const calls = alertCallsHref(a);

@@ -152,3 +152,36 @@ DROP TRIGGER IF EXISTS local_transition ON mcp_intake_requests;
 CREATE TRIGGER local_transition BEFORE UPDATE ON mcp_intake_requests FOR EACH ROW EXECUTE FUNCTION local_execution_transition();
 DROP TRIGGER IF EXISTS local_transition ON disposal_blocks;
 CREATE TRIGGER local_transition BEFORE INSERT ON disposal_blocks FOR EACH ROW EXECUTE FUNCTION local_execution_transition();
+
+-- 소스 MCP 판 갱신: 같은 서버 ID 아래의 판(revision). 승인한 커밋이 운영 판(current), 상류의 새 커밋은 재검사 뒤 후보 판(candidate)이 된다.
+-- 재검사는 같은 저장소·새 커밋으로 만든 검사용 도입 신청(revision_server_id가 채워진 행)을 도입 검증 워커가 돌린다.
+ALTER TABLE mcp_intake_requests ADD COLUMN IF NOT EXISTS revision_server_id text;
+CREATE TABLE IF NOT EXISTS mcp_server_revisions (
+  server_id text NOT NULL,
+  rev integer NOT NULL CHECK (rev>=1),
+  status text NOT NULL CHECK (status IN ('current','scanning','candidate','failed','rejected','previous','expired')),
+  origin text NOT NULL CHECK (origin IN ('baseline','watch','request','manual')),
+  commit_sha text NOT NULL,
+  from_commit text,
+  ref text,
+  compare_url text,
+  scan_intake_id uuid,
+  scan jsonb,
+  reputation jsonb,
+  tools jsonb,
+  requested_by text,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  decided_by text,
+  decided_at timestamptz,
+  decision_reason text,
+  keep_until timestamptz,
+  generation bigint,
+  PRIMARY KEY (server_id, rev)
+);
+CREATE INDEX IF NOT EXISTS mcp_server_revisions_status ON mcp_server_revisions(status, created_at);
+CREATE TABLE IF NOT EXISTS upstream_watch_state (
+  server_id text PRIMARY KEY,
+  mode text CHECK (mode IN ('tags','head')),
+  last_checked_at timestamptz,
+  last_result text
+);

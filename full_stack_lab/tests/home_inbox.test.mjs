@@ -34,6 +34,37 @@ test("alerts become grouped rows in the alert lane, the server count is kept", a
   assert.equal(data.failed.size, 0);
 });
 
+test("a pending source revision update is one decide row with its range, origin and critical count", async () => {
+  const c = make({ unread_count: 0, alerts: [] });
+  const base = c.api;
+  c.api = async (path) => path === "/api/registry/revisions/pending" ? { items: [
+    { server_id: "time-a23f680f", display_name: "Time", rev: 3, from_commit: "a".repeat(40), to_commit: "b".repeat(40), ref: "v1.4.0", origin: "request", requested_by: "kim", created_at: "2026-12-02T06:00:00Z", critical: 2 },
+    { server_id: "fetch-1", display_name: "Fetch", rev: 1, from_commit: "c".repeat(40), to_commit: "d".repeat(40), ref: null, origin: "watch", requested_by: null, created_at: "2026-12-02T07:00:00Z", critical: 0 }] } : base(path);
+  const data = await loadInbox(c);
+  const rows = data.items.filter((i) => i.kind === "revision");
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((r) => r.lane), ["decide", "decide"]);
+  const [first, second] = rows;
+  assert.equal(first.key, "revision:time-a23f680f:3");
+  assert.equal(first.summary, "Time");
+  assert.equal(first.sub, "aaaaaaa → bbbbbbb · v1.4.0");
+  assert.equal(first.who, "kim");
+  assert.match(first.work, /치명적 발견 2건/);
+  assert.equal(second.who, "상류 감시");
+  assert.equal(second.sub, "ccccccc → ddddddd");
+  assert.doesNotMatch(second.work, /치명적/);
+  assert.equal(data.failed.size, 0);
+});
+
+test("a failed pending-revision lookup is named and does not hide the queue", async () => {
+  const c = make({ unread_count: 0, alerts: [] });
+  const base = c.api;
+  c.api = async (path) => { if (path === "/api/registry/revisions/pending") throw new Error("down"); return base(path); };
+  const data = await loadInbox(c);
+  assert.ok(data.failed.has("revision"));
+  assert.equal(data.items.length, 2);
+});
+
 test("a failed alert lookup does not hide the queue", async () => {
   const c = make(null);
   c.gw = async (path) => { if (path.startsWith("audit/alerts")) throw new Error("down"); return { rows: [], requests: [], agents: [], policies: [] }; };

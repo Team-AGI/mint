@@ -1388,6 +1388,24 @@ async def registry_extend(server_id: str, request: ServerExtension, user: dict =
         raise HTTPException(422, str(exc)) from exc
 
 
+class SourceRevisionSwap(StrictModel):
+    intake_id: uuid.UUID
+    action: Literal["adopt", "rollback"]
+    rev: int = Field(ge=1)
+
+
+@app.post("/api/registry/servers/{server_id}/source-revision")
+async def registry_source_revision(server_id: str, request: SourceRevisionSwap, user: dict = Depends(admin_caller)) -> dict:
+    """The Console signed the revision; this switches the registered server (same ID) to it."""
+    from . import source_revisions
+    try:
+        return await source_revisions.apply_swap(server_id, str(request.intake_id), request.action, request.rev, user["principal"])
+    except LookupError as exc:
+        raise HTTPException(404, "판을 바꿀 수 있는 소스 실행 서버가 아닙니다.") from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @app.delete("/api/registry/servers/{server_id}")
 async def registry_deregister(server_id: str, user: dict = Depends(admin_caller)) -> dict:
     try:

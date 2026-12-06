@@ -1729,14 +1729,93 @@ const revisionRow = (c) => html`<div class="revision-row">
   ${c.action && c.action !== "r" && c.change !== "removed" ? field.select(`a:${c.tool}`, "행위", Object.fromEntries([..."rwx"].slice(0, "rwx".indexOf(c.action) + 1).reverse().map((a) => [a, ACTION[a]])), c.action) : html`<span></span>`}
 </div>`;
 
+const REVISION_STATUS = { current: ["allow", "운영"], scanning: ["outline", "재검사 중"], candidate: ["approval", "검토 대기"], failed: ["block", "재검사 실패"],
+  rejected: ["block", "거부"], previous: ["outline", "이전 판"], expired: ["outline", "보존 기간 지남"] };
+const REVISION_ORIGIN = { baseline: "처음 승인", watch: "상류 감시", request: "직원 요청", manual: "관리자 확인" };
+const WATCH_MODE = { tags: "태그·릴리스", head: "기본 브랜치 최신 커밋" };
+const REVISION_SCAN = { passed: ["allow", "통과"], failed: ["block", "실패"], running: ["outline", "진행 중"] };
+const sha7 = (value) => String(value || "").slice(0, 7);
+const revisionLabel = (r) => html`<code>${sha7(r.commit_sha)}</code>${r.ref ? html` <span class="sub">${r.ref}</span>` : ""}`;
+const revisionOrigin = (r) => html`${REVISION_ORIGIN[r.origin] || "—"}${r.origin === "request" && r.requested_by ? html`<span class="sub">${r.requested_by}</span>` : ""}`;
+const revisionText = (r) => `${sha7(r.commit_sha)}${r.ref ? ` (${r.ref})` : ""}`;
+const compareLink = (r) => (/^https:\/\//.test(r.compare_url || "") ? html`<a href="${r.compare_url}" target="_blank" rel="noopener noreferrer">GitHub에서 비교 ↗</a>` : "");
+const revisionFindings = (label, list) => (list?.length ? html`<h3>${label}</h3><table class="data compact"><thead><tr><th>발견</th><th>심각도</th></tr></thead><tbody>
+  ${list.map((f) => html`<tr><td>${f.title || f.key}<span class="sub mono">${f.key}</span></td><td>${VULN_SEVERITY[String(f.severity || "").toLowerCase()] ? chip(...VULN_SEVERITY[String(f.severity).toLowerCase()]) : NONE}</td></tr>`)}</tbody></table>` : "");
+const toolNames = (label, tone, names) => (names?.length ? html`<div class="revision-tools">${chip(tone, label)} ${names.map((n) => html`<code>${breakName(n)}</code> `)}</div>` : "");
+const revisionViews = new Map();
+const revisionReviewBody = (view, r) => {
+  const live = view.revisions.find((x) => x.status === "current");
+  const scan = r.scan || {};
+  const tools = r.tools;
+  const rep = r.reputation;
+  const decide = r.status === "candidate" ? html`<div class="row-actions inbox-decide">
+    <button class="btn" type="button" data-act="revision-reject" data-id="${view.server_id}" data-rev="${r.rev}" data-name="${view.display_name}">거부</button>
+    <button class="btn primary" type="button" data-act="revision-adopt" data-id="${view.server_id}" data-rev="${r.rev}" data-name="${view.display_name}">채택</button></div>` : "";
+  return html`<div class="stack">${kv([["서버", view.display_name], ["변경", html`${live ? html`<code>${sha7(live.commit_sha)}</code>` : NONE} → ${revisionLabel(r)}`],
+      ["출처", revisionOrigin(r)], ["감지", `${when(r.created_at)} · ${ago(r.created_at)}`], ["비교", compareLink(r)]])}
+    <h3>재검사 결과</h3>
+    <div>${scan.status && REVISION_SCAN[scan.status] ? chip(...REVISION_SCAN[scan.status]) : NONE} ${scan.summary || ""}</div>
+    ${scan.critical?.length ? html`<h3>치명적 발견</h3><ul class="small">${scan.critical.map((f) => html`<li>${f.title || f.key}<span class="sub mono">${f.key}</span></li>`)}</ul>` : ""}
+    ${revisionFindings("새로 생긴 발견", scan.diff?.added)}${revisionFindings("없어진 발견", scan.diff?.removed)}
+    ${scan.diff && !scan.diff.added?.length && !scan.diff.removed?.length ? html`<p class="sub">운영 판과 발견 목록이 같습니다</p>` : ""}
+    <h3>평판</h3>
+    ${rep ? html`<div>${REPUTATION_GRADE[rep.level] ? chip(...REPUTATION_GRADE[rep.level]) : NONE} ${rep.summary || ""}</div>` : empty("평판을 확인할 수 없음")}
+    <h3>도구 정의</h3>
+    ${tools ? (tools.added?.length || tools.removed?.length || tools.changed?.length
+      ? html`${toolNames("추가", "approval", tools.added)}${toolNames("삭제", "block", tools.removed)}${toolNames("변경", "alert", tools.changed)}`
+      : html`<p class="sub">운영 판과 도구 정의가 같습니다</p>`) : empty(r.status === "candidate" ? "채택 시 관찰 PC에서 비교" : "도구 정의를 비교할 수 없음")}
+    ${r.decision_reason ? kv([["결정", `${r.decided_by || "—"} · ${when(r.decided_at)}`], ["사유", r.decision_reason]]) : ""}
+    ${decide}</div>`;
+};
+async function revisionView(id) {
+  const view = await api(`/api/registry/servers/${encodeURIComponent(id)}/revisions`);
+  for (const r of view.revisions) revisionViews.set(`${id}:${r.rev}`, { view, r });
+  return view;
+}
+async function revisionReview(id, rev) {
+  const view = await revisionView(id);
+  const r = view.revisions.find((x) => x.rev === rev);
+  if (!r) throw new Error("판을 찾을 수 없습니다");
+  return { title: `판 갱신 검토 · ${view.display_name}`, body: revisionReviewBody(view, r) };
+}
+const revisionOf = async (el) => {
+  const id = el.dataset.id, rev = Number(el.dataset.rev);
+  if (!revisionViews.has(`${id}:${rev}`)) await revisionView(id);
+  const found = revisionViews.get(`${id}:${rev}`);
+  if (!found) throw new Error("판을 찾을 수 없습니다");
+  return found.r;
+};
+const revisionTab = (id, view) => {
+  if (!view) return empty("", { failed: true });
+  const open = view.revisions.filter((r) => r.status === "candidate");
+  const live = view.revisions.find((r) => r.status === "current");
+  const now = Date.now();
+  return html`<div class="stack">
+    ${kv([["저장소", /^https:\/\//.test(view.repo_url || "") ? html`<a href="${view.repo_url}" target="_blank" rel="noopener noreferrer">${view.repo_url.replace(/^https:\/\//, "")} ↗</a>` : view.repo_url],
+      ["운영 판", live ? revisionLabel(live) : NONE], ["감시 방식", WATCH_MODE[view.watch?.mode] || "—"],
+      ["마지막 확인", view.watch?.last_checked_at ? html`${when(view.watch.last_checked_at)} · ${ago(view.watch.last_checked_at)}${view.watch.last_result ? html`<span class="sub">${view.watch.last_result}</span>` : ""}` : "아직 확인 전"]])}
+    <div class="row-actions"><button class="btn sm" type="button" data-act="revision-check" data-id="${id}">지금 확인</button>
+      <button class="btn sm" type="button" data-act="revision-watch" data-id="${id}" data-mode="${view.watch?.mode || "tags"}">감시 방식 변경</button></div>
+    ${open.map((r) => panel(`판 갱신 검토 · ${sha7(r.commit_sha)}`, revisionReviewBody(view, r)))}
+    ${view.revisions.length ? html`<table class="data compact"><thead><tr><th>판</th><th>상태</th><th>출처</th><th>감지</th><th>결정</th><th></th></tr></thead><tbody>
+      ${view.revisions.map((r) => html`<tr><td>${revisionLabel(r)}<span class="sub">${compareLink(r)}</span></td>
+        <td>${chip(...(REVISION_STATUS[r.status] || ["outline", "—"]))}${r.status === "previous" && r.keep_until ? html`<span class="sub">${when(r.keep_until)}까지 보존</span>` : ""}
+          ${r.status === "failed" && r.scan?.summary ? html`<span class="sub">${r.scan.summary}</span>` : ""}</td>
+        <td>${revisionOrigin(r)}</td><td class="nowrap">${when(r.created_at)}</td>
+        <td>${r.decided_by ? html`${r.decided_by}<span class="sub">${when(r.decided_at)}</span>${r.decision_reason ? html`<span class="sub">${r.decision_reason}</span>` : ""}` : NONE}</td>
+        <td class="num">${r.status === "previous" && r.keep_until && new Date(r.keep_until).getTime() > now
+          ? html`<button class="btn sm" type="button" data-act="revision-rollback" data-id="${id}" data-rev="${r.rev}" data-name="${view.display_name}">되돌리기</button>` : ""}</td></tr>`)}</tbody></table>`
+      : empty("판 이력 없음")}</div>`;
+};
+
 async function showServer(id) {
   const s = registry?.servers.find((row) => row.id === id);
   if (!s) return;
   const seq = routeSeq, detail = ++detailSeq;
-  const [calls, intakes, applied] = await Promise.all([
+  const [calls, intakes, applied, revisions] = await Promise.all([
     gw(`activity?${new URLSearchParams({ event_kind: "tools/call", source: "business", server: id, limit: 10 })}`).catch(() => null),
     api("/api/mcp-requests").catch(() => ({ requests: [] })), gw(`policy/scorecards/${encodeURIComponent(id)}`).catch(() => null),
-    loadFeatureLedger()]);
+    loadFeatureLedger(), s.deployment === "local" && s.lifecycle === "OPERATING" ? revisionView(id).catch(() => false) : null]);
   const intake = (intakes.requests || []).find((r) => r.registered_server_id === id);
   const history = intake ? await api(`/api/mcp-requests/${intake.id}/report`).catch(() => null) : null;
   if (seq !== routeSeq || detail !== detailSeq) return;
@@ -1805,6 +1884,8 @@ async function showServer(id) {
       ${registration ? scopeTable(registration.tools, registration.tool_reviews, registration.data_class, registration.intake_id ? s.id : null, registration.address_tools || [], false, !String(s.endpoint || "").startsWith("local:")) : ""}</div>` },
     ...(applied ? [{ key: "policies", label: "정책 점검표", body: scorecardPanel(applied) }] : featureLedger ? [{ key: "policies", label: "적용 정책", body: applicablePanel({ remote: s.deployment !== "local",
       actions: Object.values(registration?.tools || {}).length ? Object.values(registration.tools) : tools.map((t) => t.action) }) }] : []),
+    ...(revisions !== null ? [{ key: "revisions", label: "판", n: revisions ? revisions.revisions.filter((r) => r.status === "candidate").length || undefined : undefined,
+      hot: Boolean(revisions && revisions.revisions.some((r) => r.status === "candidate")), body: revisionTab(id, revisions || null) }] : []),
     { key: "audience", label: "사용 대상", body: html`<div class="stack">${kv([["대상", registration?.intake_id ? audienceText(registration.allowed_principals, registration.allowed_departments) : "—"]])}
       ${registration?.intake_id && s.lifecycle === "OPERATING" ? html`<div class="row-actions"><button class="btn sm" type="button" data-act="server-audience" data-id="${s.id}">사용 대상 변경</button></div>` : ""}
       ${rels.length ? html`<h3>이용 관계</h3>${kv(rels.map((u) => [u.purpose, html`${u.organization} · ${(REL_STATUS[u.status] || [, u.status])[1]}
@@ -4862,6 +4943,46 @@ const ACTIONS = {
       body: { catalog_hash: view.catalog_hash, decisions, actions, reason: fd.get("reason").trim(), poisoning_ack: fd.get("poisoning_ack") === "1" } });
     closeDrawer(); toast(`변경 검토를 저장했습니다 · 서버 ${SERVER_STATUS[out.status] || out.status}`); reload();
   },
+  async "revision-check"(el) {
+    const out = await api(`/api/registry/servers/${encodeURIComponent(el.dataset.id)}/revisions/check`, { method: "POST", body: {} });
+    toast(out.message || "확인했습니다."); reload();
+  },
+  async "revision-watch"(el) {
+    const fd = await ask({ title: "상류 감시 방식", fields: field.select("mode", "감시 방식", WATCH_MODE, el.dataset.mode), confirm: "저장" });
+    if (!fd) return;
+    await api(`/api/registry/servers/${encodeURIComponent(el.dataset.id)}/revisions/watch`, { method: "POST", body: { mode: fd.get("mode") } });
+    toast("감시 방식을 저장했습니다."); reload();
+  },
+  async "revision-adopt"(el) {
+    const r = await revisionOf(el);
+    const critical = r.scan?.critical || [];
+    const fd = await ask({ title: `판 채택 · ${el.dataset.name}`,
+      body: `${revisionText(r)} 판을 운영 판으로 채택합니다. 이전 판은 7일 동안 되돌릴 수 있습니다.`,
+      fields: html`${critical.map((f) => field.text(`risk:${f.key}`, html`치명적 발견 수용 사유 · ${f.title || f.key}`, 'required minlength="10" maxlength="500"'))}
+        ${field.text("reason", "채택 사유", 'required minlength="4" maxlength="500"')}`, confirm: "채택" });
+    if (!fd) return;
+    const accepted = Object.fromEntries(critical.map((f) => [f.key, fd.get(`risk:${f.key}`).trim()]));
+    const out = await api(`/api/registry/servers/${encodeURIComponent(el.dataset.id)}/revisions/${r.rev}/adopt`, { method: "POST",
+      body: { reason: fd.get("reason").trim(), accepted_risks: accepted } });
+    const changed = (out.tools?.changed || []).length;
+    closeDrawer(); toast(changed ? `판을 채택했습니다. 바뀐 도구 ${changed}개는 정의 변경 검토 뒤 열립니다.` : "판을 채택했습니다."); reload();
+  },
+  async "revision-reject"(el) {
+    const r = await revisionOf(el);
+    const fd = await ask({ title: `판 거부 · ${el.dataset.name}`, body: `${revisionText(r)} 판을 거부합니다. 운영 판은 그대로입니다.`,
+      fields: field.text("reason", "거부 사유", 'required minlength="4" maxlength="500"'), confirm: "거부", danger: true });
+    if (!fd) return;
+    await api(`/api/registry/servers/${encodeURIComponent(el.dataset.id)}/revisions/${r.rev}/reject`, { method: "POST", body: { reason: fd.get("reason").trim() } });
+    closeDrawer(); toast("판을 거부했습니다."); reload();
+  },
+  async "revision-rollback"(el) {
+    const r = await revisionOf(el);
+    const fd = await ask({ title: `판 되돌리기 · ${el.dataset.name}`, body: `${revisionText(r)} 판을 다시 운영 판으로 올립니다.`,
+      fields: field.text("reason", "되돌리기 사유", 'required minlength="4" maxlength="500"'), confirm: "되돌리기", danger: true });
+    if (!fd) return;
+    await api(`/api/registry/servers/${encodeURIComponent(el.dataset.id)}/revisions/${r.rev}/rollback`, { method: "POST", body: { reason: fd.get("reason").trim() } });
+    closeDrawer(); toast("이전 판으로 되돌렸습니다."); reload();
+  },
   async "tool-approve"(el) {
     const risky = el.dataset.action === "x";
     const fd = await ask({ title: `도구 승인 · ${el.dataset.tool}`,
@@ -5283,7 +5404,7 @@ const inboxContext = () => ({ html, raw, chip, kv, when, ago, short, empty, pane
   basisPanel, ruleBasis, policyHref, policyTitle, alertTarget, alertDetail,
   get soloApproval() { return viewer?.solo_approval; },
   api, gw, ACTION, DATA_CLASS, INTAKE_STATUS, MANAGED_STATE, decisionChip, policyLabel, impactExplanation,
-  approvalHistory, setApprovalLists, setLedger: (rows) => { policyLedger = rows; }, reload, refreshBadges });
+  approvalHistory, setApprovalLists, setLedger: (rows) => { policyLedger = rows; }, reload, refreshBadges, revisionReview });
 const endpointsRoute = ROUTES.endpoints;
 let endpointsTimer = null;
 ROUTES.endpoints = async (arg, tab, query) => {

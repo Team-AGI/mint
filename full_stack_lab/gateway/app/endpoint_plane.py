@@ -727,6 +727,16 @@ async def self_request(device: dict, server_label: str, source_url: str, purpose
         except ValueError:
             endpoint = ""
     target = repository or endpoint
+    if owner and repository:
+        # A repository already approved and running here is not a new server: the request is for its newer revision.
+        from . import upstream_watch
+        running = await upstream_watch.existing_server(repository, path)
+        if running:
+            try:
+                return await upstream_watch.request_revision(running, owner)
+            except RuntimeError as exc:
+                return {"kind": "revision-request", "server_id": running["server_id"], "display_name": running["display_name"],
+                        "rev": None, "message": str(exc)}
     request_id = uuid.uuid4()
     async with db.transaction() as connection:
         await connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"endpoint-request:{endpoint_id}:{server_label}",))

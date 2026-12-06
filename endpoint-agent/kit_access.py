@@ -565,6 +565,10 @@ def print_json(document):
 
 def mint_request(address, server, source_url, purpose):
     result = receive(address, {"action": "request", "server": server, "source_url": source_url or "", "purpose": purpose})
+    if result.get("kind") == "revision-request":
+        # An already approved source server: the Gateway answers in its own words, and a request for a newer revision is not a failure.
+        text = "".join(c for c in str(result.get("message") or "") if c.isprintable()).strip()[:200]
+        return text or "새 판 검토를 관리자에게 요청했습니다."
     # What happens next, in the employee's words: the administrator reviews it; an approval shows up in `mint servers`.
     return ("이미 요청함" if result.get("duplicate") else "요청함") + " · 관리자 검토 대기 · 승인되면 mint servers에 표시"
 
