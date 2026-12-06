@@ -267,6 +267,10 @@ async def apply_swap(server_id: str, intake_id: str, action: str, rev: int, acto
                                "actor": actor, "at": datetime.now(UTC).isoformat(timespec="seconds")})
         registry.save_runtime(doc)
         await registry.sync()
+        # The approved security baseline (POL-O-09) holds the manifest's source: the adopted revision is the approved one
+        # now, or the server is held as changed the moment it switches (:443, a real new commit).
+        from . import baseline
+        await db.execute("UPDATE mcp_servers SET approved_security=%s WHERE id=%s", (Jsonb(baseline.profile(server_id)), server_id))
         linked, pattern = registry.source_ref(spec), f"%/intake-{intake_id}-%"
         await db.execute("DELETE FROM supply_chain_reports WHERE source_ref=%s AND report_path LIKE %s", (linked, pattern))
         await db.execute(
