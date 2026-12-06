@@ -1131,7 +1131,10 @@ def serve(args):
             lock_down(path, readers=False)
             subprocess.run(['icacls', str(path), '/grant:r', f"*{config['sid']}:(OI)(CI)RX", '/Q'],
                            check=True, capture_output=True)
-        paths = [path, *path.rglob('*')]
+        # The root holds every prepared revision (thousands of files each): checking all of it before each new install
+        # outran the 60-second ACL read once a PC held ten. A new folder needs the root and what sits directly in it;
+        # a prepared folder is checked whole when it is used (path below the root).
+        paths = [path, *(path.iterdir() if path == source_root else path.rglob('*'))]
         if any(p.lstat().st_file_attributes & 0x400 for p in paths):
             return False
         return protected(paths)
