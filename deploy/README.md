@@ -69,7 +69,7 @@ cd mint/deploy
 | `TERMINATION_SLA_DAYS`, `CONNECTOR_REVIEW_DAYS` | 종료 기한과 연결 검토 주기입니다. 각각 기본 14일입니다. |
 | `GITHUB_OAUTH_CLIENT_ID` | GitHub 계정 연결에 사용하는 선택적인 OAuth App client ID입니다. 현 판본의 콘솔에는 직원용 계정 연결 화면이 없으므로 이 값만 설정해도 직원이 연결할 수 없습니다. 아래 운영자 자격 파일을 사용할 수 있습니다. |
 | `OTEL_SDK_DISABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT` | 호출 추적 설정입니다. 기본값은 사용(`false`)이며, 주소를 비우면 함께 설치되는 추적 수집기(Jaeger)로 보냅니다. 외부 OpenTelemetry 수집기를 쓰면 주소를 넣습니다. 추적 화면은 콘솔 관리자로 로그인한 뒤 `https://<사내 IPv4>/jaeger/`에서 엽니다. 추적 정보는 메모리에만 보관하므로 다시 시작하면 비워집니다. |
-| `SIEM_URL`, `SIEM_TOKEN_FILE`, `SIEM_CA_FILE` | 선택적인 SIEM 전송 설정입니다. 파일은 `deploy/siem/`에 두고 컨테이너 경로 `/run/siem/…`로 지정한 뒤 `./mint.sh up --with-siem`을 실행합니다. |
+| `SIEM_URL`, `SIEM_TOKEN_FILE`, `SIEM_CA_FILE` | 선택적인 SIEM 전송 설정입니다. 파일은 `deploy/siem/`에 두고 컨테이너 경로 `/run/siem/…`로 지정한 뒤 `./mint.sh up`을 실행합니다. `SIEM_URL`이 있으면 기동·업그레이드 때 전송기가 함께 뜹니다. 수신기는 OCSF 이벤트 한 건을 JSON 본문 하나로 받는 HTTPS 주소이고, 토큰은 `Authorization: Bearer`로, 재전송 식별자는 `Idempotency-Key` 헤더로 옵니다. |
 | `SIEM_WORKERS` | SIEM 전송 작업자 수입니다. 기본값은 `1`입니다. 전송이 밀리고 수신기에 여유가 있으면 `.env`에서 `2`로 설정하고 `./mint.sh up --with-siem`을 실행합니다. 작업자들이 대기열을 나눠 처리하므로 도착 순서가 달라질 수 있습니다. 재전송 중복은 수신기에서 `Idempotency-Key`로 식별합니다. |
 | 서명 키와 `USER_CREDENTIAL_KEY` | 설치 시 생성합니다. 기존 값을 임의로 바꾸거나 잃으면 서명 검증과 저장된 자격 복구에 문제가 생길 수 있습니다. |
 

@@ -219,7 +219,8 @@ up() {
   console_caddy_prepare dc
   dc up -d --force-recreate caddy
   dc up -d model-proxy
-  if [[ $with_siem == 1 ]]; then dc --profile siem up -d siem-worker; fi
+  # .env에 SIEM_URL이 있으면 업그레이드·재기동마다 전송기도 새 판본으로 다시 띄운다(--with-siem 없이도).
+  if [[ $with_siem == 1 || -n "$(env_value SIEM_URL)" ]]; then dc --profile siem up -d siem-worker; fi
   echo "[4/4] 루트 인증서"
   export_ca
   install_heal

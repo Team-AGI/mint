@@ -18,6 +18,8 @@ x-gateway-build: &gateway-build
 x-gateway-env: &gateway-env
   DATABASE_URL: postgresql://mcp:${POSTGRES_PASSWORD:?}@db:5432/mcp_governance
   # 판정 풀(tools/call)과 콘솔 집계·상태 조회용 풀의 크기를 따로 제한한다.
+  # 콘솔의 관제 전달 상태(전달 설정 여부)는 게이트웨이가 이 값으로 판단한다. 전송은 siem-worker가 한다.
+  SIEM_URL: ${SIEM_URL:-}
   DB_POOL_MAX: ${DB_POOL_MAX:-10}
   DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-10}
   DB_POOL_MAX_WAITING: ${DB_POOL_MAX_WAITING:-0}
