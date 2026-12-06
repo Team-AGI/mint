@@ -1115,8 +1115,26 @@ function homeStates(m) {
       { label: "활성화 대기", value: n("pending"), tone: "info", href: "#/endpoints?t=devices&state=pending" }]) : empty("", { failed: true })}</div>`;
 }
 
+function homeTiles(m) {
+  const servers = (m.o.servers || []).filter((s) => s.lifecycle !== "RETIRED" && s.lifecycle !== "TERMINATING");
+  const attention = servers.filter(serverNeedsAttention).length;
+  const totals = Object.fromEntries(DECISIONS.map((d) => [d, 0]));
+  for (const row of m.cur?.series || []) if (DECISIONS.includes(row.decision)) totals[row.decision] += Number(row.n) || 0;
+  const calls = Object.values(totals).reduce((a, b) => a + b, 0);
+  const agents = (m.inventory?.agents || []).filter((a) => a.status !== "revoked");
+  const healthy = agents.filter((a) => a.managed_state === "active" && reportState(a) === "fresh").length;
+  const scope = dashboardScope(m.r.since, m.r.until, "");
+  const tile = (cls, name, label, value, sub, href) => html`<a class="hero-tile ${cls}" href="${href}"><span class="t-icon">${icon(name)}</span>
+    <span class="t-label">${label}</span><b class="t-value">${value}</b><span class="t-sub${sub ? "" : " none"}">${sub || "·"}</span></a>`;
+  return html`<div class="hero-tiles">
+    ${tile("g1", "servers", "운영 중인 MCP 서버", servers.length.toLocaleString(), attention ? `점검 필요 ${attention}` : "", "#/servers")}
+    ${tile("g2", "activity", "도구 호출", calls.toLocaleString(), (DASH_RANGES[m.r.key] || [""])[0], dashboardHref("activity", scope))}
+    ${tile("g3", "coverage", "차단", (totals.Block || 0).toLocaleString(), calls ? `${((totals.Block || 0) / calls * 100).toFixed(1)}%` : "", dashboardHref("activity", dashboardScope(m.r.since, m.r.until, "", { decision: "Block" })))}
+    ${tile("g4", "endpoints", "정상 엔드포인트", `${healthy} / ${agents.length}`, "", "#/endpoints?t=devices")}</div>`;
+}
+
 function homeStatus(m) {
-  return html`${homeBar(m.r)}
+  return html`${homeBar(m.r)}${homeTiles(m)}
     <div class="dash-grid"><div class="c8">${panel("차단·경보 추이", chartBox("c-home-trend", "차단·경보 추이", "d200"))}</div>
       <div class="c4">${panel("상태", homeStates(m))}</div></div>
     <div class="dash-grid"><div class="c6">${panel("차단 사유 상위 5", chartBox("c-home-reasons", "차단 사유 상위 5", "d200"))}</div>
@@ -5400,7 +5418,7 @@ const FORMS = {
   },
 };
 
-const inboxContext = () => ({ html, raw, chip, kv, when, ago, short, empty, panel, head, filterChips, chartBox, json, entityRef, charts, openDrawer, basisMini, INBOX_BASIS,
+const inboxContext = () => ({ html, raw, icon, chip, kv, when, ago, short, empty, panel, head, filterChips, chartBox, json, entityRef, charts, openDrawer, basisMini, INBOX_BASIS,
   basisPanel, ruleBasis, policyHref, policyTitle, alertTarget, alertDetail,
   get soloApproval() { return viewer?.solo_approval; },
   api, gw, ACTION, DATA_CLASS, INTAKE_STATUS, MANAGED_STATE, decisionChip, policyLabel, impactExplanation,

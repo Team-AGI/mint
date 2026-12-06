@@ -3,6 +3,7 @@ let loaded = [];
 // alerts, keep operations within their deadlines. Each row names its work in concrete terms and the policies behind it.
 export const LANES = [["decide", "결정 대기"], ["review", "사후 검토"], ["alert", "경보 대응"], ["ops", "운영 조치"]];
 const LANE_TONE = { decide: "approval", review: "alert", alert: "block", ops: "restrict" };
+const LANE_ICON = { decide: "approvals", review: "audit", alert: "coverage", ops: "settings" };
 const KINDS = ["approval", "intake", "endpoint", "people", "execution", "change", "revision"];
 export const KIND_LABEL = { approval: "호출 승인", intake: "도입 신청", endpoint: "엔드포인트 요청", signup: "가입 요청", device: "엔드포인트 활성화",
   execution: "실행 확인", change: "정의 변경", revision: "판 갱신" };
@@ -240,7 +241,7 @@ const laneStrip = (c, groups, active) => c.html`<nav class="lane-strip" aria-lab
   const n = rows.length;
   const on = active === key;
   return c.html`<a class="lane tone-${LANE_TONE[key]}${on ? " on" : ""}${n ? "" : " zero"}" href="#/overview?${new URLSearchParams(on ? { t: "todo" } : { t: "todo", f: key })}"${on ? c.raw(' aria-current="true"') : ""}>
-    <span class="lane-name">${label}</span><b class="lane-n">${n}</b><span class="lane-lead">${laneLead(c, key, rows) || "없음"}</span></a>`;
+    <span class="lane-icon">${c.icon ? c.icon(LANE_ICON[key]) : ""}</span><span class="lane-name">${label}</span><b class="lane-n">${n}</b><span class="lane-lead">${laneLead(c, key, rows) || "없음"}</span></a>`;
 })}</nav>`;
 
 const laneSection = (c, key, label, rows) => c.html`<section class="todo-lane tone-${LANE_TONE[key]}" id="lane-${key}" aria-label="${label}">
