@@ -1812,7 +1812,7 @@ async function showServer(id) {
   const s = registry?.servers.find((row) => row.id === id);
   if (!s) return;
   const seq = routeSeq, detail = ++detailSeq;
-  const [calls, intakes, applied, revisions] = await Promise.all([
+  const [calls, intakes, applied, , revisions] = await Promise.all([
     gw(`activity?${new URLSearchParams({ event_kind: "tools/call", source: "business", server: id, limit: 10 })}`).catch(() => null),
     api("/api/mcp-requests").catch(() => ({ requests: [] })), gw(`policy/scorecards/${encodeURIComponent(id)}`).catch(() => null),
     loadFeatureLedger(), s.deployment === "local" && s.lifecycle === "OPERATING" ? revisionView(id).catch(() => false) : null]);
