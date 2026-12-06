@@ -319,14 +319,15 @@ async def _device_control(device: dict) -> str:
     return (await endpoint_plane.managed_policy(device))['control_hash']
 
 
-async def exchange(device_id: str, local: dict, method: str, params: dict, timeout: float) -> dict:
+async def exchange(device_id: str, local: dict, method: str, params: dict, timeout: float, *, handover: bool = True) -> dict:
     validate_params(params)
     device = await _device(device_id)
     control = await _device_control(device)
     principal=transport_context.get().get('_principal')
     if (principal is not None and principal!=device['owner_token']) or (method=='tools/call' and principal is None):
         raise NotStarted('전송 신원과 실행 엔드포인트 소유자가 다릅니다.')
-    local = await handover_local(device, local)
+    if handover:
+        local = await handover_local(device, local)
     approval_window(local['manifest'])
     job = str(uuid.uuid4())
     run_timeout = min(timeout, RUN_SECONDS)
@@ -564,7 +565,9 @@ class LocalClient:
         token = evidence_context.set(getattr(self, 'event', None))
         transport = transport_context.set({**getattr(self,'claims',{}),'_principal':getattr(self,'principal',None)})
         try:
-            return await exchange(self.device_id, self.local, method, params, self.timeout)
+            # Observation (catalog refresh, registration) always reads the current revision: a handover answer would
+            # report the replaced server version and hold the server under POL-O-09. Calls may run the handover.
+            return await exchange(self.device_id, self.local, method, params, self.timeout, handover=not self.discovery)
         finally:
             evidence_context.reset(token)
             transport_context.reset(transport)

@@ -87,6 +87,12 @@ async def main() -> int:
     await local_jobs.close_handover(SID)
     CHECKS.ok("되돌리기가 인계를 닫으면 직전 판은 내려가지 않음",
               not await db.fetch_one("SELECT 1 FROM local_approval_handover WHERE server_id=%s", (SID,)))
+    from unittest.mock import AsyncMock, patch
+    with patch.object(local_jobs, "exchange", AsyncMock(return_value={})) as sent:
+        await local_jobs.LocalClient(DEV, local(NEW, "2" * 40), 5, discovery=True)._send("tools/list", {})
+        await local_jobs.LocalClient(DEV, local(NEW, "2" * 40), 5, discovery=False)._send("tools/call", {})
+    CHECKS.ok("카탈로그 관찰은 인계를 쓰지 않고 현재 판, 도구 호출만 인계 대상(:443 실측 POL-O-09)",
+              [c.kwargs["handover"] for c in sent.await_args_list] == [False, True])
     return CHECKS.finish()
 
 
