@@ -72,7 +72,7 @@ async def main() -> int:
     original = await fixtures()
     target = await upstream_watch.server(SID)
     with patch.object(upstream_watch, "ls_remote", AsyncMock(return_value=parsed)), \
-            patch.object(upstream_watch, "order", AsyncMock(return_value="ahead")):
+            patch.object(upstream_watch, "compare", AsyncMock(return_value=("ahead", 3))):
         first = await upstream_watch.check_server(target)
         again = await upstream_watch.check_server(target)
     CHECKS.ok("새 태그가 있으면 같은 서버 ID의 후보 판(2번)을 만들고 재검사에 넣음", first["created"] == 2, first=first)
@@ -87,9 +87,22 @@ async def main() -> int:
               and str(baseline["scan_intake_id"]) == original and revision["status"] == "scanning" and revision["from_commit"] == A)
 
     with patch.object(upstream_watch, "ls_remote", AsyncMock(return_value={**parsed, "tags": {"v9.0.0": C}})), \
-            patch.object(upstream_watch, "order", AsyncMock(return_value="behind")):
+            patch.object(upstream_watch, "compare", AsyncMock(return_value=("behind", 0))):
         older = await upstream_watch.check_server(target)
     CHECKS.ok("운영 커밋보다 오래된 태그는 후보로 올리지 않음", older["created"] is None and older["message"] == "새 커밋 없음", older=older)
+    with patch.object(upstream_watch, "ls_remote", AsyncMock(return_value=parsed)),             patch.object(upstream_watch, "compare", AsyncMock(return_value=("diverged", 1))):
+        diverged = await upstream_watch.check_server({**target, "server_id": SID})
+    CHECKS.ok("갈라진 릴리스 브랜치의 태그도 후보로 올리지 않음(:443 실측 2026.8.31)", diverged["created"] is None, diverged=diverged)
+
+    async def history(_repo, _base, head):
+        return {"1" * 40: ("ahead", 2), "2" * 40: ("ahead", 9)}.get(head, ("behind", 0))
+    with patch.object(upstream_watch, "compare", side_effect=history):
+        picked = await upstream_watch.newest_ahead(REPO, A, {"2026.1.14": "1" * 40, "2025.12.1": "3" * 40, "v2.4.2": "2" * 40})
+    CHECKS.ok("달력 판본에서 의미 판본으로 바뀐 저장소: 번호가 아니라 운영 커밋보다 가장 앞선 판을 고름", picked == ("2" * 40, "v2.4.2"), picked=picked)
+    with patch.object(upstream_watch, "ls_remote", AsyncMock(return_value={**parsed, "tags": {"v1.11.0": C}})),             patch.object(upstream_watch, "compare", AsyncMock(return_value=("ahead", 5))):
+        crowded = await upstream_watch.check_server(target)
+    CHECKS.ok("열린 판 갱신은 서버당 하나: 검토 중인 판이 있으면 더 새 커밋은 기다림",
+              crowded["created"] is None and "2번" in crowded["message"], crowded=crowded)
 
     from app import agent_service
     listed = await agent_service.intake_rows({"principal": "root-sr", "user_id": "root", "roles": ["admin"]})
@@ -117,13 +130,13 @@ async def main() -> int:
     rejected = await db.fetch_one("SELECT r.status, i.status AS intake FROM mcp_server_revisions r JOIN mcp_intake_requests i "
                                   "ON i.id=r.scan_intake_id WHERE r.server_id=%s AND r.rev=2", (SID,))
     with patch.object(upstream_watch, "ls_remote", AsyncMock(return_value=parsed)), \
-            patch.object(upstream_watch, "order", AsyncMock(return_value="ahead")):
+            patch.object(upstream_watch, "compare", AsyncMock(return_value=("ahead", 3))):
         after = await upstream_watch.check_server(target)
     CHECKS.ok("거부한 판은 거부·재검사 신청도 거부, 감시가 다시 올리지 않음",
               rejected == {"status": "rejected", "intake": "REJECTED"} and after["created"] is None, rejected=rejected, after=after)
 
     with patch.object(upstream_watch, "ls_remote", AsyncMock(return_value={**parsed, "tags": {"v3.0.0": D}})), \
-            patch.object(upstream_watch, "order", AsyncMock(return_value="ahead")):
+            patch.object(upstream_watch, "compare", AsyncMock(return_value=("ahead", 3))):
         third = await upstream_watch.check_server(target)
     await db.execute("UPDATE mcp_server_revisions SET status='candidate', requested_by='emp-ind' WHERE server_id=%s AND rev=%s",
                      (SID, third["created"]))

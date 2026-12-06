@@ -94,17 +94,48 @@ def resolve_ref(info: dict, ref: str) -> tuple[str, str] | None:
     return None
 
 
-async def order(repository_url: str, base: str, head: str) -> str:
-    """ahead · behind · identical · diverged from GitHub's compare; unknown when it does not answer (rate limit, network)."""
+async def compare(repository_url: str, base: str, head: str) -> tuple[str, int]:
+    """(ahead · behind · identical · diverged, commits ahead) from GitHub's compare; ("unknown", 0) when it does not
+    answer (rate limit, network)."""
     path = repository_url.removeprefix("https://github.com/").strip("/")
     try:
         async with httpx.AsyncClient(timeout=15, headers={"Accept": "application/vnd.github+json"}) as client:
             response = await client.get(f"https://api.github.com/repos/{path}/compare/{base}...{head}")
         if response.status_code == 200:
-            return str(response.json().get("status") or "unknown")
-    except (httpx.HTTPError, ValueError):
+            body = response.json()
+            return str(body.get("status") or "unknown"), int(body.get("ahead_by") or 0)
+    except (httpx.HTTPError, ValueError, TypeError):
         pass
-    return "unknown"
+    return "unknown", 0
+
+
+async def order(repository_url: str, base: str, head: str) -> str:
+    return (await compare(repository_url, base, head))[0]
+
+
+def tag_candidates(tags: dict, per_scheme: int = 2) -> list[tuple[str, str]]:
+    """The highest stable tags of each numbering scheme (calendar 2026.1.14, semantic 2.4.2): a project that moved from
+    one to the other has its newest release in the scheme with the smaller numbers."""
+    schemes: dict[bool, list] = {}
+    for name in tags:
+        if found := SEMVER.match(name):
+            numbers = tuple(int(p or 0) for p in found.groups())
+            schemes.setdefault(numbers[0] >= 1900, []).append((numbers, name))
+    return [(tags[name], name) for group in schemes.values() for _, name in sorted(group, reverse=True)[:per_scheme]]
+
+
+async def newest_ahead(repository_url: str, current: str, tags: dict) -> tuple[str, str] | None:
+    """The release furthest ahead of the running commit (the most recent by history, whatever its number). Without
+    GitHub's answer it is the highest version, and the check before proposing stays the same."""
+    best, known = None, False
+    for sha, name in tag_candidates(tags):
+        status, ahead = (("identical", 0) if sha == current else await compare(repository_url, current, sha))
+        known = known or status != "unknown"
+        if status == "ahead" and (best is None or ahead > best[0]):
+            best = (ahead, sha, name)
+    if best:
+        return best[1], best[2]
+    return None if known else newest_tag(tags)
 
 
 def compare_url(repository_url: str, old: str | None, new: str) -> str | None:
@@ -189,6 +220,9 @@ async def open_revision(target: dict, commit: str, ref: str, *, origin: str, req
         blocking = [r for r in same if r["status"] in OPEN or (origin == "watch" and r["status"] in ("failed", "rejected", "expired"))]
         if blocking:
             return {"created": None, "rev": blocking[0]["rev"], "status": blocking[0]["status"]}
+        waiting = [r for r in rows if r["status"] in ("scanning", "candidate")]
+        if waiting:
+            return {"created": None, "rev": waiting[0]["rev"], "status": waiting[0]["status"], "open": True}
         shadow, rev = uuid4(), rows[0]["rev"] + 1
         evidence = {"revalidation_commit": commit}
         if (target["evidence"] or {}).get("supplier_reputation"):
@@ -223,17 +257,25 @@ async def check_server(target: dict, *, origin: str = "watch", actor: str | None
     server_id = target["server_id"]
     try:
         mode = await mode_of(server_id)
-        picked = pick_target(await ls_remote(target["repository_url"]), mode)
+        info = await ls_remote(target["repository_url"])
+        picked = (await newest_ahead(target["repository_url"], target["commit_sha"], info["tags"]) if mode == "tags" and info["tags"]
+                  else pick_target(info, mode))
         if not picked:
-            result = {"created": None, "status": "none", "message": "확인할 태그가 없습니다." if mode == "tags" else "기본 브랜치를 찾지 못했습니다."}
-        elif picked[0] != target["commit_sha"] and await order(target["repository_url"], target["commit_sha"], picked[0]) in ("behind", "identical"):
-            result = {"created": None, "status": "none", "message": "새 커밋 없음"}
+            result = {"created": None, "status": "none", "message": "새 커밋 없음" if mode == "tags" and info["tags"]
+                      else "확인할 태그가 없습니다." if mode == "tags" else "기본 브랜치를 찾지 못했습니다."}
+        elif picked[0] != target["commit_sha"] and (state := await order(target["repository_url"], target["commit_sha"], picked[0])) != "ahead":
+            # Only a commit after the running one is a newer revision. A release tag on a branch that diverged from it
+            # (monorepos tag release branches) is not, and without GitHub's answer the check waits for the next round.
+            result = {"created": None, "status": "none",
+                      "message": "GitHub 비교를 받지 못해 다음 확인 때 다시 봅니다" if state == "unknown" else "새 커밋 없음"}
         else:
             made = await open_revision(target, *picked, origin=origin, requested_by=actor)
             if made.get("same"):
                 result = {"created": None, "status": "none", "message": "새 커밋 없음"}
             elif made["created"]:
                 result = {"created": made["created"], "status": "scanning", "message": f"새 커밋 {picked[1]}을 재검사합니다"}
+            elif made.get("open"):
+                result = {"created": None, "status": "none", "message": f"열린 판 갱신 {made['rev']}번을 먼저 처리하세요"}
             else:
                 result = {"created": None, "status": "none", "message": f"{picked[1]}은 이미 {made['rev']}번 판으로 다루고 있습니다"}
     except (httpx.HTTPError, ValueError) as exc:
@@ -252,7 +294,9 @@ async def request_revision(target: dict, requested_by: str, ref: str | None = No
         info = await ls_remote(target["repository_url"])
     except (httpx.HTTPError, ValueError) as exc:
         raise RuntimeError(f"상류 저장소를 확인하지 못했습니다: {type(exc).__name__}") from exc
-    picked = (resolve_ref(info, ref) if ref else None) or newest_tag(info["tags"]) or pick_target(info, "head")
+    picked = ((resolve_ref(info, ref) if ref else None)
+              or (await newest_ahead(target["repository_url"], target["commit_sha"], info["tags"]) if info["tags"] else None)
+              or pick_target(info, "head"))
     if not picked:
         raise RuntimeError("검사할 커밋을 찾지 못했습니다.")
     made = await open_revision(target, *picked, origin="request", requested_by=requested_by)
