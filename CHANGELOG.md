@@ -7,6 +7,7 @@
 
 ### 추가
 
+- **사용설명서 PDF** — 설치, 콘솔, 직원 PC 등록, MCP 도입·승인, 사용, 기록·정책, PC 감시, 운영과 문제 해결을 한 권으로 엮은 인쇄용 설명서 `docs/user-guide/mint-user-manual.pdf`(A4)를 추가했습니다. 화면 캡처의 계정·기기 이름, 엔드포인트 ID, IP 주소는 흐리게 가렸습니다.
 - **커널 MCP 감시(Linux 키트)** — 키트가 eBPF 감시(`mint-kwatch` 센서와 `kernel_watch.py`)를 설치해 직원 계정의 MCP 통신을 커널에서 봅니다. 하네스뿐 아니라 API 키로 모델을 부르는 스크립트가 쓰는 MCP도 잡습니다. 게이트웨이를 거치지 않은 MCP는 막고, 기록은 기기 관측 `mcp-intercepted`(근거 POL-R-01)로 기록 › 차단 기록에 남습니다. 내용은 보내지 않고 전송 방식·메서드·도구·대상·프로세스 이름만 보냅니다.
   - stdio: 파이프로 `initialize` 응답(`protocolVersion`·`serverInfo`)을 내는 MCP 서버를 커널이 그 자리에서 끝냅니다. 키트 폴더 프로그램(중계 `mcp-bridge`)과 키트 서비스가 띄운 승인 MCP는 예외입니다.
   - Streamable HTTP·SSE: OpenSSL TLS 평문(시스템 libssl, Node, uv·pyenv·conda Python)과 평문 HTTP에서 본문이 있는 요청을 보내기 직전에 멈추고, MCP JSON-RPC이면서 대상이 게이트웨이가 아니면 그 프로세스를 끝냅니다. HTTP/1.1과 HTTP/2를 모두 봅니다.
