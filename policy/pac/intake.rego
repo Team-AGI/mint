@@ -127,8 +127,11 @@ findings contains lib.finding("POL-I-04", "DENY", sprintf("금지 문구: %s", [
 findings contains lib.finding("POL-I-04", "DENY", sprintf("알 수 없는 설명 검사 판정: %s", [t.name])) if {
 	some t in tools
 	some f in t.description_scan.findings
-	not object.get(f, "level", null) in {"forbidden", "unclear"}
+	not known_scan_level(f)
 }
+
+# 판정 항목이 객체가 아니면(문자열·null) 아는 판정이 아니다.
+known_scan_level(f) if f.level in {"forbidden", "unclear"}
 
 findings contains lib.finding("POL-I-04", "MANUAL", sprintf("위험 문구 불분명 — 보안 관리자 판단: %s", [t.name])) if {
 	some t in tools

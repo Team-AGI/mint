@@ -468,13 +468,13 @@
           "file": "policy/pac/intake.rego",
           "start": 127,
           "end": 131,
-          "code": "findings contains lib.finding(\"POL-I-04\", \"DENY\", sprintf(\"알 수 없는 설명 검사 판정: %s\", [t.name])) if {\n\tsome t in tools\n\tsome f in t.description_scan.findings\n\tnot object.get(f, \"level\", null) in {\"forbidden\", \"unclear\"}\n}"
+          "code": "findings contains lib.finding(\"POL-I-04\", \"DENY\", sprintf(\"알 수 없는 설명 검사 판정: %s\", [t.name])) if {\n\tsome t in tools\n\tsome f in t.description_scan.findings\n\tnot known_scan_level(f)\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 133,
-          "end": 137,
+          "start": 136,
+          "end": 140,
           "code": "findings contains lib.finding(\"POL-I-04\", \"MANUAL\", sprintf(\"위험 문구 불분명 — 보안 관리자 판단: %s\", [t.name])) if {\n\tsome t in tools\n\tsome f in t.description_scan.findings\n\tf.level == \"unclear\"\n}"
         }
       ],
@@ -542,36 +542,36 @@
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 139,
-          "end": 149,
+          "start": 142,
+          "end": 152,
           "code": "# METADATA\n# title: 예상 출력 형식·반환 자료 범위\n# description: 출력 정의(반환 항목 목록·자료 범위)가 있어야 하고, 시험 결과의 항목·자료 범위가 정의 밖이거나 민감정보가 나오면 차단한다.\n# custom:\n#   pol_id: POL-I-05\n#   risk_id: RSK-I-05\n#   checkpoint: 신규 MCP 서버 도입 승인 전\nfindings contains lib.finding(\"POL-I-05\", \"DENY\", sprintf(\"출력 정의 없음: %s\", [t.name])) if {\n\tsome t in tools\n\tnot output_contract_defined(t)\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 183,
-          "end": 187,
+          "start": 186,
+          "end": 190,
           "code": "findings contains lib.finding(\"POL-I-05\", \"DENY\", sprintf(\"시험 결과의 자료 범위가 정의와 다름: %s\", [t.name])) if {\n\tsome t in tools\n\tsome r in lib.array_or_empty(object.get(t, \"trial_results\", []))\n\tnot trial_scope_matches(t, r)\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 195,
-          "end": 200,
+          "start": 198,
+          "end": 203,
           "code": "findings contains lib.finding(\"POL-I-05\", \"DENY\", sprintf(\"시험 결과에 정의 밖 항목: %s\", [t.name])) if {\n\tsome t in tools\n\tsome r in lib.array_or_empty(object.get(t, \"trial_results\", []))\n\tsome field in lib.array_or_empty(r.observed_fields)\n\tnot field in lib.array_or_empty(object.get(object.get(t, \"output_contract\", {}), \"fields\", []))\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 202,
-          "end": 206,
+          "start": 205,
+          "end": 209,
           "code": "findings contains lib.finding(\"POL-I-05\", \"DENY\", sprintf(\"시험 결과의 반환 항목 확인 불가: %s\", [t.name])) if {\n\tsome t in tools\n\tsome r in lib.array_or_empty(object.get(t, \"trial_results\", []))\n\tnot is_array(object.get(r, \"observed_fields\", null))\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 208,
-          "end": 212,
+          "start": 211,
+          "end": 215,
           "code": "findings contains lib.finding(\"POL-I-05\", \"DENY\", sprintf(\"시험 결과에 민감정보: %s\", [t.name])) if {\n\tsome t in tools\n\tsome r in lib.array_or_empty(object.get(t, \"trial_results\", []))\n\tnot r.sensitive_found == false\n}"
         }
       ],
@@ -639,15 +639,15 @@
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 214,
-          "end": 224,
+          "start": 217,
+          "end": 227,
           "code": "# METADATA\n# title: 도입 전 시험 호출과 실제 동작\n# description: 필수 시험 호출이 한 번 이상 있어야 하고, 관측한 조회·변경·전송이 선언한 기능과 같아야 한다. 예외 없음 — 불일치면 정의를 고쳐 재시험한다.\n# custom:\n#   pol_id: POL-I-06\n#   risk_id: RSK-I-05\n#   checkpoint: 신규 MCP 서버 도입 승인 전\nfindings contains lib.finding(\"POL-I-06\", \"DENY\", sprintf(\"시험 호출 없음: %s\", [t.name])) if {\n\tsome t in tools\n\tcount(lib.array_or_empty(object.get(t, \"trial_results\", []))) == 0\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 226,
-          "end": 230,
+          "start": 229,
+          "end": 233,
           "code": "findings contains lib.finding(\"POL-I-06\", \"DENY\", sprintf(\"선언과 다른 실제 동작: %s\", [t.name])) if {\n\tsome t in tools\n\tsome r in lib.array_or_empty(object.get(t, \"trial_results\", []))\n\tnot r.observed_effect == t.declared_effect\n}"
         }
       ],
@@ -929,22 +929,22 @@
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 232,
-          "end": 243,
+          "start": 235,
+          "end": 246,
           "code": "# METADATA\n# title: 외부 서버 제공자의 자료 처리 조건\n# description: 조건이 확인되고 금지 기준에 해당하지 않으면 통과, 금지 기준이면 차단. 조건 미확인이면 게이트웨이가 내부자료·개인정보·인증정보를 막고 공개자료 조회만 강제할 수 있을 때만 제한 허용한다.\n# custom:\n#   pol_id: POL-I-09\n#   risk_id: RSK-I-08\n#   checkpoint: 외부 서버 도입 전·처리 조건 변경 시\nfindings contains lib.finding(\"POL-I-09\", \"DENY\", \"제공자 처리 조건이 금지 기준\") if {\n\tapp.hosting == \"external\"\n\tapp.provider_terms.status == \"verified\"\n\tnot app.provider_terms.prohibited == false\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 245,
-          "end": 250,
+          "start": 248,
+          "end": 253,
           "code": "# 새 제공자 처리 기준은 보안 관리자가 승인해 provider_terms에 반영한다. 예외로 제한을 건너뛰지 않는다.\nfindings contains lib.finding(\"POL-I-09\", \"RESTRICT\", \"제공자 조건 미확인 — 공개자료 조회만 허용\") if {\n\tapp.hosting == \"external\"\n\tnot app.provider_terms.status == \"verified\"\n\tgateway_limits_enforced\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 252,
-          "end": 256,
+          "start": 255,
+          "end": 259,
           "code": "findings contains lib.finding(\"POL-I-09\", \"DENY\", \"제공자 조건 미확인이고 내부자료 전달을 막을 수 없음\") if {\n\tapp.hosting == \"external\"\n\tnot app.provider_terms.status == \"verified\"\n\tnot gateway_limits_enforced\n}"
         }
       ],
@@ -1133,8 +1133,8 @@
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 266,
-          "end": 277,
+          "start": 269,
+          "end": 280,
           "code": "# METADATA\n# title: 삭제·공유·외부 전송 기능의 사용자 확인 대상 분류(등록 단계)\n# description: 선언한 기능이든 시험에서 관측한 기능이든 삭제·공유·외부 전송이면 사용자 확인 대상으로 분류돼야 등록한다. 실행 단계의 확인은 call 패키지의 POL-I-10·POL-E-20·POL-E-21이 본다.\n# custom:\n#   pol_id: POL-I-10\n#   risk_id: RSK-I-09\n#   checkpoint: 삭제·공유·외부 전송 Tool 등록 시\nfindings contains lib.finding(\"POL-I-10\", \"DENY\", sprintf(\"민감 기능이 사용자 확인 대상으로 분류되지 않음: %s\", [t.name])) if {\n\tsome t in tools\n\ttool_is_sensitive(t)\n\tnot t.requires_confirmation == true\n}"
         }
       ],
@@ -1198,15 +1198,15 @@
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 286,
-          "end": 296,
+          "start": 289,
+          "end": 299,
           "code": "# METADATA\n# title: 요구사항 문서 필수 항목\n# description: 기능·처리 가능 자료·필요 권한·승인 기준 네 항목이 모두 글로 기록돼 있어야 하고(false·0은 기록이 아님), Tool이 하나도 없는 신청은 다른 Tool 검사를 비켜 가므로 차단한다.\n# custom:\n#   pol_id: POL-I-11\n#   risk_id: RSK-I-02\n#   checkpoint: 신규 MCP 서버 도입 승인 전\nfindings contains lib.finding(\"POL-I-11\", \"DENY\", concat(\", \", sort(gaps))) if {\n\tgaps := lib.unwritten(object.get(app, \"requirements\", {}), [\"functions\", \"data_types\", \"permissions\", \"acceptance_criteria\"])\n\tcount(gaps) > 0\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 298,
-          "end": 298,
+          "start": 301,
+          "end": 301,
           "code": "findings contains lib.finding(\"POL-I-11\", \"DENY\", \"Tool 목록 없음\") if count(tools) == 0"
         }
       ],
@@ -6784,22 +6784,22 @@
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 300,
-          "end": 309,
+          "start": 303,
+          "end": 312,
           "code": "# METADATA\n# title: 패키지 제공처·버전 승인 목록\n# description: 구성요소 목록(SBOM) 확인이 끝나고 목록이 있어야 하며, 모든 패키지가 승인 목록의 제공처·버전과 일치해야 한다. 새 제공처·버전은 보안 관리자가 목록에 올린다.\n# custom:\n#   pol_id: POL-O-06\n#   risk_id: RSK-O-05\n#   checkpoint: 패키지 추가·변경·실행 전\nfindings contains lib.finding(\"POL-O-06\", \"DENY\", \"구성요소 목록 확인 불가\") if {\n\tnot app.sbom.status == \"completed\"\n}"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 311,
-          "end": 311,
+          "start": 314,
+          "end": 314,
           "code": "findings contains lib.finding(\"POL-O-06\", \"DENY\", \"구성요소 목록 없음\") if not is_array(object.get(app, \"packages\", null))"
         },
         {
           "kind": "definition",
           "file": "policy/pac/intake.rego",
-          "start": 313,
-          "end": 316,
+          "start": 316,
+          "end": 319,
           "code": "findings contains lib.finding(\"POL-O-06\", \"DENY\", sprintf(\"미승인 패키지: %s@%s\", [p.name, p.version])) if {\n\tsome p in lib.array_or_empty(object.get(app, \"packages\", []))\n\tnot package_approved(p)\n}"
         },
         {

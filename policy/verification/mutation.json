@@ -1,0 +1,767 @@
+{
+ "total": {
+  "killed": 1444,
+  "survived": 8,
+  "invalid": 37
+ },
+ "policies": {
+  "POL-D-01": {
+   "killed": 14,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-D-02": {
+   "killed": 13,
+   "survived": 0,
+   "invalid": 1,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-D-03": {
+   "killed": 13,
+   "survived": 1,
+   "invalid": 1,
+   "survivors": [
+    "evidence.rego:380 DEL identifier_list(targets)"
+   ],
+   "score": 0.929
+  },
+  "POL-D-04": {
+   "killed": 6,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-D-05": {
+   "killed": 15,
+   "survived": 1,
+   "invalid": 1,
+   "survivors": [
+    "evidence.rego:380 DEL identifier_list(targets)"
+   ],
+   "score": 0.938
+  },
+  "POL-D-06": {
+   "killed": 15,
+   "survived": 1,
+   "invalid": 1,
+   "survivors": [
+    "evidence.rego:380 DEL identifier_list(targets)"
+   ],
+   "score": 0.938
+  },
+  "POL-D-07": {
+   "killed": 20,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-D-08": {
+   "killed": 17,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-D-09": {
+   "killed": 26,
+   "survived": 0,
+   "invalid": 1,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-01": {
+   "killed": 24,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-02": {
+   "killed": 11,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-03": {
+   "killed": 26,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-04": {
+   "killed": 11,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-05": {
+   "killed": 25,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-06": {
+   "killed": 8,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-07": {
+   "killed": 14,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-08": {
+   "killed": 18,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-09": {
+   "killed": 21,
+   "survived": 1,
+   "invalid": 1,
+   "survivors": [
+    "call.rego:406 DEL is_string(resolved)"
+   ],
+   "score": 0.955
+  },
+  "POL-E-10": {
+   "killed": 18,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-11": {
+   "killed": 35,
+   "survived": 1,
+   "invalid": 0,
+   "survivors": [
+    "call.rego:441 DEL \"source_server\" in object.keys(req)"
+   ],
+   "score": 0.972
+  },
+  "POL-E-12": {
+   "killed": 12,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-13": {
+   "killed": 20,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-14": {
+   "killed": 14,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-15": {
+   "killed": 11,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-16": {
+   "killed": 30,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-17": {
+   "killed": 17,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-18": {
+   "killed": 18,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-19": {
+   "killed": 17,
+   "survived": 0,
+   "invalid": 1,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-20": {
+   "killed": 41,
+   "survived": 0,
+   "invalid": 1,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-21": {
+   "killed": 20,
+   "survived": 0,
+   "invalid": 1,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-22": {
+   "killed": 8,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-23": {
+   "killed": 17,
+   "survived": 0,
+   "invalid": 2,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-24": {
+   "killed": 16,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-25": {
+   "killed": 15,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-26": {
+   "killed": 9,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-27": {
+   "killed": 17,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-28": {
+   "killed": 8,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-E-29": {
+   "killed": 11,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-I-01": {
+   "killed": 7,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-I-02": {
+   "killed": 16,
+   "survived": 0,
+   "invalid": 1,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-I-03": {
+   "killed": 21,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-I-04": {
+   "killed": 15,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-I-05": {
+   "killed": 26,
+   "survived": 1,
+   "invalid": 12,
+   "survivors": [
+    "intake.rego:180 DEL is_array(v)"
+   ],
+   "score": 0.963
+  },
+  "POL-I-06": {
+   "killed": 6,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-I-07": {
+   "killed": 34,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-I-08": {
+   "killed": 24,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-I-09": {
+   "killed": 37,
+   "survived": 0,
+   "invalid": 1,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-I-10": {
+   "killed": 29,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-I-11": {
+   "killed": 3,
+   "survived": 0,
+   "invalid": 1,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-01": {
+   "killed": 24,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-02": {
+   "killed": 16,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-03": {
+   "killed": 10,
+   "survived": 0,
+   "invalid": 1,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-04": {
+   "killed": 10,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-05": {
+   "killed": 12,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-06": {
+   "killed": 15,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-07": {
+   "killed": 28,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-08": {
+   "killed": 31,
+   "survived": 0,
+   "invalid": 5,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-09": {
+   "killed": 14,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-10": {
+   "killed": 19,
+   "survived": 0,
+   "invalid": 1,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-11": {
+   "killed": 6,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-12": {
+   "killed": 9,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-13": {
+   "killed": 10,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-14": {
+   "killed": 9,
+   "survived": 1,
+   "invalid": 0,
+   "survivors": [
+    "ops.rego:364 DEL \"revoke_confirmed\" in object.keys(s)"
+   ],
+   "score": 0.9
+  },
+  "POL-O-15": {
+   "killed": 10,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-16": {
+   "killed": 12,
+   "survived": 1,
+   "invalid": 2,
+   "survivors": [
+    "evidence.rego:243 DEL is_object(obs.expected_call_ids)"
+   ],
+   "score": 0.923
+  },
+  "POL-O-17": {
+   "killed": 12,
+   "survived": 1,
+   "invalid": 2,
+   "survivors": [
+    "evidence.rego:256 DEL is_object(obs.expected_event_ids)"
+   ],
+   "score": 0.923
+  },
+  "POL-O-18": {
+   "killed": 10,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-O-19": {
+   "killed": 21,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-01": {
+   "killed": 28,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-02": {
+   "killed": 24,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-03": {
+   "killed": 36,
+   "survived": 0,
+   "invalid": 1,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-04": {
+   "killed": 10,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-05": {
+   "killed": 21,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-06": {
+   "killed": 12,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-07": {
+   "killed": 8,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-08": {
+   "killed": 11,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-09": {
+   "killed": 6,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-10": {
+   "killed": 18,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-11": {
+   "killed": 6,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-12": {
+   "killed": 9,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-13": {
+   "killed": 20,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-14": {
+   "killed": 23,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-15": {
+   "killed": 20,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-16": {
+   "killed": 6,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-17": {
+   "killed": 8,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-18": {
+   "killed": 28,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-19": {
+   "killed": 19,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-20": {
+   "killed": 15,
+   "survived": 0,
+   "invalid": 0,
+   "survivors": [],
+   "score": 1.0
+  },
+  "POL-R-21": {
+   "killed": 15,
+   "survived": 1,
+   "invalid": 1,
+   "survivors": [
+    "connect.rego:306 DEL is_object(c.shown)"
+   ],
+   "score": 0.938
+  },
+  "POL-R-22": {
+   "killed": 17,
+   "survived": 0,
+   "invalid": 1,
+   "survivors": [],
+   "score": 1.0
+  }
+ },
+ "survived": [
+  {
+   "file": "intake.rego",
+   "line": 180,
+   "rule": "text_array",
+   "kind": "DEL",
+   "policies": [
+    "POL-I-05"
+   ],
+   "orig": "is_array(v)",
+   "new": "",
+   "replace": "",
+   "result": "survived"
+  },
+  {
+   "file": "connect.rego",
+   "line": 306,
+   "rule": "consent_given",
+   "kind": "DEL",
+   "policies": [
+    "POL-R-21"
+   ],
+   "orig": "is_object(c.shown)",
+   "new": "",
+   "replace": "",
+   "result": "survived"
+  },
+  {
+   "file": "call.rego",
+   "line": 406,
+   "rule": "path_inside_root",
+   "kind": "DEL",
+   "policies": [
+    "POL-E-09"
+   ],
+   "orig": "is_string(resolved)",
+   "new": "",
+   "replace": "",
+   "result": "survived"
+  },
+  {
+   "file": "call.rego",
+   "line": 441,
+   "rule": "findings",
+   "kind": "DEL",
+   "policies": [
+    "POL-E-11"
+   ],
+   "orig": "\"source_server\" in object.keys(req)",
+   "new": "",
+   "replace": "",
+   "result": "survived"
+  },
+  {
+   "file": "ops.rego",
+   "line": 364,
+   "rule": "violations",
+   "kind": "DEL",
+   "policies": [
+    "POL-O-14"
+   ],
+   "orig": "\"revoke_confirmed\" in object.keys(s)",
+   "new": "",
+   "replace": "",
+   "result": "survived"
+  },
+  {
+   "file": "evidence.rego",
+   "line": 243,
+   "rule": "passes",
+   "kind": "DEL",
+   "policies": [
+    "POL-O-16"
+   ],
+   "orig": "is_object(obs.expected_call_ids)",
+   "new": "",
+   "replace": "",
+   "result": "survived"
+  },
+  {
+   "file": "evidence.rego",
+   "line": 256,
+   "rule": "passes",
+   "kind": "DEL",
+   "policies": [
+    "POL-O-17"
+   ],
+   "orig": "is_object(obs.expected_event_ids)",
+   "new": "",
+   "replace": "",
+   "result": "survived"
+  },
+  {
+   "file": "evidence.rego",
+   "line": 380,
+   "rule": "identifiers_covered",
+   "kind": "DEL",
+   "policies": [
+    "POL-D-03",
+    "POL-D-05",
+    "POL-D-06"
+   ],
+   "orig": "identifier_list(targets)",
+   "new": "",
+   "replace": "",
+   "result": "survived"
+  }
+ ]
+}

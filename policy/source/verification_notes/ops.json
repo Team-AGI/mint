@@ -1,0 +1,58 @@
+{
+  "INPUT_CONTRACT": {
+    "catches": "facts.trusted가 true가 아니거나 now_ns가 숫자가 아니거나, event가 periodic·update·restore·package_change·config_change·incident·provider_termination 밖이거나, servers가 배열이 아니거나 비어 있거나, 항목의 id가 비어 있거나 문자열이 아닌 스냅숏을 DENY로 막는다.",
+    "misses": "점검 대상 서버 목록이 실제 운영 중인 서버 전체인지는 알 수 없다. 목록에서 빠진 서버는 점검되지 않는다. 입력을 만드는 구성요소가 trusted를 거짓으로 적어도 알 수 없다."
+  },
+  "POL-R-13": {
+    "catches": "periodic·config_change·update 사건에서 평문 인증정보 검사가 completed가 아니거나, 결과 목록(plaintext_secrets)이 배열이 아니거나, 인증정보가 승인 보관소에 있다고 확인되지 않았거나(storage_approved가 true가 아님), 평문 인증정보가 발견된 서버에 block_deploy를 낸다.",
+    "misses": "config_scan은 외부 검사기가 채우는 값이므로 검사기가 찾지 못한 위치나 형식의 평문 인증정보는 알 수 없고, storage_approved도 검사기의 판단을 그대로 받는다. 규칙은 block_deploy 조치를 기록할 뿐 실제 배포 차단은 실행기가 해야 한다. 다른 사건에서는 검사하지 않는다."
+  },
+  "POL-O-01": {
+    "catches": "periodic·update 사건에서 관측한 Tool의 정의 해시가 승인 해시와 다르거나, 승인 목록에 없는 새 Tool이거나, 해시가 비어 있는 Tool이 있으면 그 Tool에 block을 내고, 관측한 Tool 목록이 배열이 아니면 서버 단위로 block을 낸다.",
+    "misses": "observed_tools는 Tool 목록을 관측하는 구성요소가 채우며 contract_sha256이 설명과 입력 스키마 전체를 포함해 계산됐는지는 그쪽에 달려 있다. 승인 목록에는 있으나 관측되지 않은 Tool은 위반으로 보지 않는다. 다른 사건에서는 검사하지 않는다."
+  },
+  "POL-O-06": {
+    "catches": "package_change·update 사건에서 패키지의 이름, 제공처, 버전이 data.pol.package_allowlist의 유효한 항목과 일치하지 않으면 그 패키지에 block을 내고, 이름이나 버전이 비어 있는 패키지와 배열이 아닌 구성요소 목록은 확인 불가로 block을 낸다.",
+    "misses": "packages 목록은 수집 구성요소가 채우며 목록에서 빠진 패키지(숨은 의존성)는 알 수 없다. 승인 목록 항목은 정확히 일치할 때만 인정하고 버전 범위는 해석하지 않는다. periodic 등 다른 사건에서는 검사하지 않는다."
+  },
+  "POL-O-07": {
+    "catches": "periodic 사건에서 취약점 점검이 completed가 아니거나, 취약점 목록이 배열이 아니거나, 항목에 id, 영향 버전, 심각도(critical·high·medium·low), 악용 여부, 외부 노출 여부(불리언), 확인 시각(숫자) 중 하나가 빠진 서버에 mark_unverified(경보)를 낸다.",
+    "misses": "vuln_scan과 vulnerabilities는 취약점 스캐너의 결과이며 기록 항목이 갖춰졌는지만 보고 취약점 정보가 옳은지는 보지 않는다. 기한 초과는 이 규칙이 아니라 O-08이 판정한다. 조치는 경보(ALERT)이며 사용을 막지 않는다. update 등 다른 사건에서는 검사하지 않는다."
+  },
+  "POL-O-08": {
+    "catches": "periodic·update 사건에서 영향 확인 시각부터 등급별 기한(악용 중이거나 노출된 치명 48시간, 그 밖의 치명 14일, 높음 30일, 보통 90일, 낮음은 서버의 다음 정기 변경일)에 도달했는데 패치나 검증된 보완 통제가 없고 보안 관리자의 시한부 예외도 없는 취약점에 block을 낸다. 등급이나 확인 시각을 몰라 기한을 셀 수 없으면 차단한다.",
+    "misses": "severity, exploited, exposed, confirmed_ns는 취약점을 확인하는 구성요소가 채우므로 등급이 잘못 입력되면 기한도 틀린다. patched와 compensating_control.verified는 신고 값이며 실제 패치나 보완 통제의 효과를 이 규칙이 검증하지 않는다. 취약점이 실제로 서버에 설치된 버전에 해당하는지(affected_version 대조)는 보지 않는다. 낮음 등급의 기한은 서버 등록 정보의 scheduled_change_ns에 의존한다."
+  },
+  "POL-O-09": {
+    "catches": "periodic·config_change·update 사건에서 인스턴스의 설정 해시가 서버의 기준 해시와 다르거나 기준 해시가 비어 있는 인스턴스에 stop_traffic을 내고, 인스턴스 목록이 배열이 아니면 확인 불가로 stop_traffic을 낸다.",
+    "misses": "instances와 baseline_config_sha256은 관측 구성요소가 채우는 값이다. 해시에 포함되지 않는 설정의 변경은 알 수 없다. 규칙은 stop_traffic 조치를 기록할 뿐 실제 트래픽 중지는 실행기가 한다. 다른 사건에서는 검사하지 않는다."
+  },
+  "POL-O-10": {
+    "catches": "restore 사건에서 복원 정보에 버전이 없거나, 차단 목록(data.pol.blocked_versions)에 든 버전이거나, 차단 목록이 배열이 아니거나, 위험 설정이 남아 있거나 확인되지 않거나, 유효한 복원 승인(보안 관리자, 기간 안)이 없는 복원에 abort_restore를 낸다.",
+    "misses": "restore.version, risky_settings, approval은 복원을 요청하는 쪽이 신고하는 값이며 위험 설정 목록을 누가 어떻게 채우는지는 이 규칙 밖이다. 버전은 문자열을 정확히 비교하고 차단 목록의 최신성은 보장하지 않는다. 다른 사건에서는 검사하지 않는다."
+  },
+  "POL-O-12": {
+    "catches": "periodic·update 사건에서 서버가 관측된 하위 서비스 전송 목적지 중 승인 목록에 없는 곳으로 보낸 경우 그 목적지에 block_egress를 내고, 관측 목록이 배열이 아니면 확인 불가로 block_egress를 낸다.",
+    "misses": "downstream.observed는 전송을 관측하는 구성요소가 채우며 관측되지 않은 전송은 알 수 없다. 목적지는 이름 문자열만 비교하고 해석된 IP가 내부 주소인지는 보지 않는다. 규칙은 조치를 기록할 뿐 실제 차단은 실행기가 한다."
+  },
+  "POL-O-13": {
+    "catches": "update 사건에서 업데이트 뒤 관측한 실행 권한이 승인된 권한 목록에 없으면 그 권한에 block을 내고, 관측한 권한 목록이 배열이 아니면 확인 불가로 block을 낸다.",
+    "misses": "observed_permissions는 업데이트 뒤 권한을 관측하는 구성요소가 채우는 값이다. 승인 목록과 문자열을 정확히 비교하며 권한의 포함 관계는 해석하지 않는다. 업데이트 이외의 사건(periodic 포함)에서는 권한 확대를 검사하지 않는다."
+  },
+  "POL-O-14": {
+    "catches": "periodic 사건에서 회수 확정 목록(revoke_confirmed)에 든 권한 각각에 revoke를 내고, 목록이 있는데 배열이 아니면 확인 불가로 revoke를 낸다. 지금 쓰이는 권한이어도 회수한다.",
+    "misses": "회수 확정 목록은 권한 점검 쪽(자료 소유 부서의 결정)이 만들며 목록에 오르지 않은 과도한 권한은 이 규칙이 찾지 않는다. 목록 키가 아예 없으면 위반으로 보지 않는다. 규칙은 조치를 기록할 뿐 실제 회수는 실행기가 한다. 다른 사건에서는 검사하지 않는다."
+  },
+  "POL-O-15": {
+    "catches": "periodic·update 사건에서 관측한 인증정보 사용 범위(credential_scopes)나 Tool 권한(tool_permissions)이 승인 목록에 없으면 그 항목에 block을 내고, 관측 목록이 배열이 아니면 확인 불가로 block을 낸다.",
+    "misses": "observed 값은 관측 구성요소가 채우며 승인 목록(approved)과 문자열을 정확히 비교한다. 두 범위 외에 인증정보가 실제로 부여하는 권한은 알 수 없다. 다른 사건에서는 검사하지 않는다."
+  },
+  "POL-O-19": {
+    "catches": "incident·periodic 사건에서 확정된(confirmed가 true) 사고의 심각도가 중지 기준(data.pol.stop_severities, 없으면 critical)에 들면 해당 Tool이나 서버 전체에 stop을 내고, 확정 여부가 불리언이 아니거나 심각도가 열거값(critical·high·medium·low) 밖이면 판정할 수 없어 stop을 낸다.",
+    "misses": "incidents는 사고 확정을 담당하는 구성요소가 채우며 사고가 확정되기 전에는 중지하지 않는다. 중지 기준에 들지 않는 심각도(기본값에서 high 이하)는 중지 대상이 아니다. 규칙은 stop 조치를 기록할 뿐 실제 중지는 실행기가 한다. 다른 사건에서는 검사하지 않는다."
+  },
+  "POL-D-07": {
+    "catches": "provider_termination 사건에서 새 자료 전송이 막혀 있다고 확인되지 않은(new_transfer_blocked가 true가 아님) 서버에 block_transfer를 내고, 폐기 완료 표시를 요청했는데(requested_complete가 true) 삭제 증빙이 확인되지 않았거나 새 전송 차단이 확인되지 않은 서버에 keep_incomplete를 낸다.",
+    "misses": "provider_termination의 각 값은 폐기 절차 쪽이 기재하며 evidence_verified가 실제 삭제·반환 증빙의 진위를 뜻하는지는 알 수 없다. requested_complete가 true가 아닌 값(문자열 true 포함)이면 완료 표시 요청이 아닌 것으로 보고 증빙 검사를 건너뛴다. 다른 사건에서는 검사하지 않는다."
+  }
+}

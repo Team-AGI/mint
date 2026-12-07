@@ -1,0 +1,49 @@
+{
+  "INPUT_CONTRACT": {
+    "catches": "facts.trusted가 true가 아니거나 now_ns가 숫자가 아니거나, application이 객체가 아니거나 id가 비어 있거나, hosting이 external·local·gateway_managed 밖이거나, local인데 launch의 executable·sha256이 없거나, Tool의 name 또는 패키지의 name·version이 문자열이 아닌 신청서를 DENY로 막는다.",
+    "misses": "hosting은 신청자가 신고하는 값이다. 외부 서버를 local로 신고하고 launch에 값을 채우면 외부 서버용 제공자 조건 검사(I-09)를 받지 않으며, launch에 적힌 실행 파일이 실제로 있는지는 확인하지 않는다. trusted는 입력을 만든 쪽이 적는 표식이다."
+  },
+  "POL-I-01": {
+    "catches": "신청서의 제공자와 공식 배포 주소가 data.pol.providers의 유효한 항목(승인 상태, 승인자, 보안 관리자 역할, 시작·종료 시각) 중 한 항목과 모두 일치하지 않는 신청을 막는다. 승인 목록이 없거나 비어 있어도 막는다.",
+    "misses": "provider와 source_url은 신청서에 적힌 값이며 실제로 설치되는 파일이 그 배포 주소에서 온 것인지는 확인하지 않는다. 주소는 문자열을 정확히 비교한다. 승인 목록의 내용이 옳은지는 외부에서 보장해야 한다."
+  },
+  "POL-I-02": {
+    "catches": "Tool의 선언 기능이 알려진 작업 유형이 아니거나 승인 업무 범위의 작업에 없는 경우, 자료 유형이 비었거나 분류 체계(data.pol.data_types) 또는 업무 범위 밖인 경우, 요청 권한이 업무 범위 권한의 부분집합이 아닌 경우를 막는다. 업무 범위나 분류 체계가 없어도 막는다.",
+    "misses": "declared_effect, data_types, permissions는 신청자의 선언 값이다. 실제 동작과의 대조는 I-06이 하며 이 규칙은 선언이 승인 범위 안인지만 본다. 업무 범위(business_scope)가 조직의 승인 내용과 같은지는 확인하지 않는다."
+  },
+  "POL-I-04": {
+    "catches": "Tool 설명 검사가 completed로 끝나지 않았거나 결과 목록이 배열이 아닌 신청, level이 forbidden인 항목이 있는 신청, level이 forbidden·unclear 밖(없는 경우 포함)인 항목이 있는 신청을 DENY로 막고, unclear 항목은 MANUAL로 보안 관리자 판단을 요구한다.",
+    "misses": "description_scan은 외부 검사기가 채우는 값이므로 검사기가 놓친 위험 문구는 알 수 없다. 검사 결과 목록의 항목이 객체가 아닌 값(문자열, null)이면 규칙이 정의되지 않아 아무 판정도 나오지 않는다(defects 참조).",
+    "defects": [
+      {
+        "input": "tools[0].description_scan = {\"status\": \"completed\", \"findings\": [\"forbidden\"]} (findings의 항목이 객체가 아니라 문자열이거나 null)",
+        "expected": "정책 설명 「판정이 알 수 없는 값이면 차단」에 따라 DENY (알 수 없는 설명 검사 판정)",
+        "actual": "ALLOW. 항목이 객체가 아니면 f.level 비교와 not object.get(f, \"level\", null) in {...} 둘 다 정의되지 않아 어느 본문도 걸리지 않는다."
+      }
+    ]
+  },
+  "POL-I-05": {
+    "catches": "출력 정의(반환 항목 목록, 자료 범위)가 없거나 비어 있는 Tool, 시험 결과의 자료 범위가 정의 밖이거나 확인되지 않는 경우, 시험 결과의 반환 항목이 정의 밖이거나 배열이 아닌 경우, 시험 결과에 민감정보가 나왔거나 sensitive_found가 false로 명시되지 않은 경우를 막는다.",
+    "misses": "output_contract는 신청자의 선언이고 observed_fields, observed_data_scope, sensitive_found는 시험 구성요소가 채우는 값이다. 시험에서 나타나지 않은 출력은 알 수 없으며, 시험 결과가 몇 건이어야 하는지는 이 규칙이 아니라 I-06이 본다."
+  },
+  "POL-I-06": {
+    "catches": "시험 호출 결과가 한 건도 없는 Tool, 시험에서 관측한 기능이 선언한 기능과 다른 시험 결과가 하나라도 있는 Tool을 막는다. 예외는 없다.",
+    "misses": "observed_effect는 시험 구성요소의 관측이다. 시험 호출이 한 건 이상이면 충족으로 보므로 시험이 대표적인지(호출 횟수, 입력 다양성)는 보지 않고, 특정 조건에서만 나타나는 동작은 알 수 없다."
+  },
+  "POL-I-09": {
+    "catches": "외부(external) 서버에서 제공자 조건이 verified인데 금지 기준이 false로 명시되지 않은 신청을 DENY로, 조건이 verified가 아니면서 게이트웨이 통제 네 가지(내부자료, 개인정보, 인증정보 차단과 공개자료 조회 전용)가 모두 true이면 RESTRICT로, 하나라도 아니면 DENY로 막는다.",
+    "misses": "hosting은 신청자 신고 값이어서 local이나 gateway_managed로 신고된 서버는 이 검사를 받지 않는다. provider_terms는 조건을 확인한 담당자나 구성요소가 채우며, gateway_controls는 게이트웨이가 신고하는 상태이고 실제 차단 동작을 이 규칙이 검증하지는 않는다."
+  },
+  "POL-I-10": {
+    "catches": "선언한 기능이 delete·share·external_send이거나 시험에서 관측한 기능 중 하나가 그것인데 requires_confirmation이 true가 아닌 Tool을 막는다.",
+    "misses": "선언도 관측도 read·write·execute이면 민감 기능으로 분류하지 않는다. 시험에서 드러나지 않은 삭제·공유·전송 동작은 알 수 없다. 실행 단계의 사용자 확인은 call 패키지가 판정한다."
+  },
+  "POL-I-11": {
+    "catches": "요구사항 문서의 functions, data_types, permissions, acceptance_criteria 중 하나라도 비어 있거나 글(비어 있지 않은 문자열이나 배열)이 아닌 신청, Tool이 하나도 없는 신청을 막는다. requirements가 없거나 객체가 아니어도 막는다.",
+    "misses": "항목이 비어 있지 않은지만 보고 내용이 신청한 Tool과 맞는지는 보지 않는다. 배열은 항목 수만 세므로 빈 문자열 하나가 든 배열도 기록으로 인정한다."
+  },
+  "POL-O-06": {
+    "catches": "구성요소 목록(sbom) 확인이 completed가 아니거나 packages가 배열이 아닌 신청, 패키지의 이름·제공처·버전이 data.pol.package_allowlist의 유효한 항목과 일치하지 않는 신청을 막는다. 승인 목록이 없어도 막는다.",
+    "misses": "sbom.status와 packages는 신청자나 목록 생성 도구가 채우는 값이다. 목록에 적히지 않은 숨은 의존성은 알 수 없고 적힌 패키지만 승인 목록과 대조한다."
+  }
+}
