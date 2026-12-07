@@ -19,8 +19,7 @@ export function confirmPanel(c, rows) {
       <td class="num nowrap">${r.status === "PENDING" ? c.html`<button class="btn sm" data-act="self-confirm" data-id="${r.id}" data-decision="reject">거절</button><button class="btn sm primary" data-act="self-confirm" data-id="${r.id}" data-decision="confirm">확인하고 실행 허용</button>` : ""}</td></tr>`)}
     </tbody></table>`;
   return { n: pending.length, body: c.html`<div class="stack">
-    ${c.panel("확인 요청", pending.length ? table(pending) : c.empty("확인할 요청 없음"), { flush: true,
-      sub: "삭제·공유·외부 전송은 요청한 본인이 작업 내용을 확인해야 실행됩니다. 확인한 내용과 똑같은 요청만 한 번 실행되며, 승인 요청과는 별개입니다." })}
+    ${c.panel("확인 요청", pending.length ? table(pending) : c.empty("확인할 요청 없음"), { flush: true })}
     ${c.panel("처리 기록", rows.length > pending.length ? table(rows.filter((r) => r.status !== "PENDING")) : c.empty("기록 없음"), { flush: true })}</div>` };
 }
 
@@ -30,22 +29,22 @@ const CONSENT = { granted: ["allow", "동의함"], pending: ["alert", "동의 �
 const STAGE = { check: ["approval", "검사 중"], review: ["approval", "관리자 심사 대기"], action: ["alert", "직원 조치 필요"],
   provisional: ["alert", "선허용"], approved: ["allow", "승인"], rejected: ["block", "거부"], retired: ["block", "폐기"], withdrawn: ["block", "회수"] };
 function requestStage(c, r, servers, rows) {
-  if (["VALIDATION_QUEUED", "VALIDATING"].includes(r.status)) return ["check", "자동 검사가 끝나면 관리자 심사로 넘어갑니다."];
-  if (["HOLD", "VALIDATED", "REMOTE_REVIEWED"].includes(r.status)) return ["review", "할 일 없음 · 승인되면 「사용 가능한 MCP」에 표시됩니다."];
-  if (r.status === "FAILED") return ["action", "검사를 마치지 못했습니다. 주소를 확인해 새로 신청하세요."];
-  if (r.status !== "APPROVED") return ["rejected", "사유를 확인하고 필요하면 새로 신청하세요."];
-  if (["RETIRED", "TERMINATING"].includes(r.registered_lifecycle)) return ["retired", "관리자가 이 MCP 사용을 종료했습니다. 다시 필요하면 새로 신청하세요."];
-  if (r.evidence?.deregistered) return ["withdrawn", r.evidence.provisional ? "관리자가 선허용을 회수했습니다. 다시 필요하면 새로 신청하세요."
-    : "관리자가 이 MCP 등록을 해제했습니다. 다시 필요하면 새로 신청하세요."];
+  if (["VALIDATION_QUEUED", "VALIDATING"].includes(r.status)) return ["check", "할 일 없음"];
+  if (["HOLD", "VALIDATED", "REMOTE_REVIEWED"].includes(r.status)) return ["review", "할 일 없음"];
+  if (r.status === "FAILED") return ["action", "주소 확인 후 새 신청"];
+  if (r.status !== "APPROVED") return ["rejected", "필요하면 새 신청"];
+  if (["RETIRED", "TERMINATING"].includes(r.registered_lifecycle)) return ["retired", "사용 종료 · 필요하면 새 신청"];
+  if (r.evidence?.deregistered) return ["withdrawn", r.evidence.provisional ? "선허용 회수 · 필요하면 새 신청"
+    : "등록 해제 · 필요하면 새 신청"];
   const server = servers.find((s) => String(s.intake_id) === String(r.id));
-  if (!server) return ["approved", "현재 사용 가능한 MCP에 없습니다. 사용 기한·대상은 관리자에게 문의하세요."];
+  if (!server) return ["approved", "사용 대상·기한 확인 필요"];
   if (["pending", "denied", "revoked"].includes(consentState(server, rows))) return ["action",
-    c.html`도구 사용에 본인 동의가 필요합니다. <a class="btn sm" href="#/my?t=consent&server=${encodeURIComponent(server.server_id)}">동의 검토</a>`];
+    c.html`본인 동의 필요 <a class="btn sm" href="#/my?t=consent&server=${encodeURIComponent(server.server_id)}">동의 검토</a>`];
   const trial = r.provisional;
-  if (trial?.open) return ["provisional", c.html`${c.when(trial.valid_until)}까지 사용할 수 있고 이후 정식 승인이 필요합니다.
+  if (trial?.open) return ["provisional", c.html`${c.when(trial.valid_until)}까지 사용 가능
     <span class="sub">먼저 열린 도구 ${trial.tools.length}개 · 정식 승인 뒤 ${trial.deferred.length}개</span>
     <button class="btn sm" type="button" data-act="available-mcp" data-id="${server.server_id}">이용 방법</button>`];
-  return ["approved", c.html`PC의 Claude Code·Codex에서 사용할 수 있습니다. <button class="btn sm" type="button" data-act="available-mcp" data-id="${server.server_id}">이용 방법</button>`];
+  return ["approved", c.html`사용 가능 <button class="btn sm" type="button" data-act="available-mcp" data-id="${server.server_id}">이용 방법</button>`];
 }
 
 const consentChip = (c, rows, server) => {

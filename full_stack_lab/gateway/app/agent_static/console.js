@@ -1776,13 +1776,13 @@ const revisionReviewBody = (view, r) => {
     <div>${scan.status && REVISION_SCAN[scan.status] ? chip(...REVISION_SCAN[scan.status]) : NONE} ${scan.summary || ""}</div>
     ${scan.critical?.length ? html`<h3>치명적 발견</h3><ul class="small">${scan.critical.map((f) => html`<li>${f.title || f.key}<span class="sub mono">${f.key}</span></li>`)}</ul>` : ""}
     ${revisionFindings("새로 생긴 발견", scan.diff?.added)}${revisionFindings("없어진 발견", scan.diff?.removed)}
-    ${scan.diff && !scan.diff.added?.length && !scan.diff.removed?.length ? html`<p class="sub">운영 판과 발견 목록이 같습니다</p>` : ""}
+    ${scan.diff && !scan.diff.added?.length && !scan.diff.removed?.length ? html`<p class="sub">차이 없음</p>` : ""}
     <h3>평판</h3>
     ${rep ? html`<div>${REPUTATION_GRADE[rep.level] ? chip(...REPUTATION_GRADE[rep.level]) : NONE} ${rep.summary || ""}</div>` : empty("평판을 확인할 수 없음")}
     <h3>도구 정의</h3>
     ${tools ? (tools.added?.length || tools.removed?.length || tools.changed?.length
       ? html`${toolNames("추가", "approval", tools.added)}${toolNames("삭제", "block", tools.removed)}${toolNames("변경", "alert", tools.changed)}`
-      : html`<p class="sub">운영 판과 도구 정의가 같습니다</p>`) : empty(r.status === "candidate" ? "채택 시 관찰 PC에서 비교" : "도구 정의를 비교할 수 없음")}
+      : html`<p class="sub">차이 없음</p>`) : empty(r.status === "candidate" ? "채택 시 관찰 PC에서 비교" : "도구 정의를 비교할 수 없음")}
     ${r.decision_reason ? kv([["결정", `${r.decided_by || "—"} · ${when(r.decided_at)}`], ["사유", r.decision_reason]]) : ""}
     ${decide}</div>`;
 };
@@ -1899,7 +1899,7 @@ async function showServer(id) {
       ${tools.map((t) => { const [lastUse, deadline, sunsetStatus] = toolSunsetRow(id, t.name); const blocked = (registration?.blocked_tools || []).includes(t.name);
         return html`<tr><td><code>${breakName(t.name)}</code>${registration?.tool_reviews?.[t.name]?.confirm ? html`<span class="sub">호출마다 본인 확인</span>` : ""}${registration?.tool_reviews?.[t.name]?.window_document_limit || registration?.tool_reviews?.[t.name]?.window_minutes ? html`<span class="sub">시간창 한도 ${registration.tool_reviews[t.name].window_document_limit ?? "기본"}건 / ${registration.tool_reviews[t.name].window_minutes ?? "기본"}분</span>` : ""}</td><td>${chip({ r: "allow", w: "alert", x: "block" }[t.action] || "", ACTION[t.action] || t.action)}</td>
         <td>${blocked ? chip("block", "차단") : !t.enabled ? (registration?.tools?.[t.name] ? chip("block", "범위 미심사") : chip("outline", "미승인")) : t.contract_ok ? chip("allow", "일치") : chip("alert", "불일치")}</td>
-        <td>${lastUse}</td><td>${deadline}</td><td>${blocked ? chip("block", "사용 불가") : sunsetStatus}</td><td class="num">${registration?.intake_id && registration.tools?.[t.name] ? html`<div class="row-actions"><button class="btn sm ${blocked ? "" : "danger"}" type="button" data-act="tool-block" data-id="${s.id}" data-tool="${t.name}" data-blocked="${blocked ? "" : "1"}">${blocked ? "차단 해제" : "차단"}</button>${registration.tool_reviews?.[t.name] ? html`<button class="btn sm" type="button" data-act="tool-confirm" data-id="${s.id}" data-tool="${t.name}" data-confirm="${registration.tool_reviews[t.name].confirm ? "" : "1"}" title="호출마다 요청자 본인의 확인을 받습니다">${registration.tool_reviews[t.name].confirm ? "본인 확인 끄기" : "본인 확인 켜기"}</button>` : ""}${registration.tool_reviews?.[t.name] && t.action === "r" ? html`<button class="btn sm" type="button" data-act="tool-window" data-id="${s.id}" data-tool="${t.name}" data-limit="${registration.tool_reviews[t.name].window_document_limit ?? ""}" data-minutes="${registration.tool_reviews[t.name].window_minutes ?? ""}" title="한 사람이 정해진 시간 안에 이 도구로 받을 수 있는 문서 수">시간창 한도</button>` : ""}</div>` : registration?.intake_id && !blocked && s.lifecycle === "OPERATING" ? html`<div class="row-actions"><button class="btn sm" type="button" data-act="tool-approve" data-id="${s.id}" data-tool="${t.name}" data-action="${t.action}">승인</button></div>` : ""}</td></tr>`; })}</tbody></table>
+        <td>${lastUse}</td><td>${deadline}</td><td>${blocked ? chip("block", "사용 불가") : sunsetStatus}</td><td class="num">${registration?.intake_id && registration.tools?.[t.name] ? html`<div class="row-actions"><button class="btn sm ${blocked ? "" : "danger"}" type="button" data-act="tool-block" data-id="${s.id}" data-tool="${t.name}" data-blocked="${blocked ? "" : "1"}">${blocked ? "차단 해제" : "차단"}</button>${registration.tool_reviews?.[t.name] ? html`<button class="btn sm" type="button" data-act="tool-confirm" data-id="${s.id}" data-tool="${t.name}" data-confirm="${registration.tool_reviews[t.name].confirm ? "" : "1"}">${registration.tool_reviews[t.name].confirm ? "본인 확인 끄기" : "본인 확인 켜기"}</button>` : ""}${registration.tool_reviews?.[t.name] && t.action === "r" ? html`<button class="btn sm" type="button" data-act="tool-window" data-id="${s.id}" data-tool="${t.name}" data-limit="${registration.tool_reviews[t.name].window_document_limit ?? ""}" data-minutes="${registration.tool_reviews[t.name].window_minutes ?? ""}" title="한 사람이 정해진 시간 안에 이 도구로 받을 수 있는 문서 수">시간창 한도</button>` : ""}</div>` : registration?.intake_id && !blocked && s.lifecycle === "OPERATING" ? html`<div class="row-actions"><button class="btn sm" type="button" data-act="tool-approve" data-id="${s.id}" data-tool="${t.name}" data-action="${t.action}">승인</button></div>` : ""}</td></tr>`; })}</tbody></table>
       ${registration ? scopeTable(registration.tools, registration.tool_reviews, registration.data_class, registration.intake_id ? s.id : null, registration.address_tools || [], false, !String(s.endpoint || "").startsWith("local:")) : ""}</div>` },
     ...(applied ? [{ key: "policies", label: "정책 점검표", body: scorecardPanel(applied) }] : featureLedger ? [{ key: "policies", label: "적용 정책", body: applicablePanel({ remote: s.deployment !== "local",
       actions: Object.values(registration?.tools || {}).length ? Object.values(registration.tools) : tools.map((t) => t.action) }) }] : []),
@@ -1933,7 +1933,7 @@ async function serverRollout(id, detail) {
   const list = data.devices, applied = list.filter((d) => d.applied).length;
   box.innerHTML = String(html`<div class="note ${applied < list.length ? "warn" : ""}"><b>직원 PC 반영 · ${list.length ? `${applied}/${list.length}대` : "대상 PC 없음"}</b>
     ${list.length ? html`<ul class="small">${list.map((d) => html`<li>${d.hostname}${d.owner_name ? ` · ${d.owner_name}` : ""} · ${d.applied ? "반영됨" : "반영 대기"}${d.heartbeat_at ? ` · 최근 보고 ${ago(d.heartbeat_at)}` : ""}</li>`)}</ul>` : ""}
-    <div class="small">직원 PC는 ${Math.round(data.heartbeat_seconds / 60) || 1}분마다 보내는 점검 보고 때 새 설정을 받습니다. 직원은 내 MCP → 사용 가능한 MCP 또는 PC의 <code>mint servers</code>에서 확인하고, 새로 시작한 Claude Code·Codex 세션부터 사용합니다.</div></div>`);
+    <div class="small">점검 보고 주기 ${Math.round(data.heartbeat_seconds / 60) || 1}분</div></div>`);
   if (applied < list.length) setTimeout(() => serverRollout(id, detail), 10000);
 }
 const resourceName = (a) => (typeof a === "string" ? a : a?.name || JSON.stringify(a));
@@ -1993,7 +1993,7 @@ function builtinTabs(conn, items) {
   const reports = conn.reports || {};
   const reportSub = reports.last ? `엔드포인트 ${reports.pcs}대 · 마지막 보고 ${ago(reports.last)}` : "";
   const none = (what) => reports.last ? empty(`보고한 엔드포인트에 ${what} 없음`)
-    : empty("커넥터 목록 보고 없음 · 엔드포인트가 Claude Code·Codex의 커넥터 목록을 보고하면 표시됩니다");
+    : empty("커넥터 목록 보고 없음");
   return html`<div class="stack">
     <div class="row-actions connector-tab-actions"><button class="btn" type="button" data-act="connector-policy">커넥터 설정 내보내기</button></div>
     ${panel("기본 기능", html`<table class="data">${BUILTIN_HEAD("기능")}<tbody>${features.map(builtinRow)}</tbody></table>
@@ -2651,10 +2651,10 @@ function intakeNewBody(query, catalog) {
             <label data-intake-field="remote-endpoint" ${fromRepo ? raw("hidden") : ""}>MCP 주소<input name="endpoint_url" aria-invalid="false" aria-describedby="intake-endpoint_url-error" type="url" required maxlength="500" placeholder="https://…/mcp" value="${fromRepo ? "" : pre.source}" ${fromRepo ? raw("disabled") : ""} /><span id="intake-endpoint_url-error" data-field-error="endpoint_url" role="alert"></span></label>
           </div>
           <p class="note" data-intake-github hidden>이 주소는 GitHub 저장소입니다. 원격 MCP가 아니라 소스 코드로 신청합니다. <button class="btn sm" type="button" data-act="intake-to-repo">소스 코드로 바꾸기</button></p>
-          <label>사용 목적<textarea name="purpose" aria-invalid="false" aria-describedby="intake-purpose-error" required minlength="10" maxlength="1000" placeholder="이 MCP로 할 업무를 적어 주세요. 예: 공개 라이브러리 문서를 찾아 코드 작성에 참고합니다.">${pre.purpose}</textarea><span id="intake-purpose-error" data-field-error="purpose" role="alert"></span></label>
+          <label>사용 목적<textarea name="purpose" aria-invalid="false" aria-describedby="intake-purpose-error" required minlength="10" maxlength="1000" placeholder="예: 공개 라이브러리 문서를 찾아 코드 작성에 참고">${pre.purpose}</textarea><span id="intake-purpose-error" data-field-error="purpose" role="alert"></span></label>
           ${pre.asked ? html`<input type="hidden" name="endpoint_request_id" value="${pre.asked}" />` : ""}
           <fieldset data-intake-field="remote-endpoint" ${fromRepo ? raw("hidden disabled") : ""}><legend>필요한 도구</legend>
-            <p class="small muted">MCP 주소를 입력하면 이 서버가 제공하는 도구를 자동으로 불러와 모두 선택합니다. 쓰지 않을 도구만 선택을 해제하세요. 선택한 도구만 승인 심사를 거쳐 사용할 수 있으며, 하나 이상 선택해야 합니다.</p>
+            <p class="small muted">쓰지 않을 도구는 선택을 해제하세요. 하나 이상 선택해야 합니다.</p>
             <button class="btn" type="button" data-act="intake-discover">도구 불러오기</button>
             <div data-requested-tools></div><span id="intake-requested_tool-error" data-field-error="requested_tool" role="alert"></span>
           </fieldset>
@@ -2819,7 +2819,7 @@ function riskCell(r) {
 function riskView(risk, proposed = null) {
   if (!risk) return empty("기록 없음");
   const tierCell = risk.status === "ok" ? chip(...RISK_TIER[risk.tier])
-    : proposed?.tier && RISK_TIER[proposed.tier] ? html`${chip(...RISK_TIER[proposed.tier])}<span class="sub">신청에 없는 영향평가 항목은 기본값으로 산정했습니다. 승인하면 이 등급으로 기록합니다.</span>`
+    : proposed?.tier && RISK_TIER[proposed.tier] ? html`${chip(...RISK_TIER[proposed.tier])}<span class="sub">신청에 없는 영향평가 항목은 기본값으로 산정</span>`
     : chip("alert", "입력 대기");
   return html`<div class="stack">
     ${kv([["위험 등급", tierCell],
@@ -2960,10 +2960,10 @@ async function intakeDetail(id, tab) {
     ["공급자 평판", grade(evidence.supplier_reputation?.grade, SUPPLIER_GRADE)],
     ["패키지 평판", remote ? "해당 없음" : grade(evidence.reputation_summary?.grade, REPUTATION_GRADE)]]);
   const view = tabGroups([[
-    { key: "summary", label: "요약", body: html`<div class="stack">${intakeCard ? html`<a class="intake-card-line" href="#/intake/${encodeURIComponent(id)}?t=policies">${chip(...CARD_LEVEL[intakeCard.level])}<span>${`도입 점검 ${intakeCard.total}개 · 충족 ${intakeCard.counts.pass} · 확인 필요 ${intakeCard.counts.watch} · 미충족 ${intakeCard.counts.fail}`}</span><b>${intakeCard.score ?? "—"}점</b></a>` : ""}${r.provisional?.open ? panel("선허용", html`<p>${r.provisional.kind === "source" ? `검사를 모두 통과해 소스를 먼저 승인했습니다. ${when(r.provisional.valid_until)}에 닫힙니다. 정식 승인하면 기한이 90일로 바뀌고, 승인 취소하면 바로 닫힙니다.`
-        : `검사를 모두 통과해 신청자 본인에게 읽기 도구 ${r.provisional.tools.length}개를 먼저 열었습니다. ${when(r.provisional.valid_until)}에 닫힙니다. 정식 승인하면 사용 대상과 기한을 새로 정하고, 회수하면 바로 닫힙니다.`}</p>
+    { key: "summary", label: "요약", body: html`<div class="stack">${intakeCard ? html`<a class="intake-card-line" href="#/intake/${encodeURIComponent(id)}?t=policies">${chip(...CARD_LEVEL[intakeCard.level])}<span>${`도입 점검 ${intakeCard.total}개 · 충족 ${intakeCard.counts.pass} · 확인 필요 ${intakeCard.counts.watch} · 미충족 ${intakeCard.counts.fail}`}</span><b>${intakeCard.score ?? "—"}점</b></a>` : ""}${r.provisional?.open ? panel("선허용", html`<p>${r.provisional.kind === "source" ? "정식 승인하면 기한이 90일로 바뀌고, 승인 취소하면 바로 닫힙니다."
+        : "정식 승인하면 사용 대상과 기한을 새로 정하고, 회수하면 바로 닫힙니다."}</p>
       ${kv([r.provisional.kind === "source" ? ["열린 범위", "소스 승인(신청자)"] : ["먼저 열린 도구", r.provisional.tools.join(", ")], ...(r.provisional.deferred?.length ? [["정식 승인 뒤 열리는 도구", r.provisional.deferred.join(", ")]] : []),
-        ["열린 근거", r.provisional.basis === "preapproval" ? "사전 승인 목록" : r.provisional.kind === "source" ? "High 이상 발견 없음 · 패키지 평판 높음" : "공급자 평판 높음 · 도구 설명 검사 통과"], ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? panel("신청 정보", intakeProposalView(out)) : ""}${previewError ? html`<div class="note warn">${previewError}</div>` : ""}${evidence.managed_source_pending ? panel("PC 연결", evidence.managed_source_error ? html`<div class="note warn">PC에 연결하지 못했습니다: ${evidence.managed_source_error}</div>` : html`<p>승인한 MCP를 PC에서 확인해 등록하는 중입니다. 보통 1분 안에 끝납니다.</p>`) : ""}
+        ["열린 근거", r.provisional.basis === "preapproval" ? "사전 승인 목록" : r.provisional.kind === "source" ? "High 이상 발견 없음 · 패키지 평판 높음" : "공급자 평판 높음 · 도구 설명 검사 통과"], ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? panel("신청 정보", intakeProposalView(out)) : ""}${previewError ? html`<div class="note warn">${previewError}</div>` : ""}${evidence.managed_source_pending ? panel("PC 연결", evidence.managed_source_error ? html`<div class="note warn">PC에 연결하지 못했습니다: ${evidence.managed_source_error}</div>` : html`<p>PC에 등록하는 중</p>`) : ""}
     ${reviewable && sourceRelease && r.status === "VALIDATED" && !sourceApproved && !sourceRunnable(r) ? html`<div class="note warn">실행 진입 파일을 찾지 못해 MCP 서버로 등록되지 않습니다. 승인하면 신청자가 소스를 내려받을 수만 있습니다.</div>` : ""}
     ${downloadable ? panel("소스 받기", html`${evidence.managed_source ? "" : html`<p>실행 진입 파일을 찾지 못해 MCP 서버로 등록하지 않았습니다.</p>`}<p>신청자는 CLIMINT의 <code>mint sources</code>에서 받을 수 있습니다.</p>`) : ""}
     ${by.summary?.body || (out ? "" : by.contract.body)}</div>` },
@@ -3199,7 +3199,7 @@ function reputationView(evidence, status) {
     ])}
     ${hits.length ? hitTable(hits) : ""}
     ${found.length ? findingTable(found) : ""}
-    ${other.length || otherHits.length ? html`<h4>저장소의 다른 경로</h4><p class="small muted">신청 경로 밖에서 나온 항목이며 등급 판정에는 반영하지 않습니다.</p>
+    ${other.length || otherHits.length ? html`<h4>저장소의 다른 경로</h4><p class="small muted">등급 판정 제외</p>
       ${otherHits.length ? hitTable(otherHits) : ""}${other.length ? findingTable(other) : ""}` : ""}
   </div>`;
 }
@@ -3557,7 +3557,7 @@ const policyDeployLabel = (ledger, key) => typeof ledger.deployment?.[key] !== "
   : ledger.deployment[key] ? "일치" : "불일치";
 
 function auditTools() {
-  return html`<div class="row-actions"><button class="btn primary" data-act="audit-export" title="현재 조회 조건의 감사 필드를 최대 500건씩 내보냅니다.">증빙 내보내기</button><button class="btn" id="audit-export-next" data-act="audit-export-next" hidden>다음 증빙 내보내기</button></div>`;
+  return html`<div class="row-actions"><button class="btn primary" data-act="audit-export">증빙 내보내기</button><button class="btn" id="audit-export-next" data-act="audit-export-next" hidden>다음 증빙 내보내기</button></div>`;
 }
 
 const incidentsPanel = (incidentData) => panel("사고 보고 기한", incidentData === null ? html`<div class="note bad">조회 실패</div>` : html`${incidentData.incidents.length ? html`<table class="data"><thead><tr><th>사고</th><th>관할·단계</th><th>기한</th><th>남은 시간</th><th>상태</th></tr></thead><tbody>${incidentData.incidents.flatMap((incident) => incident.deadlines.map((deadline) => html`<tr class="clickable" tabindex="0" data-act="incident-evidence" data-id="${incident.id}">
@@ -3601,7 +3601,7 @@ function auditTab(retention, incidentData) {
       ["검증 시각", when(lastVerify.at, { seconds: true })], ["검증 건수", lastVerify.checked ?? "—"]]) : empty("아직 검증하지 않음"),
       { end: html`<button class="btn" type="button" data-act="audit-verify">지금 검증</button>` })}
     ${settingLine("보존 기간", retention ? `${retention.days}일` : "조회 실패", "retention")}
-    ${panel("SIEM 전달", html`<p class="muted small">호출 판정은 API Activity(6003), 경보는 Detection Finding(2004), 승인·검토 기록은 Entity Management(3004) 형식의 OCSF 1.4 이벤트로 HTTPS 수신 주소에 보냅니다. 도구 인자와 결과 본문은 보내지 않습니다.</p>
+    ${panel("SIEM 전달", html`<p class="muted small">도구 인자와 결과 본문은 보내지 않습니다.</p>
       ${basisLine(["POL-E-25", "POL-E-26", "POL-E-27", "POL-E-28", "POL-O-16"])}`,
       { end: html`<button class="btn" type="button" data-act="siem-sample">OCSF 이벤트 보기</button>` })}
     ${panel("내보내기", html`<div class="filters">${input("since", "시작", "text", koInput(f.since))}${input("until", "종료", "text", koInput(f.until))}
@@ -3656,7 +3656,7 @@ async function exceptionDialog(preset = {}) {
   if (!people.length || !servers.length) { toast("예외를 줄 사용자나 서버가 없습니다.", true); return false; }
   const server = servers.some((s) => s.id === preset.server) ? preset.server : servers[0].id;
   const pending = ask({ title: `예외 추가 · ${orgPolicyTitle("POL-E-17") || "POL-E-17"}`, confirm: "부여", fields: html`
-    <p class="small muted">지정한 직원이 이 도구로 받을 수 있는 문서 수 한도만 기간 동안 바꿉니다. 요청당 결과 상한과 다른 검사는 그대로 적용되며, 기간이 끝나거나 회수하면 기존 한도로 돌아갑니다.</p>
+    <p class="small muted">문서 수 한도만 기간 동안 바꿉니다. 다른 검사는 그대로 적용되고, 기간이 끝나거나 회수하면 기존 한도로 돌아갑니다.</p>
     ${field.select("user", "사용자", Object.fromEntries(people.map((a) => [a.user_id, a.display_name || a.user_id])), preset.user || "")}
     ${field.select("server", "서버", Object.fromEntries(servers.map((s) => [s.id, s.display_name || s.id])), server)}
     ${field.select("tool", "도구", Object.fromEntries((tools.get(server) || []).map((name) => [name, name])), preset.tool || "")}
@@ -3901,9 +3901,9 @@ function scorecardPanel(card, { intake = false } = {}) {
   const c = card.counts;
   return html`<div class="stack">
     <div class="score-head"><div class="score-big"><b>${card.score ?? "—"}</b><span>/ 100</span></div>
-      <div><p class="coverage-lead">${intake ? `도입 점검 ${card.total}개 중 충족 ${c.pass}개, 확인 필요 ${c.watch}개, 미충족 ${c.fail}개입니다.`
-        : `이 MCP에 적용되는 정책 ${card.total}개 중 충족 ${c.pass}개, 확인 필요 ${c.watch}개, 미충족 ${c.fail}개입니다.`}</p>
-        ${chip(...CARD_LEVEL[card.level])}${c.na ? html` <span class="sub">${`종료할 때 적용되는 정책 ${c.na}개는 세지 않습니다.`}</span>` : ""}
+      <div><p class="coverage-lead">${intake ? `도입 점검 ${card.total}개 · 충족 ${c.pass} · 확인 필요 ${c.watch} · 미충족 ${c.fail}`
+        : `적용 정책 ${card.total}개 · 충족 ${c.pass} · 확인 필요 ${c.watch} · 미충족 ${c.fail}`}</p>
+        ${chip(...CARD_LEVEL[card.level])}${c.na ? html` <span class="sub">${`종료 시 적용 정책 ${c.na}개 제외`}</span>` : ""}
         ${scoreTrend(card.history)}</div></div>
     <table class="data applicable-table"><thead><tr><th>정책</th><th>상태</th><th>판단 근거</th><th>충족 기능</th></tr></thead>
     ${stages.map((stage) => html`<tbody><tr class="group-row"><th colspan="4" scope="colgroup">${stage}</th></tr>
@@ -3939,7 +3939,7 @@ function applicablePanel(target, applied = null) {
   };
   const order = ["도입 심사", "등록·연결", "호출 통제", "변경 관리", "기록·경보", "종료·폐기"];
   const areas = [...new Set(rows.map(([, x]) => x.feature.area))].sort((a, b) => (order.indexOf(a) + 99) % 99 - (order.indexOf(b) + 99) % 99);
-  return html`<div class="stack"><p class="coverage-lead">${`이 MCP에 적용되는 정책은 ${rows.length}개입니다. 자동 집행 ${counts.enforced}개, 기록·확인 ${counts.recorded}개, 제품 밖 조치가 함께 필요한 정책 ${counts.partial}개입니다.`}</p>
+  return html`<div class="stack"><p class="coverage-lead">${`적용 정책 ${rows.length}개 · 자동 집행 ${counts.enforced}개 · 기록·확인 ${counts.recorded}개 · 제품 밖 조치 필요 ${counts.partial}개`}</p>
     <table class="data applicable-table"><thead><tr><th>정책</th><th>충족 기능</th><th>방식</th>${applied ? html`<th class="num">최근 ${applied.days}일 판정</th>` : ""}</tr></thead>
     ${areas.map((area) => html`<tbody><tr class="group-row"><th colspan="${applied ? 4 : 3}" scope="colgroup">${area}</th></tr>
       ${rows.filter(([, x]) => x.feature.area === area).map(([pid, { feature: f, entry: e }]) => { const h = applied ? hits(pid) : null;
@@ -3975,8 +3975,7 @@ function standardsPanel(policies) {
   return panel("표준별 충족", html`<table class="data std-table"><thead><tr><th>표준·지침</th><th class="num">연결 조항</th><th class="num">관련 정책</th><th>제품 충족</th><th class="num">제품만으로</th></tr></thead><tbody>
     ${rows.map((r) => html`<tr><td><b>${r.source}</b></td><td class="num">${r.items}</td><td class="num">${r.ids.length}</td>
       <td>${stateBar("", [{ label: "자동 집행", value: r.c.enforced, tone: "allow" }, { label: "기록·확인", value: r.c.recorded, tone: "approval" }, { label: "일부 · 제품 밖 조치", value: r.c.partial, tone: "alert" }])}<span class="sub">${`자동 집행 ${r.c.enforced} · 기록·확인 ${r.c.recorded} · 일부 ${r.c.partial}`}</span></td>
-      <td class="num"><b>${r.rate}%</b></td></tr>`)}</tbody></table>
-    <p class="muted small">「제품만으로」는 관련 정책 가운데 제품이 자동으로 집행하거나 확인·기록까지 하는 정책의 비율입니다. 나머지는 제품 밖 조치가 함께 있어야 충족됩니다.</p>`, { flush: true });
+      <td class="num"><b>${r.rate}%</b></td></tr>`)}</tbody></table>`, { flush: true });
 }
 
 function coverageTab(policies) {
@@ -3988,10 +3987,8 @@ function coverageTab(policies) {
   for (const f of featureLedger.features) for (const [pid, e] of Object.entries(f.policies || {})) if (e.outside) outside.push({ pid, f, e });
   outside.sort((a, b) => byPolicyId(a.pid, b.pid));
   return html`<div class="stack">
-    ${panel("정책 충족 현황", html`<p class="coverage-lead">${`조직 보안 정책 ${ids.length}개 중 ${enforced}개는 제품이 자동으로 집행하고, ${recorded}개는 제품에서 확인하고 기록하며, ${partial}개는 제품 밖 조치가 함께 필요합니다.`}</p>
-      ${none ? html`<p class="muted small">${`제품 기능이 정리되지 않은 정책은 ${none}개입니다.`}</p>` : ""}
-      ${stateBar("정책 충족", [{ label: "자동 집행", value: enforced, tone: "allow" }, { label: "기록·확인", value: recorded, tone: "approval" },
-        { label: "일부 · 제품 밖 조치", value: partial, tone: "alert" }, ...(none ? [{ label: "기능 없음", value: none, tone: "outline" }] : [])])}`)}
+    ${panel("정책 충족 현황", html`${stateBar("정책 충족", [{ label: "자동 집행", value: enforced, tone: "allow" }, { label: "기록·확인", value: recorded, tone: "approval" },
+        { label: "일부 · 제품 밖 조치", value: partial, tone: "alert" }, ...(none ? [{ label: "기능 없음", value: none, tone: "outline" }] : [])])}`, { sub: `${ids.length}개` })}
     ${standardsPanel(policies)}
     ${panel("기능별 충족 정책", html`<table class="data coverage-table"><thead><tr><th>기능</th><th>영역</th><th>적용 대상</th><th>충족 정책</th></tr></thead><tbody>
       ${featureLedger.features.map((f) => html`<tr><td><b>${lx(f, "name")}</b><span class="sub">${lx(f, "summary")}</span></td><td class="nowrap">${f.area}</td><td class="small">${FEATURE_APPLIES[f.applies] || f.applies}</td>
@@ -4721,7 +4718,7 @@ const ACTIONS = {
       input.type = "hidden"; input.name = "ticket"; input.value = result.ticket;
       form.append(input); document.body.append(form);
       try { form.submit(); } finally { form.remove(); }
-      toast("다운로드를 시작했습니다. 브라우저 다운로드 목록을 확인하세요.");
+      toast("다운로드를 시작했습니다.");
     } finally {
       el.textContent = label;
       el.disabled = false;
@@ -5034,7 +5031,7 @@ const ACTIONS = {
     closeDrawer(); toast(confirm ? "이 도구는 호출마다 요청자 본인의 확인을 받습니다." : "이 도구의 본인 확인을 껐습니다."); reload();
   },
   async "tool-window"(el) {
-    const fd = await ask({ title: `시간창 한도 · ${el.dataset.tool}`, body: "한 사람이 정해진 시간 안에 이 도구로 받을 수 있는 문서 수입니다. 비워 두면 기본 값을 따릅니다.",
+    const fd = await ask({ title: `시간창 한도 · ${el.dataset.tool}`, body: "비워 두면 기본 값을 따릅니다.",
       fields: html`${field.text("limit", "시간창 문서 수 한도", 'type="number" min="1" max="1000000" step="1"', el.dataset.limit)}
         ${field.text("minutes", "시간창(분)", 'type="number" min="1" max="1440" step="1"', el.dataset.minutes)}`, confirm: "저장" });
     if (!fd) return;
@@ -5060,7 +5057,7 @@ const ACTIONS = {
   async "server-extend"(el) {
     const fd = await ask({ title: `사용 기한 연장 · ${el.dataset.name}`, confirm: "연장", fields: html`${kv([["현재 기한", when(el.dataset.until)]])}
       <label>연장 기간<select name="days">${[30, 90, 180].map((d) => html`<option value="${d}" ${d === 90 ? raw("selected") : ""}>${d}일</option>`)}</select></label>
-      <label>연장 사유<textarea name="reason" required minlength="10" maxlength="500" placeholder="계속 쓰는 이유와 확인한 내용을 적으세요."></textarea></label>` });
+      <label>연장 사유<textarea name="reason" required minlength="10" maxlength="500"></textarea></label>` });
     if (!fd) return;
     const result = await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/extend`, { method: "POST",
       body: { days: Number(fd.get("days")), reason: String(fd.get("reason")).trim() } });
