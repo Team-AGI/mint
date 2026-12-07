@@ -984,7 +984,7 @@ def install(args):
     python = PROGRAMS / "python" / "python.exe"
     lock_down(PROGRAMS)
     for name in ("managed-windows.py", "agent.py", "os-observer-windows.py", "offline_buffer.py", "windows_status.py", "kit_screen.py", "kit_access.py",
-                 "mcp_relay.py"):
+                 "mcp_relay.py", "windows_watch.py"):
         source = Path(__file__).parent / name
         if source.resolve() != (PROGRAMS / name).resolve():
             write_file(PROGRAMS / name, source.read_text(encoding="utf-8"))
@@ -1205,6 +1205,14 @@ def serve(args):
                 latest.update(inventory=inventory_status, os=os_observer)
             time.sleep(55)
     threading.Thread(target=observe, daemon=True).start()
+    # MCP watch (user mode): ends an MCP server or client the employee starts outside the kit, the approved local
+    # servers this service starts excepted. It lives and dies with this service, as the heartbeat check reports.
+    agent = sibling("agent.py")
+    agent.CONFIG["ENDPOINT_HARNESS_PATHS"] = config.get("harness_paths", [])
+    watch = sibling("windows_watch.py").Watch(
+        config["sid"], PROGRAMS, agent.PROCESS_MARKERS, agent.harness_process,
+        lambda events: request(config, "/api/endpoint/os-events", {"endpoint_id": config["endpoint_id"], "events": events}))
+    threading.Thread(target=watch.run, daemon=True).start()
     sent = {}
     while True:
         pause = 10  # until the organization activates the device: the first token follows within seconds
@@ -1244,6 +1252,7 @@ def serve(args):
                 record({"claude_desktop_policy": "failed", "error": type(exc).__name__})
             findings = []
             hashes, health = checks(config, policy, findings=findings)
+            health["kernel_watch"] = watch.alive()
             beat = {"policy_hash": policy["policy_hash"], "configuration_hashes": hashes, "checks": health,
                     "user_command_settings": findings}
             try:

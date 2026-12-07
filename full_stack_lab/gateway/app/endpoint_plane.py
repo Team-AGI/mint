@@ -1037,7 +1037,7 @@ def managed_mode(device: dict) -> str:
 
 
 def managed_checks(device: dict, reported: dict | None = None) -> set[str]:
-    # The kernel watch exists only where the kit could load it (Linux with BTF). Once a device has reported it,
+    # The MCP watch exists where the kit runs it (Linux with BTF: eBPF; Windows: the service's user-mode watch). Once reported,
     # it is required for good: stopping the watch, or reinstalling a kit without it, quarantines the PC.
     watch = ({"kernel_watch"} if (device.get("detail") or {}).get("kernel_watch_checked") or "kernel_watch" in (reported or {})
              else set())

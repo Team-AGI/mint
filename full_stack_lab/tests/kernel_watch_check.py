@@ -72,6 +72,26 @@ ok("check: a device that reports it must keep reporting it",
    and checks(watched, {"protected_configs": True}) == {"protected_configs", "kernel_watch"}
    and "kernel_watch" in checks(isolated, {}))
 
+spec = importlib.util.spec_from_file_location("windows_watch", AGENT / "windows_watch.py")
+ww = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ww)
+try:
+    ww.self_check()
+    ok("windows: judges stdio, SSE, Streamable HTTP and model API MCP by what a process runs; kit and approved exempt", True)
+except AssertionError as exc:
+    ok("windows: judges stdio, SSE, Streamable HTTP and model API MCP by what a process runs; kit and approved exempt",
+       False, error=repr(exc))
+windows = (AGENT / "managed-windows.py").read_text(encoding="utf-8")
+lists = {"gateway kit": "windows_watch.py" in service["KIT_FILES"]["windows"],
+         "install copy": re.search(r'for name in \([^)]*"windows_watch\.py"', windows) is not None,
+         "approved list": "'windows_watch.py'" in (AGENT / "windows-trust.ps1").read_text(encoding="utf-8"),
+         "staged files": "'windows_watch.py'" in (AGENT / "windows-worker.ps1").read_text(encoding="utf-8"),
+         "runtime imports": '"windows_watch.py"' in (AGENT / "runtime-check.py").read_text(encoding="utf-8")}
+ok("windows kit: every file list ships the watch (the approved list must match the kit exactly)", all(lists.values()), lists=lists)
+console = (APP / "agent_static" / "console.js").read_text(encoding="utf-8")
+ok("windows service reports the watch as a check, and the console names it",
+   'health["kernel_watch"] = watch.alive()' in windows and 'kernel_watch: "MCP 감시"' in console)
+
 main = (APP / "main.py").read_text(encoding="utf-8")
 literal = re.search(r"class EndpointOSEvent\(StrictModel\):.*?kind: Literal\[([^\]]+)\]", main, re.DOTALL)
 tables = (APP / "v2_tables.sql").read_text(encoding="utf-8")

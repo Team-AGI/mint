@@ -2175,7 +2175,7 @@ ROUTES.connections = async (_, tab, query = new URLSearchParams()) => {
 };
 
 const VENDOR_CONSOLE = { blocked: "차단", limited: "제한 허용", allowed: "허용", unknown: "확인 불가" };
-const CHECK_LABEL = { apparmor_enforcing: "실행 통제", nftables_active: "네트워크 통제", firewall_enforcing: "네트워크 통제", pf_enforcing: "네트워크 통제", protected_configs: "설정 보호", ordinary_account: "일반 계정", user_command_helpers: "사용자 명령 헬퍼 없음" };
+const CHECK_LABEL = { apparmor_enforcing: "실행 통제", nftables_active: "네트워크 통제", firewall_enforcing: "네트워크 통제", pf_enforcing: "네트워크 통제", protected_configs: "설정 보호", kernel_watch: "MCP 감시", ordinary_account: "일반 계정", user_command_helpers: "사용자 명령 헬퍼 없음" };
 function checksChip(checks) {
   const entries = Object.entries(checks || {});
   if (!entries.length) return NONE;
@@ -4343,7 +4343,7 @@ const ACTIONS = {
         ["엔드포인트", record.endpoint_id], ["호스트", record.hostname], ["종류", osEventKind(record)],
         ["전송 방식", MCP_TRANSPORT[details.transport] || details.transport], ["메서드", details.method], ["도구", details.tool],
         ["대상", details.target], ["MCP 서버", details.server_name], ["프로세스", details.process], ["상위 프로세스", details.parent],
-        ["근거 정책", details.policy_id], ["발생", when(record.observed_at, { seconds: true })], ["수신", when(record.received_at, { seconds: true })]]
+        ["탐지 근거", details.evidence], ["근거 정책", details.policy_id], ["발생", when(record.observed_at, { seconds: true })], ["수신", when(record.received_at, { seconds: true })]]
         : record.record_kind === "os-event" && record.kind === "kill-attempt" ? [
         ["엔드포인트", record.endpoint_id], ["호스트", record.hostname], ["종류", osEventKind(record)],
         [details.method === "restart" ? "대상" : "보낸 프로세스", details.process], ["신호", details.signal], ["발생", when(record.observed_at, { seconds: true })],
