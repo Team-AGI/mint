@@ -86,6 +86,7 @@ lists = {"gateway kit": "windows_watch.py" in service["KIT_FILES"]["windows"],
          "install copy": re.search(r'for name in \([^)]*"windows_watch\.py"', windows) is not None,
          "approved list": "'windows_watch.py'" in (AGENT / "windows-trust.ps1").read_text(encoding="utf-8"),
          "staged files": "'windows_watch.py'" in (AGENT / "windows-worker.ps1").read_text(encoding="utf-8"),
+         "one-click installer": "'windows_watch.py'" in (AGENT / "windows-oneclick.ps1.in").read_text(encoding="utf-8"),
          "runtime imports": '"windows_watch.py"' in (AGENT / "runtime-check.py").read_text(encoding="utf-8")}
 ok("windows kit: every file list ships the watch (the approved list must match the kit exactly)", all(lists.values()), lists=lists)
 console = (APP / "agent_static" / "console.js").read_text(encoding="utf-8")
