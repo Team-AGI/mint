@@ -181,6 +181,10 @@ ALTER TABLE endpoint_os_events ADD COLUMN IF NOT EXISTS raw_sha256 text;
 ALTER TABLE endpoint_os_events ADD COLUMN IF NOT EXISTS denial_class text CHECK (denial_class IN ('harness_startup','blocked_attempt','unknown'));
 CREATE INDEX IF NOT EXISTS endpoint_os_events_raw_idx ON endpoint_os_events(endpoint_id, raw_sha256) WHERE raw_sha256 IS NOT NULL;
 CREATE INDEX IF NOT EXISTS endpoint_os_events_observed_idx ON endpoint_os_events(endpoint_id, observed_at DESC);
+-- Kernel watch (eBPF): MCP that went around the Gateway, and fatal signals sent to the watch itself.
+ALTER TABLE endpoint_os_events DROP CONSTRAINT IF EXISTS endpoint_os_events_kind_check;
+ALTER TABLE endpoint_os_events ADD CONSTRAINT endpoint_os_events_kind_check CHECK (kind IN (
+  'execution-denied', 'network-denied', 'mcp-intercepted', 'kill-attempt'));
 
 -- A bounded local observer buffer reports any intentional discard after reconnection.
 -- Unique event IDs make retries append-only without retaining source log content.

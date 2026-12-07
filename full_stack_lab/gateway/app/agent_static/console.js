@@ -2117,7 +2117,7 @@ function showShadowGroup(index) {
       ${listeners.map((l) => recordRow("listener", l.id, html`<td class="small nowrap">${when(l.observedAt)}</td><td>${entityRef(l.endpointId)}</td><td class="small mono address">${l.address}${l.port ? `:${l.port}` : ""}</td><td>${evidenceChip(l.provenance)}</td>`))}</tbody></table>` : empty("수신기 관측 없음") },
     { key: "denials", label: "차단 기록", n: events.length, body: events.length ? html`<table class="data"><thead><tr><th>시각</th><th>엔드포인트</th><th>종류</th><th>대상</th></tr></thead><tbody>
       ${events.map((e) => recordRow("os-event", e.id, html`<td class="nowrap">${when(e.observed_at)}</td><td>${entityRef(e.endpoint_id)}</td>
-        <td>${chip("block", e.kind === "network-denied" ? "네트워크 차단" : e.kind === "execution-denied" ? "실행 차단" : "차단 기록")}</td><td class="mono small address">${osEventTarget(e)}</td>`))}</tbody></table>` : empty("수신된 차단 기록 없음") },
+        <td>${chip(osEventObserved(e) ? "outline" : "block", osEventKind(e))}</td><td class="mono small address">${osEventTarget(e)}</td>`))}</tbody></table>` : empty("수신된 차단 기록 없음") },
   ]);
 }
 
@@ -2182,8 +2182,17 @@ function checksChip(checks) {
   const failed = entries.filter(([, v]) => !v).map(([k]) => CHECK_LABEL[k] || k);
   return failed.length ? chip("block", `미충족 ${failed.join(", ")}`) : chip("allow", `정상 ${entries.length}/${entries.length}`);
 }
+const MCP_TRANSPORT = { stdio: "stdio", "streamable-http": "Streamable HTTP", sse: "SSE", "llm-api": "모델 API 원격 MCP" };
+const osEventObserved = (e) => e.kind === "mcp-intercepted" && (e.details || {}).action !== "blocked";
+function osEventKind(e) {
+  if (e.kind === "mcp-intercepted") return osEventObserved(e) ? "MCP 우회 관측" : "MCP 우회 차단";
+  if (e.kind === "kill-attempt") return (e.details || {}).method === "restart" ? "감시 비정상 종료" : "감시 종료 시도";
+  return { "network-denied": "네트워크 차단", "execution-denied": "실행 차단" }[e.kind] || "차단 기록";
+}
 function osEventTarget(e) {
   const d = e.details || {};
+  if (e.kind === "mcp-intercepted") return `${d.target || d.server_name || "—"}${d.tool ? ` ${d.tool}` : ""}`;
+  if (e.kind === "kill-attempt") return d.process || "—";
   if (e.kind === "network-denied") return `${d.destination_ip || "—"}${d.destination_port ? `:${d.destination_port}` : ""}${d.protocol ? ` ${d.protocol}` : ""}`;
   return d.executable || d.operation || "—";
 }
@@ -4330,8 +4339,17 @@ const ACTIONS = {
     const details = record.details || {};
     openDrawer(`${RECORD_KIND[record.record_kind]} #${record.id}`, html`<div class="drawer-summary">${record.record_kind === "os-event" ? chip(...denialClass(record.denial_class)) : ""}
       ${chip("outline", originLabel(record.origin))}<span class="muted small">${when(record.at, { seconds: true })}</span></div>`, [
-      { key: "record", label: "기록", body: kv(record.record_kind === "os-event" ? [
-        ["엔드포인트", record.endpoint_id], ["호스트", record.hostname], ["종류", record.kind === "network-denied" ? "네트워크 차단" : "실행 차단"],
+      { key: "record", label: "기록", body: kv(record.record_kind === "os-event" && record.kind === "mcp-intercepted" ? [
+        ["엔드포인트", record.endpoint_id], ["호스트", record.hostname], ["종류", osEventKind(record)],
+        ["전송 방식", MCP_TRANSPORT[details.transport] || details.transport], ["메서드", details.method], ["도구", details.tool],
+        ["대상", details.target], ["MCP 서버", details.server_name], ["프로세스", details.process], ["상위 프로세스", details.parent],
+        ["근거 정책", details.policy_id], ["발생", when(record.observed_at, { seconds: true })], ["수신", when(record.received_at, { seconds: true })]]
+        : record.record_kind === "os-event" && record.kind === "kill-attempt" ? [
+        ["엔드포인트", record.endpoint_id], ["호스트", record.hostname], ["종류", osEventKind(record)],
+        [details.method === "restart" ? "대상" : "보낸 프로세스", details.process], ["신호", details.signal], ["발생", when(record.observed_at, { seconds: true })],
+        ["수신", when(record.received_at, { seconds: true })]]
+        : record.record_kind === "os-event" ? [
+        ["엔드포인트", record.endpoint_id], ["호스트", record.hostname], ["종류", osEventKind(record)],
         ["대상", osEventTarget(record)], ["실행 시도 프로세스", details.parent_executable], ["프로파일", details.profile],
         ["작업", details.operation], ["발생", when(record.observed_at, { seconds: true })], ["수신", when(record.received_at, { seconds: true })]]
         : record.record_kind === "listener" ? [

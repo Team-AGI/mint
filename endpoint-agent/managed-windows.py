@@ -29,6 +29,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -1031,13 +1032,17 @@ def install(args):
         set_user_environment(config, {**ca_environment(config), "PATH_APPEND": str(PROGRAMS / "bin")})
         broadcast_environment()
     pythonw = python.with_name("pythonw.exe")
+    config_path.with_name("serve.state").unlink(missing_ok=True)  # this install stops the old task: not a kill
     started = time.time()
     powershell("""
 $a = New-ScheduledTaskAction -Execute $in.python -Argument $in.arguments
 $t = New-ScheduledTaskTrigger -AtStartup
+# A killed SYSTEM task is not a failed start, so the restart setting alone does not bring it back: a trigger every
+# minute does, and IgnoreNew leaves a running one alone.
+$r = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Days 3650)
 $p = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
-$s = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-Register-ScheduledTask -TaskName $in.name -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null
+$s = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName $in.name -Action $a -Trigger @($t, $r) -Principal $p -Settings $s -Force | Out-Null
 Start-ScheduledTask -TaskName $in.name
 """, {"python": str(pythonw), "name": TASK.format(user=args.user.lower()),
       "arguments": f'-B -I -S "{PROGRAMS / "managed-windows.py"}" serve --config "{config_path}"'})
@@ -1088,6 +1093,17 @@ def client_configs(profile):
             str(Path(profile) / ".grok/config.toml"), str(Path(profile) / ".config/opencode/opencode.json")]
 
 
+def previous_run_killed(marker):
+    """The service never exits by itself: a run that left no clean mark within this boot was ended from outside."""
+    boot = time.time() - time.monotonic()  # GetTickCount64: seconds since this boot
+    try:
+        last = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        last = {}
+    write_file(marker, json.dumps({"pid": os.getpid(), "boot": boot}))
+    return bool(last) and abs(last.get("boot", 0) - boot) < 120
+
+
 def serve(args):
     config = json.loads(args.config.read_text(encoding="utf-8"))
     verify_transport(config)
@@ -1108,6 +1124,7 @@ def serve(args):
         "ENDPOINT_TOOL_EVENT_FILES": str(Path(config["profile"]) / ".mcpgw" / "tool-events.jsonl")}))
     previous = config["policy_hash"]
     last_state = None
+    killed = previous_run_killed(args.config.with_name("serve.state"))
     from windows_status import publish
     status_path = PROGRAM_DATA / "MCPGatewayManagedTray" / config["sid"] / "status.json"
 
@@ -1203,6 +1220,14 @@ def serve(args):
                 config["policy_hash"] = policy["policy_hash"]
                 write_file(args.config, json.dumps(config))
             previous = policy["policy_hash"]
+            if killed:
+                with contextlib.suppress(OSError, ValueError, KeyError):
+                    request(config, "/api/endpoint/os-events", {"endpoint_id": config["endpoint_id"], "events": [{
+                        "event_id": f"serve-restart:{config['endpoint_id']}:{int(time.time())}",
+                        "observed_at": datetime.now(timezone.utc).isoformat(), "kind": "kill-attempt",
+                        "details": {"transport": "signal", "method": "restart", "process": "managed-windows",
+                                    "action": "restarted"}, "denial_class": "unknown"}]})
+                    killed = False
             if config.get("mode") == "simple" and restore_codex_block(config, policy):
                 record({"codex_block": "restored"})
             if config.get("mode") == "simple":

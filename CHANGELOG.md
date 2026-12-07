@@ -7,6 +7,17 @@
 
 ### 추가
 
+- **커널 MCP 감시(Linux 키트)** — 키트가 eBPF 감시(`mint-kwatch` 센서와 `kernel_watch.py`)를 설치해 직원 계정의 MCP 통신을 커널에서 봅니다. 하네스뿐 아니라 API 키로 모델을 부르는 스크립트가 쓰는 MCP도 잡습니다. 게이트웨이를 거치지 않은 MCP는 막고, 기록은 기기 관측 `mcp-intercepted`(근거 POL-R-01)로 기록 › 차단 기록에 남습니다. 내용은 보내지 않고 전송 방식·메서드·도구·대상·프로세스 이름만 보냅니다.
+  - stdio: 파이프로 `initialize` 응답(`protocolVersion`·`serverInfo`)을 내는 MCP 서버를 커널이 그 자리에서 끝냅니다. 키트 폴더 프로그램(중계 `mcp-bridge`)과 키트 서비스가 띄운 승인 MCP는 예외입니다.
+  - Streamable HTTP·SSE: OpenSSL TLS 평문(시스템 libssl, Node, uv·pyenv·conda Python)과 평문 HTTP에서 본문이 있는 요청을 보내기 직전에 멈추고, MCP JSON-RPC이면서 대상이 게이트웨이가 아니면 그 프로세스를 끝냅니다. HTTP/1.1과 HTTP/2를 모두 봅니다.
+  - 모델 API의 원격 MCP: Anthropic `mcp_servers`, OpenAI·xAI `tools[].type=mcp`를 담은 모델 API 요청을 보내기 전에 막습니다. MCP가 없는 모델 호출은 그대로 나갑니다.
+  - 막으면 실행한 터미널에 안내 문구가 나옵니다. 감시기가 3초 넘게 응답하지 않으면 멈추지 않고, 멈춘 프로세스는 10초 뒤 되살립니다.
+  - BTF가 있는 커널(5.8 이상)에만 설치합니다. 컨테이너·WSL 배포판 안에서도 그 PID 네임스페이스 번호로 동작합니다. 센서 빌드: `endpoint-agent/kwatch/build.sh`.
+  - 실측(WSL kali, 커널 6.18): stdio 서버 종료, Anthropic 요청 + `mcp_servers` 전송 전 차단, 원격 MCP HTTP/1.1·curl HTTP/2 차단, 로컬 SSE·평문 Streamable HTTP 차단, MCP 없는 모델 요청 통과, 게이트웨이 주소 통과, 관측 모드 기록.
+- **감시 종료 방지** — 직원이 감시를 꺼서 우회하지 못하게 합니다.
+  - Linux: 커널 감시는 root 서비스(`mcpgw-kwatch-<사용자>`)라 직원 계정은 끝낼 수 없고, root의 `systemctl stop`도 거부합니다. 강제로 끝내면 1초 뒤 다시 시작하고 「감시 비정상 종료」를 기록합니다(`kill-attempt`). 계속 멈춰 있으면 하트비트 점검 `kernel_watch`가 실패해 PC가 격리됩니다. 한 번 이 점검을 보고한 PC는 계속 필수입니다. BPF LSM이 켜진 커널(`lsm=…,bpf`)에서는 root가 보내는 종료 신호도 커널이 거부합니다(실측 전).
+  - Windows: 관리 서비스(SYSTEM 작업)에 1분 주기 트리거를 더해 강제 종료 뒤 1분 안에 다시 시작하고, 같은 부팅 안에서 끝난 것을 「감시 비정상 종료」로 기록합니다(실측 전). 커널 드라이버(미니필터) 방식은 서명 인증서가 필요해 아직 없습니다.
+
 - **정책 결정론적 검증표** — 정책 90개마다 Rego 규칙 위치, 실행 코드 위치, 막는 입력·지나가는 입력 시험, 잡는 것·못 잡는 것, 변형 시험 점수, 사람 검토 기록을 한 표로 냅니다(`policy/VERIFICATION.md`, `python3 policy/tools/verify_matrix.py`).
   - 정책 이름 시험: `policy/pac/matrix_*_test.rego`. 시험마다 정상 입력에서 한 가지만 바꿔 그 정책만 걸리는지 봅니다.
   - 변형 시험: `policy/tools/mutate_check.py`가 규칙 조건을 한 줄씩 지우거나 부정하거나 비교를 뒤집어 시험이 실패하는지 봅니다. 살아남은 변형은 정책별로 표에 남습니다.

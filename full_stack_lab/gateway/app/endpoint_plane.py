@@ -1037,9 +1037,13 @@ def managed_mode(device: dict) -> str:
 
 
 def managed_checks(device: dict, reported: dict | None = None) -> set[str]:
+    # The kernel watch exists only where the kit could load it (Linux with BTF). Once a device has reported it,
+    # it is required for good: stopping the watch, or reinstalling a kit without it, quarantines the PC.
+    watch = ({"kernel_watch"} if (device.get("detail") or {}).get("kernel_watch_checked") or "kernel_watch" in (reported or {})
+             else set())
     if managed_mode(device) == "simple":
-        return SIMPLE_CHECKS
-    required = MANAGED_CHECKS_BY_PLATFORM[managed_platform(device)]
+        return SIMPLE_CHECKS | watch
+    required = MANAGED_CHECKS_BY_PLATFORM[managed_platform(device)] | watch
     # Agents installed before the user-settings scan existed do not scan user settings and cannot be updated remotely;
     # quarantining them all on deploy would cut off every enrolled PC. Once a device has reported
     # the scan it is required for good, so reinstalling an older kit does not drop it.
@@ -1559,6 +1563,8 @@ async def heartbeat(device: dict, policy_hash: str, hashes: dict, checks: dict, 
         detail["policy_servers"] = policy["servers"]  # held_servers: newly approved ones wait for this
     if "user_command_helpers" in checks:
         detail["command_settings_checked"] = True
+    if "kernel_watch" in checks:
+        detail["kernel_watch_checked"] = True
     # What the Gateway rendered (provider artifact) beside what the device says is installed.
     detail["install_receipt"] = {
         "provider_artifact_sha256": policy["configuration_hashes"], "installed_sha256": hashes,

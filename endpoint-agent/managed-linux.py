@@ -46,7 +46,10 @@ TOKEN_CACHE_SECONDS = 180
 # The release manifest and continuity check keep the two lists equal.
 PROGRAM_FILES = ("managed-linux.py", "enforce-linux.py", "broker_binding.py", "agent.py", "os-observer.py",
                  "offline_buffer.py", "local-runner.py", "stdio_source.py", "stdio_windows.py", "kit_screen.py", "kit_access.py",
-                 "mcp_relay.py")
+                 "mcp_relay.py", "kernel_watch.py")
+# eBPF sensor of kernel_watch.py (kwatch/build.sh). Optional: a kit without it, or a kernel without BTF, installs without
+# the kernel watch and the device never reports the kernel_watch check.
+KWATCH = PROGRAMS / "mint-kwatch"
 STATUS_SHIM = Path("/usr/local/bin/mint")
 OLD_STATUS_SHIM = Path("/usr/local/bin/mcpgw-status")
 SHIM_MARK = "# mcpgw managed status"
@@ -252,7 +255,43 @@ def apply_client_files(config, policy, files=None):
                                      lambda path: user_file(path, uid), lambda path, text: user_file(path, uid, text))
 
 
+def kwatch_unit(user):
+    return f"mcpgw-kwatch-{user}.service"
+
+
+def kwatch_unit_text(user, uid, observer):
+    # Restart=always brings it back a second after any kill; RefuseManualStop refuses `systemctl stop` even to root.
+    # Staying down (masked, sensor unloadable) fails the kernel_watch check and the Gateway quarantines the PC.
+    return ("[Unit]\nDescription=MCP Gateway kernel watch\nAfter=network-online.target "
+            f"mcpgw-managed-{user}.service\nRefuseManualStop=yes\n\n[Service]\nType=simple\n"
+            f"ExecStart=/usr/bin/python3 -I -S {PROGRAMS}/kernel_watch.py --config {observer} --uid {uid} --mode block "
+            f"--sensor {KWATCH} --exempt-prefix {PROGRAMS}/ --exempt-prefix {ENFORCEMENT}/ "
+            f"--exempt-unit mcpgw-managed-{user}.service\n"
+            "Restart=always\nRestartSec=1\nUMask=0077\n\n[Install]\nWantedBy=multi-user.target\n")
+
+
+def kernel_watch_alive(uid, wait=10):
+    # A killed watch is back within about five seconds (Restart=always); a heartbeat in that gap must not quarantine.
+    for attempt in range(wait + 1):
+        try:
+            state = json.loads(Path(f"/run/mint-kwatch-{uid}.state").read_text())
+            if state.get("ready") and b"kernel_watch.py" in Path(f"/proc/{int(state['pid'])}/cmdline").read_bytes():
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        if attempt < wait:
+            time.sleep(1)
+    return False
+
+
 def checks(config, policy, *, findings=None):
+    hashes, health = confinement_checks(config, policy, findings=findings)
+    if config.get("kernel_watch"):
+        health["kernel_watch"] = kernel_watch_alive(config["uid"])
+    return hashes, health
+
+
+def confinement_checks(config, policy, *, findings=None):
     uid, name = config["uid"], "mcpgw-" + config["username"]
     account = pwd.getpwnam(config["username"])
     commands_ok, commands = load_module("command_settings", Path(__file__).with_name("agent.py")).user_command_settings(getattr(account, "pw_dir", ""))
@@ -666,6 +705,9 @@ def install(args, prepared=None):
     for name in PROGRAM_FILES:
         private_write(PROGRAMS / name, (source / name).read_text())
         (PROGRAMS / name).chmod(0o755)
+    if (source / KWATCH.name).is_file():
+        KWATCH.write_bytes((source / KWATCH.name).read_bytes())
+        KWATCH.chmod(0o755)
     pip_archive = source / 'pip.zip'
     if pip_archive.is_file():
         (PROGRAMS / 'pip.zip').write_bytes(pip_archive.read_bytes())
@@ -686,7 +728,8 @@ def install(args, prepared=None):
                   owner_uid=None if simple else args.owner_uid, mode=args.mode, system_trust=trusted,
                   broker_binding="uid" if simple else args.broker_binding, harnesses=sorted(binaries),
                   harness_paths=harness_paths(binaries),
-                  socket=f"/run/mcpgw-{args.user}.sock", nft_baseline=str(folder / "nft-baseline.json"))
+                  socket=f"/run/mcpgw-{args.user}.sock", nft_baseline=str(folder / "nft-baseline.json"),
+                  kernel_watch=KWATCH.is_file() and Path("/sys/kernel/btf/vmlinux").exists())
     private_write(config_path, json.dumps(config))
     for target in FILES.values():
         if target.exists() and not ours(target.read_text(), config["gateway_url"]):
@@ -717,9 +760,14 @@ def install(args, prepared=None):
         + ("" if simple else f"Requires=mcpgw-egress-{args.user}.service\n") + "\n[Service]\nType=simple\n"
         f"ExecStart=/usr/bin/python3 -I -S {PROGRAMS}/managed-linux.py serve --config {config_path}\n"
         "Restart=always\nRestartSec=10\nUMask=0077\n\n[Install]\nWantedBy=multi-user.target\n")
+    if config["kernel_watch"]:
+        Path("/etc/systemd/system", kwatch_unit(args.user)).write_text(
+            kwatch_unit_text(args.user, person.pw_uid, folder / "observer.json"))
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     started = time.time()
     subprocess.run(["systemctl", "enable", "--now", unit], check=True, capture_output=True, text=True)
+    if config["kernel_watch"]:
+        subprocess.run(["systemctl", "enable", "--now", kwatch_unit(args.user)], check=True, capture_output=True, text=True)
     try:
         config["home_launchers"] = [] if simple else home_launchers(config)
     except OSError:
@@ -1328,6 +1376,13 @@ def rollback(args):
     enforcement = ENFORCEMENT / f"mcpgw-{args.user}"
     if not (enforcement / "state.json").exists() and person.pw_shell == str(enforcement / "login-shell"):
         raise ValueError("로그인 셸의 원복 정보가 없어 집행 파일을 보존합니다")
+    watch = Path("/etc/systemd/system", kwatch_unit(args.user))
+    if watch.exists():
+        # The unit refuses a manual stop; take the refusal out first, then stop it as any other.
+        watch.write_text(watch.read_text().replace("RefuseManualStop=yes\n", ""))
+        subprocess.run(["systemctl", "daemon-reload"], check=True)
+        subprocess.run(["systemctl", "disable", "--now", watch.name], check=True, capture_output=True, text=True)
+        watch.unlink(missing_ok=True)
     if Path("/etc/systemd/system", unit).exists():
         subprocess.run(["systemctl", "disable", "--now", unit], check=True, capture_output=True, text=True)
     Path("/etc/systemd/system", unit).unlink(missing_ok=True)

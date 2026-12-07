@@ -387,13 +387,13 @@ async def me(authorization: str | None = Header(default=None)):
             "git_url": git_url.rstrip("/") + f"/{GITEA_ORG}" if git_url else "", "kit": await pc_kit() if field else None}
 
 
-KIT_FILES = {"linux": ("install.sh", "bootstrap.py", "managed-linux.py", "enforce-linux.py", "broker_binding.py", "agent.py", "os-observer.py", "offline_buffer.py", "local-runner.py", "stdio_source.py", "stdio_windows.py", "kit_screen.py", "kit_access.py", "mcp_relay.py"),
+KIT_FILES = {"linux": ("install.sh", "bootstrap.py", "managed-linux.py", "enforce-linux.py", "broker_binding.py", "agent.py", "os-observer.py", "offline_buffer.py", "local-runner.py", "stdio_source.py", "stdio_windows.py", "kit_screen.py", "kit_access.py", "mcp_relay.py", "kernel_watch.py"),
              "macos": ("install.sh", "install-macos.sh", "bootstrap.py", "managed-macos.py", "managed-linux.py", "agent.py", "offline_buffer.py", "kit_screen.py", "kit_access.py"),
              "windows": ("install.cmd", "setup.ps1", "windows-common.ps1", "windows-worker.ps1", "windows-trust.ps1", "tray.ps1",
                          "runtime-check.py", "windows_status.py", "kit_screen.py", "kit_access.py", "mcp_relay.py", "install.py", "install-windows.ps1",
                           "managed-windows.py", "agent.py", "os-observer-windows.py", "offline_buffer.py", "local-runner.py", "stdio_source.py", "stdio_windows.py")}
 # The employee runs one file and answers one elevation prompt; the installer does the rest.
-KIT_EXECUTABLE = {"install.sh", "install-macos.sh"}
+KIT_EXECUTABLE = {"install.sh", "install-macos.sh", "mint-kwatch"}
 
 
 def field_ca() -> dict:
@@ -527,6 +527,8 @@ async def download_managed_kit(request: Request, platform: Literal["linux", "win
         bundle['local_engine'].setdefault('accepted_risk','탈출 시 호스트 root')
     output = io.BytesIO()
     payload = {name: (source / name).read_bytes() for name in names}
+    if platform == 'linux' and (source / 'mint-kwatch').is_file():
+        payload['mint-kwatch'] = (source / 'mint-kwatch').read_bytes()  # kernel watch sensor; the kit installs without it
     if platform in ('linux', 'windows'):
         import pip
         from importlib.metadata import distribution
