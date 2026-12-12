@@ -265,8 +265,9 @@ class ImpactInput(StrictModel):
 class McpIntake(StrictModel):
     display_name: str | None = Field(default=None, min_length=2, max_length=80)
     repository_url: str = Field(default="", max_length=300)
-    intake_kind: Literal["repository", "remote-endpoint"] = "repository"
     endpoint_url: str = Field(default="", max_length=500)
+    intake_kind: Literal["repository", "remote-endpoint"] = Field(
+        default_factory=lambda data: "remote-endpoint" if data.get("endpoint_url") and not data.get("repository_url") else "repository")
     requested_transport: Literal["streamable-http", "stdio", "sse"] | None = None
     purpose: str = Field(min_length=10, max_length=1000)
     # Optional on the wire for older clients; approval holds a request that has none.
@@ -1547,6 +1548,17 @@ async def publish_internal_repo(row: dict) -> tuple[str, dict]:
     return f"{public}/{org}/{name}", checked
 
 
+def intake_tools(found: dict, requested: set[str]) -> list[dict]:
+    """An empty stored scope (including PC requests) means all tools in the current catalog."""
+    tools = found.get("tools")
+    if not isinstance(tools, list):
+        raise HTTPException(422, "도구가 없습니다. 실행 계약을 확인하세요.")
+    names = [t.get("name") if isinstance(t, dict) else None for t in tools]
+    if any(not isinstance(n, str) or not n.strip() for n in names) or len(names) != len(set(names)):
+        raise HTTPException(422, "도구 이름이 비어 있거나 중복되었습니다. 서버의 도구 목록을 확인하세요.")
+    return [t for t in tools if not requested or t["name"] in requested]
+
+
 @app.post("/api/mcp-requests")
 async def create_mcp_request(request: McpIntake, authorization: str | None = Header(default=None)):
     user = await current_identity(authorization)
@@ -1603,16 +1615,20 @@ async def create_mcp_request(request: McpIntake, authorization: str | None = Hea
             raise HTTPException(409, "이미 처리된 엔드포인트 요청입니다.")
         applicant = asked["owner_token"]
     collected = {}
+    requested = set(request.requested_tools)
     if endpoint:
         found = await gateway_proxy("/api/registry/intake-discover", authorization, "POST", {"endpoint": endpoint}, timeout=45)
-        if not request.requested_tools or not set(request.requested_tools) <= {t["name"] for t in found["tools"]}:
-            raise HTTPException(422, "필요한 도구를 하나 이상 선택하세요. 도구 목록을 다시 불러오세요.")
+        tools = intake_tools(found, requested)
+        if "requested_tools" in request.model_fields_set and (not requested or len(tools) != len(requested)):
+            raise HTTPException(422, "신청 도구 목록이 비어 있거나 서버에 없는 도구가 포함되어 있습니다.")
+        if not tools:
+            raise HTTPException(422, "도구가 없습니다. 실행 계약을 확인하세요.")
         # The contract read at submission stays with the request, so the review list rates and shows it on
         # the same basis as the approval screen before anyone opens it (QA-UX-003).
         collected = {"intake_contract": {
             "server_name": found.get("server_name"), "version": found.get("version"), "catalog_hash": found.get("catalog_hash"),
             "collected_at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "tools": [t for t in found["tools"] if t["name"] in set(request.requested_tools)]}}
+            "tools": tools}}
     if endpoint or repository_url:
         collected["supplier_reputation"] = await supplier_reputation.investigate(endpoint=endpoint or "", repository_url=repository_url)
     # Submitting is the applicant's own consent to use this service for this purpose; it is recorded as
@@ -1628,7 +1644,7 @@ async def create_mcp_request(request: McpIntake, authorization: str | None = Hea
             (uuid4(), applicant, display_name, repository_url,
              transport, request.purpose, Jsonb({}),
              "HOLD" if endpoint else "VALIDATION_QUEUED", request.intake_kind, endpoint,
-             Jsonb(applicant_input), Jsonb(sorted(set(request.requested_tools))),
+             Jsonb(applicant_input), Jsonb(sorted(requested)),
              "" if endpoint else repository_path, Jsonb(collected)))).fetchone()
         if row and request.endpoint_request_id:
             await connection.execute(
@@ -2279,11 +2295,12 @@ async def approved_mcp_rows(user: dict, server_id: str | None = None) -> list[di
         commit = row["commit_sha"] or ""
         if not remote and (not re.fullmatch(r"[0-9a-f]{40}", commit) or spec.get("version") != commit):
             continue
+        visible = registry.reviewed_tools(row["server_id"])
         approved_tools = [{"name": name, "action": action if action in {"r", "w", "x"} else None,
                            "purpose": ((spec.get("tool_reviews") or {}).get(name) or {}).get("purpose", ""),
                            "scope_reviewed": bool((spec.get("tool_reviews") or {}).get(name)),
                            "consent": bool(((spec.get("tool_reviews") or {}).get(name) or {}).get("consent"))}
-                          for name, action in (spec.get("tools") or {}).items()]
+                          for name, action in (spec.get("tools") or {}).items() if name in visible]
         approved.append({**row, "valid_until": until.isoformat(), "tools": approved_tools,
                          "execution": "remote" if remote else "pc" if spec.get("local") else
                                       "reapproval"})
@@ -2456,7 +2473,7 @@ class ApprovalPreview(StrictModel):
 
 class OneClickApproval(StrictModel):
     proposal_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    tools: list[str] = Field(min_length=1, max_length=300)
+    tools: list[str] = Field(default_factory=list, min_length=1, max_length=300)
     valid_days: int = Field(default=90, ge=1, le=365)
     critical_reason: str = Field(default="", max_length=1000)
     risk_reason: str = Field(default="", max_length=1000)
@@ -2919,7 +2936,7 @@ async def preview_intake_approval(request_id: UUID, request: ApprovalPreview, us
     if row["intake_kind"] == "repository" and (not row.get("validated_at") or not row.get("commit_sha")):
         blockers.append({"code": "validation-missing", "message": "저장소 검증이 끝나지 않았습니다. 검사를 다시 실행하세요."})
     requested = set(row.get("requested_tools") or [])
-    tools = [t for t in (found or {}).get("tools", []) if not requested or t["name"] in requested]
+    tools = intake_tools(found, requested) if found is not None else []
     if requested - {t["name"] for t in tools}:
         blockers.append({"code": "tool-missing", "message": "신청한 도구가 사라졌습니다. 새로 신청하세요."})
     if found is not None and not tools:
@@ -2972,9 +2989,12 @@ async def approve_and_register(request_id: UUID, request: OneClickApproval, user
                 raise HTTPException(409, "검토 기한이 지났습니다. 다시 열어 확인하세요.")
             if proposal["blockers"] or proposal["basis"] != intake_proposal.basis(row):
                 raise HTTPException(409, "검증을 통과하지 못했습니다. 검사 결과를 확인하세요.")
-            selected = sorted(set(request.tools))
+            default_tools = pending["scope"]["tools"] if pending else proposal["tools"]
+            selected = sorted(set(request.tools if "tools" in request.model_fields_set else default_tools))
             if not selected or not set(selected) <= set(proposal["tools"]):
-                raise HTTPException(422, "신청 범위 안에서 도구를 하나 이상 선택하세요.")
+                raise HTTPException(422, "승인 도구 목록이 비어 있거나 신청 범위를 벗어났습니다.")
+            if len(selected) > 300:
+                raise HTTPException(422, "한 번에 등록할 수 있는 도구는 최대 300개입니다.")
             actions = {name: action for name, action in request.actions.items() if action != proposal["tools"].get(name)}
             # 위험 등급은 제안 분류로 산정했다. 올리면 등급이 낮게 남으므로 낮추기만 받는다.
             if not set(actions) <= set(selected) or any("rwx".index(a) > "rwx".index(proposal["tools"][n]) for n, a in actions.items()):

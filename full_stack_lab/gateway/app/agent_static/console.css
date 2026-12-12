@@ -265,11 +265,6 @@ dialog .tool-pick label{flex-direction:row;align-items:center;justify-content:sp
 .intake-tool .intake-options{margin-top:6px}
 legend{padding:0 6px;font-size:15px;color:var(--ink-2);font-weight:700}label.check{flex-direction:row;align-items:center;gap:10px;font-weight:400;min-height:32px}
 .kit-steps{margin:16px 0;padding-left:22px;display:flex;flex-direction:column;gap:10px}.kit-steps code{display:block;margin-top:4px}.kit-steps code,.kv code{overflow-wrap:anywhere}.kit-steps .sub{display:block;font-size:13.5px;color:var(--ink-3)}
-.tool-list{display:flex;flex-direction:column;gap:6px;margin-top:10px;max-height:360px;overflow:auto}
-.tool-list label.check{align-items:flex-start;padding:9px 12px;border:1px solid var(--line);border-radius:7px}
-.tool-list input[type="checkbox"]{flex:none;width:16px;height:16px;min-height:0;margin:3px 0 0}
-.tool-list label>span{display:flex;flex-direction:column;gap:2px;min-width:0}
-.tool-list .sub{font-size:13.5px;color:var(--ink-3);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .pill-list,.row-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row-actions.center{justify-content:center;padding-bottom:16px}
 #catalog-results>p{margin:0;padding:16px 20px}.spacer{flex:1}
 details summary{padding:12px 0;cursor:pointer;color:var(--ink-2);font-weight:600}

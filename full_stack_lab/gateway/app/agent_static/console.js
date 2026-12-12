@@ -2488,28 +2488,13 @@ function intakeStatus(form, message, field = null) {
   if (field) {
     const input = form.elements.namedItem(field);
     input?.setAttribute?.("aria-invalid", "true");
-    if (field === "requested_tool") for (const control of form.querySelectorAll('[name="requested_tool"]')) control.setAttribute("aria-invalid", "true");
     const error = form.querySelector(`[data-field-error="${field}"]`);
     if (error) error.textContent = message;
     const details = error?.closest("details");
     if (details) details.open = true;
   }
 }
-function resetIntakeTools(form) {
-  form.dataset.discoveryGeneration = String(Number(form.dataset.discoveryGeneration || 0) + 1);
-  delete form.dataset.discoveredEndpoint;
-  form.querySelector("[data-requested-tools]").replaceChildren();
-  form.querySelector('[data-field-error="requested_tool"]').textContent = "";
-  form.querySelector("[data-intake-github]").hidden = true;
-  intakeStatus(form, "");
-}
-const GITHUB_REPO = /^https?:\/\/(?:www\.)?github\.com\/[^/\s?#]+\/[^/\s?#]+/i;
-
-function requestedToolList(tools) {
-  return html`<div class="tool-list">${tools.map((t) => html`<label class="check">
-    <input type="checkbox" name="requested_tool" value="${t.name}" checked aria-invalid="false" aria-describedby="intake-requested_tool-error" />
-    <span><b class="mono">${t.name}</b>${t.description ? html`<span class="sub">${t.description}</span>` : ""}</span></label>`)}</div>`;
-}
+const GITHUB_REPO = /^https?:\/\/(?:www\.)?github\.com(?:\/|$)/i;
 
 let intakeTimer = null;
 let intakeRendered = "";
@@ -2641,27 +2626,17 @@ function showAvailableMcp(server) {
 
 function intakeNewBody(query, catalog) {
   const pre = { name: query.get("name") || "", purpose: query.get("purpose") || "", source: query.get("source") || "", asked: query.get("asked") || "" };
-  const fromRepo = !pre.source || /^https:\/\/(?:www\.)?github\.com\//i.test(pre.source);
+  const fromRepo = GITHUB_REPO.test(pre.source.trim());
   const opt = (value, label, on) => html`<option value="${value}" ${on ? raw("selected") : ""}>${label}</option>`;
   return html`<div class="stack">
           ${panel("새 신청", html`<form class="stack form" data-form="intake"><div data-intake-status role="status" aria-live="polite"></div>
-          <div class="grid c2">
-            <label>유형<select name="intake_kind" data-intake-kind>${opt("repository", "소스 코드", fromRepo)}${opt("remote-endpoint", "원격 MCP", !fromRepo)}</select></label>
-            <label data-intake-field="repository" ${fromRepo ? "" : raw("hidden")}>GitHub 저장소 주소<input name="repository_url" aria-invalid="false" aria-describedby="intake-repository_url-error" type="url" required maxlength="300" placeholder="https://github.com/org/repo" value="${fromRepo ? pre.source : ""}" ${fromRepo ? "" : raw("disabled")} /><span id="intake-repository_url-error" data-field-error="repository_url" role="alert"></span></label>
-            <label data-intake-field="remote-endpoint" ${fromRepo ? raw("hidden") : ""}>MCP 주소<input name="endpoint_url" aria-invalid="false" aria-describedby="intake-endpoint_url-error" type="url" required maxlength="500" placeholder="https://…/mcp" value="${fromRepo ? "" : pre.source}" ${fromRepo ? raw("disabled") : ""} /><span id="intake-endpoint_url-error" data-field-error="endpoint_url" role="alert"></span></label>
-          </div>
-          <p class="note" data-intake-github hidden>이 주소는 GitHub 저장소입니다. 원격 MCP가 아니라 소스 코드로 신청합니다. <button class="btn sm" type="button" data-act="intake-to-repo">소스 코드로 바꾸기</button></p>
+          <label>MCP 주소 또는 GitHub 저장소 주소<input name="source_url" aria-invalid="false" aria-describedby="intake-source_url-error" type="url" required maxlength="500" placeholder="https://…/mcp" value="${pre.source}" /><span id="intake-source_url-error" data-field-error="source_url" role="alert"></span></label>
           <label>사용 목적<textarea name="purpose" aria-invalid="false" aria-describedby="intake-purpose-error" required minlength="10" maxlength="1000" placeholder="예: 공개 라이브러리 문서를 찾아 코드 작성에 참고">${pre.purpose}</textarea><span id="intake-purpose-error" data-field-error="purpose" role="alert"></span></label>
           ${pre.asked ? html`<input type="hidden" name="endpoint_request_id" value="${pre.asked}" />` : ""}
-          <fieldset data-intake-field="remote-endpoint" ${fromRepo ? raw("hidden disabled") : ""}><legend>필요한 도구</legend>
-            <p class="small muted">쓰지 않을 도구는 선택을 해제하세요. 하나 이상 선택해야 합니다.</p>
-            <button class="btn" type="button" data-act="intake-discover">도구 불러오기</button>
-            <div data-requested-tools></div><span id="intake-requested_tool-error" data-field-error="requested_tool" role="alert"></span>
-          </fieldset>
           <details class="intake-options"><summary>추가 설정 <span class="small muted">· 데이터 등급 <span data-intake-data-class>${DATA_CLASS.nonimportant}</span></span></summary><div class="grid c2">
             <label>서비스 이름<input name="display_name" aria-invalid="false" aria-describedby="intake-display_name-error" minlength="2" maxlength="80" placeholder="주소에서 자동 생성" value="${pre.name}" /><span id="intake-display_name-error" data-field-error="display_name" role="alert"></span></label>
             <label>데이터 등급<select name="data_class">${Object.entries(DATA_CLASS).map(([value, label]) => opt(value, label, value === "nonimportant"))}</select></label>
-            <label data-intake-field="repository" ${fromRepo ? "" : raw("hidden")}>연결 방식<select name="requested_transport" ${fromRepo ? "" : raw("disabled")}>${Object.entries(TRANSPORT).map(([value, label]) => opt(value, label, value === "stdio"))}</select></label>
+            <label data-intake-transport ${fromRepo ? "" : raw("hidden")}>연결 방식<select name="requested_transport" ${fromRepo ? "" : raw("disabled")}>${Object.entries(TRANSPORT).map(([value, label]) => opt(value, label, value === "stdio"))}</select></label>
           </div></details>
           <div class="row-actions"><button class="btn primary" type="submit">신청</button></div></form>`)}
           <details class="panel"><summary>기존 신청 검색</summary><div class="filters"><input class="grow" type="search" data-catalog-search
@@ -2849,8 +2824,10 @@ function assuranceRows(a) {
 
 function intakeProposalView(out) {
   const p = out.proposal, r = out.request, unknown = "확인 안 됨";
+  const submitted = r.evidence?.intake_contract;
   const localRun = out.local_execution || p.local_execution || r.local_execution || r.evidence?.local_execution;
   return html`<div class="stack">
+    ${submitted?.catalog_hash && p.catalog && submitted.catalog_hash !== p.catalog.catalog_hash ? html`<div class="note warn">신청 후 도구 계약이 바뀌었습니다. 범위 탭에서 신청 당시 도구와 현재 승인 범위를 확인할 수 있습니다.</div>` : ""}
     ${out.local_env_warnings?.length ? html`<div class="note warn"><p>환경 변수 ${out.local_env_warnings.join(", ")}에 비밀 값으로 보이는 내용이 있습니다.</p><p>승인하면 신청 기록과 직원 PC의 실행 명세에 평문으로 남습니다. 서비스가 허용하면 값을 넣지 않고 서비스 자체 인증을 쓰십시오.</p></div>` : ""}
     <details class="intake-options"><summary>출처·계약 정보</summary>
       ${kv([["판본", r.commit_sha || p.catalog?.version || unknown], ["서버 ID", p.server_id],
@@ -2865,17 +2842,17 @@ function intakeProposalView(out) {
 }
 function intakeScopeFields(out) {
   const p = out.proposal, pending = out.pending, scope = pending?.scope;
-  const selected = scope?.tools || Object.keys(p.tools);
-  const tools = (p.catalog?.tools || []).filter((t) => Object.hasOwn(p.tools, t.name));
+  const selected = new Set(scope?.tools || Object.keys(p.tools));
+  const tools = (p.catalog?.tools || []).filter((t) => selected.has(t.name));
   const count = out.gate.critical?.count || 0;
+  const reasonAttrs = (viewer.solo_approval ? "" : "required ") + 'minlength="10" maxlength="1000"';
   return html`${p.blockers.map((b) => html`<div class="note warn">${b.message}</div>`)}
   ${tools.length ? html`<fieldset><legend>승인 도구</legend>${tools.map((t) => {
     const action = scope?.actions?.[t.name] || p.tools[t.name];
     const addressed = (p.address_tools || []).includes(t.name);
     const hosts = scope?.destinations?.[t.name] ?? p.tool_reviews[t.name].destinations;
     return html`<div class="intake-tool">
-      <label class="check"><input type="checkbox" name="approved_tool" value="${t.name}" ${selected.includes(t.name) ? raw("checked") : ""} ${pending ? raw("disabled") : ""} />
-        <b>${t.name}</b><span class="chip" data-intake-action>${ACTION[action]}</span></label>
+      <div class="row-actions"><b>${t.name}</b><span class="chip" data-intake-action>${ACTION[action]}</span></div>
       ${t.description ? html`<div class="sub">${t.description}</div>` : ""}
       ${addressed ? html`<div class="sub">허용 주소 · <span data-intake-hosts>${destinationText(hosts)}</span></div>` : ""}
       ${(t.warnings || []).length ? chip("alert", "도구 설명 경고") : ""}
@@ -2890,8 +2867,8 @@ function intakeScopeFields(out) {
   })}</fieldset>` : ""}
   ${pending || p.blockers.length ? "" : html`<details class="intake-options"><summary>사용 대상·기한</summary>
     <div class="grid c2">${field.select("valid_days", "사용 기한", VALIDITY, "90")}${audienceFields("all")}</div></details>`}
-  ${!p.blockers.length && count && !pending ? field.text("critical_reason", "치명적 발견 수용 사유", 'required minlength="10" maxlength="1000"') : ""}
-  ${!p.blockers.length && p.risk.tier === "very_high" ? field.text("risk_reason", "위험 수용 사유", 'required minlength="10" maxlength="1000"') : ""}`;
+  ${!p.blockers.length && count && !pending ? field.text("critical_reason", "치명적 발견 수용 사유", reasonAttrs) : ""}
+  ${!p.blockers.length && p.risk.tier === "very_high" ? field.text("risk_reason", "위험 수용 사유", reasonAttrs) : ""}`;
 }
 function intakeDock(out, id, formal = false) {
   const p = out.proposal, pending = out.pending, scope = pending?.scope;
@@ -3212,6 +3189,7 @@ function intakeTabsOf(id, report, registered, proposedRisk = null, proposal = nu
     const offered = !review && Object.keys(proposal?.tools || {}).length ? proposal : null;
     const catalog = proposal?.catalog || evidence.intake_contract || null;
     const requested = r.requested_tools || [];
+    const submittedTools = requested.length ? requested : (evidence.intake_contract?.tools || catalog?.tools || []).map((t) => t.name);
     const hosted = r.provenance?.kind ? r.provenance : proposal?.provenance?.kind ? proposal.provenance
       : catalog ? { kind: "provider-hosted", source_url: r.endpoint_url, version: catalog.version } : null;
     return [
@@ -3222,7 +3200,7 @@ function intakeTabsOf(id, report, registered, proposedRisk = null, proposal = nu
           ["서버", `${review.advertised_name} ${review.version}`], ["계약 해시", html`<code>${review.registration.catalog_hash}</code>`],
           ["승인 도구", Object.keys(review.registration.tools || {}).join(", ")]]))
           : panel("수집한 계약", catalog ? kv([["서버", [catalog.server_name, catalog.version].filter(Boolean).join(" ") || NONE],
-            ["계약 지문", catalog.catalog_hash ? html`<code>${catalog.catalog_hash}</code>` : NONE], ["신청 도구", requested.join(", ") || NONE],
+            ["계약 지문", catalog.catalog_hash ? html`<code>${catalog.catalog_hash}</code>` : NONE], ["신청 도구", submittedTools.join(", ") || NONE],
             ...(evidence.intake_contract?.collected_at ? [["수집 시각", when(evidence.intake_contract.collected_at)]] : [])]) : empty("수집 전"))}
         ${panel("허용 인자 범위", review || offered ? html`<pre>${JSON.stringify((review || offered).parameter_constraints || {}, null, 2)}</pre>` : empty("검토 전"))}
         ${panel("도입 승인", approval ? kv([["승인", `${actorName(r, approval.actor)} · ${when(approval.at)}`], ["위험 수용", approval.risk_acceptance],
@@ -4843,15 +4821,15 @@ const ACTIONS = {
       toast("사용 기한과 사용 대상을 확인한 뒤 다시 승인하세요.", true);
       return;
     }
-    const selected = scope?.tools || fd.getAll("approved_tool");
+    const selected = scope?.tools || Object.keys(out.proposal.tools);
     const critical = String(fd.get("critical_reason") || "").trim(), accepted = String(fd.get("risk_reason") || "").trim();
-    const missing = !selected.length ? "approved_tool"
-      : !scope && out.gate.critical?.count && critical.length < 10 ? "critical_reason"
-      : out.proposal.risk.tier === "very_high" && accepted.length < 10 ? "risk_reason" : null;
+    const tooShort = (reason) => (!viewer.solo_approval || reason) && reason.length < 10;
+    const missing = !scope && out.gate.critical?.count && tooShort(critical) ? "critical_reason"
+      : out.proposal.risk.tier === "very_high" && tooShort(accepted) ? "risk_reason" : null;
     if (missing) {
       await ACTIONS.tab($("#p-tab-scope"));
       form.querySelector(`[name="${missing}"]`)?.focus();
-      toast(missing === "approved_tool" ? "도구를 하나 이상 선택하세요." : "수용 사유를 10자 이상 입력하세요.", true);
+      toast("수용 사유를 10자 이상 입력하세요.", true);
       return;
     }
     const actions = scope ? scope.actions || {} : Object.fromEntries(selected.map((name) => [name, fd.get(`action_${name}`)])
@@ -4861,51 +4839,12 @@ const ACTIONS = {
     const assurance = scope?.supplier_assurance || Object.fromEntries(Object.keys(ASSURANCE_LABELS).map((key) => [key, given(out.proposal.supplier_assurance, key)])
       .filter(([, value]) => typeof value === "string"));
     const result = await api(`/api/mcp-requests/${ctx.id}/approve-and-register`, { method: "POST", body: {
-      proposal_sha256: out.proposal_sha256, tools: selected, valid_days: scope?.valid_days ?? Number(validDays),
+      proposal_sha256: out.proposal_sha256, valid_days: scope?.valid_days ?? Number(validDays),
       critical_reason: critical, risk_reason: accepted, supplier_assurance: assurance, actions, destinations,
       ...(scope ? { audience: scope.audience || "all", audience_users: scope.audience_users || [], audience_departments: scope.audience_departments || [] } : audienceBody(fd)) } });
     toast(result.message);
     refreshBadges();
     if (result.pending) route(); else location.hash = `#/servers/${encodeURIComponent(out.proposal.server_id)}`;
-  },
-  async "intake-discover"(el) {
-    const form = el.closest("form");
-    if (form.dataset.discoverBusy === "true") return;
-    const endpoint = form.elements.endpoint_url.value.trim();
-    if (GITHUB_REPO.test(endpoint)) {
-      form.querySelector("[data-intake-github]").hidden = false;
-      intakeStatus(form, "GitHub 저장소 주소입니다. 유형을 소스 코드로 바꾸세요.", "endpoint_url");
-      return;
-    }
-    if (!/^https:\/\//.test(endpoint)) { intakeStatus(form, "https://로 시작하는 MCP 주소만 신청할 수 있습니다.", "endpoint_url"); return; }
-    const generation = form.dataset.discoveryGeneration || "0";
-    form.dataset.discoverBusy = "true"; el.disabled = true;
-    intakeStatus(form, "도구 조회 중");
-    let done;
-    form.discovering = new Promise((resolve) => { done = resolve; });
-    try {
-      const found = await api("/api/mcp-requests/discover", { method: "POST", body: { endpoint } });
-      if ((form.dataset.discoveryGeneration || "0") !== generation || form.elements.endpoint_url.value.trim() !== endpoint) return;
-      form.querySelector("[data-requested-tools]").innerHTML = String(requestedToolList(found.tools));
-      form.dataset.discoveredEndpoint = endpoint;
-      for (const name of ["endpoint_url", "requested_tool"]) {
-        const error = form.querySelector(`[data-field-error="${name}"]`);
-        if (error) error.textContent = "";
-      }
-      form.elements.endpoint_url.setAttribute("aria-invalid", "false");
-      intakeStatus(form, found.tools.length ? "도구 조회 완료" : "도구 없음");
-    } catch (error) {
-      if ((form.dataset.discoveryGeneration || "0") === generation)
-        intakeStatus(form, typeof error.detail === "string" ? error.detail : "도구 조회 실패", "endpoint_url");
-    } finally { form.dataset.discoverBusy = "false"; el.disabled = false; done(); }
-  },
-  "intake-to-repo"(el) {
-    const form = el.closest("form"), kind = form.elements.intake_kind, address = form.elements.endpoint_url.value.trim();
-    kind.value = "repository";
-    kind.dispatchEvent(new Event("change", { bubbles: true }));
-    form.elements.repository_url.value = address;
-    form.elements.endpoint_url.value = "";
-    form.elements.purpose.focus();
   },
   async "server-suspend"(el) {
     const fd = await ask({ title: `긴급 중지 · ${el.dataset.name}`, body: "이 서버의 호출이 즉시 차단됩니다.", fields: field.text("reason", "사유 (선택)", 'maxlength="500"'),
@@ -5396,27 +5335,20 @@ const FORMS = {
   async intake(form) {
     if (form.dataset.submitting === "true") return;
     const fd = new FormData(form);
-    const intake_kind = fd.get("intake_kind"), remote = intake_kind === "remote-endpoint";
-    if (remote && form.dataset.discoverBusy === "true") await form.discovering;
-    const address = remote ? "endpoint_url" : "repository_url";
-    const target = String(fd.get(address) || "").trim();
-    if (!target) { intakeStatus(form, "주소 입력 필요", address); return; }
+    const target = String(fd.get("source_url") || "").trim();
+    if (!target) { intakeStatus(form, "주소 입력 필요", "source_url"); return; }
+    const repository = GITHUB_REPO.test(target);
+    const address = repository ? "repository_url" : "endpoint_url";
     if (!/[가-힣A-Za-z]/.test(String(fd.get("purpose") || "").replace(/https?:\/\/\S+/gi, ""))) {
       intakeStatus(form, "사용 목적에 이 MCP로 할 업무를 적어 주세요. 주소만으로는 심사할 수 없습니다.", "purpose");
       return;
     }
-    if (remote && form.dataset.discoveredEndpoint !== target) {
-      await ACTIONS["intake-discover"](form.querySelector('[data-act="intake-discover"]'));
-      if (form.dataset.discoveredEndpoint !== target) return;  // the lookup's own status says why
-    }
-    const tools = new FormData(form).getAll("requested_tool");
-    if (remote && !tools.length) { intakeStatus(form, "도구 선택 필요", "requested_tool"); return; }
-    const body = { intake_kind, [address]: target, purpose: String(fd.get("purpose")).trim() };
+    const body = { intake_kind: repository ? "repository" : "remote-endpoint", [address]: target, purpose: String(fd.get("purpose")).trim() };
     for (const key of ["display_name", "requested_transport", "data_class", "endpoint_request_id"]) {
       const value = String(fd.get(key) || "").trim();
       if (value) body[key] = value;
     }
-    if (remote) body.requested_tools = tools;
+    if (!repository) intakeStatus(form, "도구 조회 중");
     form.dataset.submitting = "true";
     try {
       const r = await api("/api/mcp-requests", { method: "POST", body });
@@ -5426,7 +5358,7 @@ const FORMS = {
       intakeStatus(form, typeof error.detail === "string" ? error.detail : "신청 실패");
       form.querySelector("[data-intake-status]").setAttribute("role", "alert");
       if (Array.isArray(error.detail)) for (const issue of error.detail) {
-        const field = issue.loc?.map((name) => name === "requested_tools" ? "requested_tool" : name).find((name) => form.elements.namedItem(String(name)));
+        const field = issue.loc?.map((name) => name === address ? "source_url" : name).find((name) => form.elements.namedItem(String(name)));
         if (field) intakeStatus(form, "입력 확인 필요", String(field));
       }
     } finally { form.dataset.submitting = "false"; }
@@ -5583,20 +5515,6 @@ document.addEventListener("change", (event) => {
     }
     return;
   }
-  if (event.target.form?.dataset.form === "intake" && event.target.name === "endpoint_url") {
-    if (/^https:\/\//.test(event.target.value.trim())) ACTIONS["intake-discover"](event.target.form.querySelector('[data-act="intake-discover"]'));
-    return;
-  }
-  if (event.target.matches("[data-intake-kind]")) {
-    const form = event.target.form;
-    for (const section of form.querySelectorAll("[data-intake-field]")) {
-      section.hidden = section.dataset.intakeField !== event.target.value;
-      const control = section.matches("fieldset") ? section : section.querySelector("input,select");
-      control.disabled = section.hidden;
-    }
-    resetIntakeTools(form);
-    return;
-  }
   if (event.target.closest("[data-policy-filter]")) { applyPolicyFilters(true); return; }
   const coverageFilter = event.target.closest("[data-coverage-filter]");
   if (coverageFilter) {
@@ -5644,9 +5562,10 @@ document.addEventListener("input", (event) => {
     event.target.setAttribute("aria-invalid", "false");
     const error = intake.querySelector(`[data-field-error="${event.target.name}"]`);
     if (error) error.textContent = "";
-    if (event.target.name === "endpoint_url") {
-      resetIntakeTools(intake);
-      intake.querySelector("[data-intake-github]").hidden = !GITHUB_REPO.test(event.target.value.trim());
+    if (event.target.name === "source_url") {
+      const transport = intake.querySelector("[data-intake-transport]");
+      transport.hidden = intake.elements.requested_transport.disabled = !GITHUB_REPO.test(event.target.value.trim());
+      intakeStatus(intake, "");
     }
   }
   if (event.target.matches("[data-feed-search]")) {

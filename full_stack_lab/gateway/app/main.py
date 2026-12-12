@@ -1163,9 +1163,9 @@ class RegistryRegister(ResidencyFields):
     tools: dict[str, Literal["r", "w", "x"]] = Field(min_length=1, max_length=300)
     data_class: Literal["public", "nonimportant", "important"]
     valid_days: int = Field(ge=1, le=365)
-    source_url: str = Field(default="", max_length=300)
+    source_url: str = Field(default="", max_length=500)  # Remote registrations carry the full endpoint here too.
     commit_sha: str = Field(default="", pattern=r"^([0-9a-f]{40})?$")
-    supplier: str = Field(default="", max_length=120)
+    supplier: str = Field(default="", max_length=253)
     supplier_assurance: dict[str, str | bool] = Field(default_factory=dict)
     purpose: str = Field(default="", max_length=1000)
     owner_department: str = Field(default="", max_length=120)
