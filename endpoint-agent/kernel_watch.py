@@ -70,18 +70,23 @@ def json_messages(text: str) -> list:
     return found
 
 
-def mcp_summary(messages: list) -> dict | None:
+def mcp_summary(messages: list, *, stdio=False) -> dict | None:
     """MCP 메시지면 {method, tool, role, name}. initialize 응답(serverInfo)은 role=server."""
     for m in messages:
         result = m.get("result")
         if isinstance(result, dict) and "serverInfo" in result and "protocolVersion" in result:
-            info = result.get("serverInfo") or {}
+            info = result["serverInfo"] if isinstance(result["serverInfo"], dict) else {}
             return {"method": "initialize", "role": "server", "tool": "", "name": str(info.get("name", ""))[:80]}
         method = m.get("method")
-        if method in MCP_METHODS:
+        if isinstance(method, str) and method in MCP_METHODS:
             params = m.get("params") if isinstance(m.get("params"), dict) else {}
+            # JSON-RPC also carries editor and application handshakes over
+            # pipes. An MCP initialize request negotiates a protocol version.
+            if stdio and method == "initialize" and not params.get("protocolVersion"):
+                continue
             tool = str(params.get("name", ""))[:80] if method in ("tools/call", "prompts/get") else ""
-            name = str((params.get("clientInfo") or {}).get("name", ""))[:80] if method == "initialize" else ""
+            info = params.get("clientInfo")
+            name = str(info.get("name", ""))[:80] if method == "initialize" and isinstance(info, dict) else ""
             return {"method": method, "role": "client", "tool": tool, "name": name}
     return None
 
@@ -150,7 +155,7 @@ def host_of(url: str) -> str:
 def classify(kind: int, ftype: int, data: bytes, host: str, state: dict) -> dict | None:
     """한 번의 쓰기(조립된 것)를 판정한다. state는 연결별 요청 머리(HTTP/1 머리와 본문이 따로 쓰일 때)."""
     if kind == K_WRITE and ftype == F_PIPE:
-        summary = mcp_summary(json_messages(data.decode("utf-8", "replace")))
+        summary = mcp_summary(json_messages(data.decode("utf-8", "replace")), stdio=True)
         return {**summary, "transport": "stdio", "target": ""} if summary else None
     request, body = split_http(data)
     if request:
@@ -466,7 +471,9 @@ class Watch:
                 if peer is None or peer in self.exempt or any(p in self.exempt for p in ancestors(peer)):
                     return
                 found["target"] = self.procs.describe(peer)
-                self.record(event, found, "observed" if not self.enforce else "blocked")
+                # The client's write proves an attempt. Only the kernel
+                # receipt handled above confirms termination of a server.
+                self.record(event, found, "observed")
             elif found["role"] == "server" and not self.enforce:
                 found["target"] = self.procs.describe(tgid)
                 self.record(event, found, "observed")
@@ -573,6 +580,13 @@ TRACE = os.environ.get("KW_TRACE") == "1"
 
 
 def self_check():
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"clientInfo": {"name": "editor"}, "capabilities": {}}}
+    assert classify(K_WRITE, F_PIPE, json.dumps(init).encode(), "", {}) is None
+    init["params"]["protocolVersion"] = "2025-06-18"
+    assert classify(K_WRITE, F_PIPE, json.dumps(init).encode(), "", {})["role"] == "client"
+    assert mcp_summary([{"method": []}, {"method": "initialize", "params": {"clientInfo": 1}},
+                        {"method": "tools/call", "params": {"name": "read"}}], stdio=True)["tool"] == "read"
     stdio = b'{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"demo","version":"1"}}}\n'
     found = classify(K_WRITE, F_PIPE, stdio, "", {})
     assert found["role"] == "server" and found["name"] == "demo" and found["transport"] == "stdio"
