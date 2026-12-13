@@ -173,7 +173,7 @@ DeepSeek와 Grok 같은 모델은 위 클라이언트에서 모델로 골라 씁
 
 ### 1. 게이트웨이 설치
 
-게이트웨이로 쓸 Linux 장비에서 아래 명령을 실행합니다.
+게이트웨이로 쓸 Linux 장비에서 실행합니다. `git clone`은 `v1.2.0` 태그가 공개된 뒤 사용할 수 있습니다. 해당 버전의 소스가 이미 있다면 저장소 루트에서 `cd deploy`로 이동해 설치 명령만 실행합니다.
 
 ```bash
 git clone --branch v1.2.0 https://github.com/Team-AGI/mint.git
@@ -228,7 +228,14 @@ Windows와 Linux는 기본으로 간편 모드로 설치되며, 설치 점검을
 콘솔에 접속할 수 없을 때는 `deploy/`에서 `./mint.sh status`로 상태를, `./mint.sh logs gateway`로 기록을 확인하고, 관리자 비밀번호는 `./mint.sh set-password root`로 다시 정할 수 있습니다.
 전체 명령 목록은 [게이트웨이 설치와 운영](deploy/README.md)에서 확인할 수 있습니다.
 
-실행 정책은 설치 시 기본 정책을 사용합니다. 일부 규칙과 데이터를 합치려면 `overlay`, 조직 정책 전체를 적용하려면 `replace`를 선택합니다. `./policy.sh check`로 검증한 뒤 `./policy.sh apply`로 적용하며, `default`로 배포판 정책을 다시 적용할 수 있습니다. [조직별 실행 정책](policy/ORGANIZATION.md)
+설치 시에는 배포판의 기본 정책을 사용합니다. 조직의 일부 규칙과 데이터를 합치려면 `overlay`, 전체 정책을 교체하려면 `replace`를 선택합니다. 다음은 저장소 루트에서 `overlay` 예제를 검증하고 적용하는 명령입니다. 조직에서 작성한 정책을 사용할 때는 두 명령의 `--source`에 같은 폴더를 지정합니다.
+
+```sh
+./deploy/policy.sh check --mode overlay --source policy/examples/overlay
+./deploy/policy.sh apply --mode overlay --source policy/examples/overlay
+```
+
+기본 정책으로 돌아가려면 `./deploy/policy.sh apply --mode default`를 실행합니다. 전체 교체 예제와 검증 절차는 [조직별 실행 정책](policy/ORGANIZATION.md)에서 확인할 수 있습니다.
 
 ## 도입 전에 확인할 사항
 

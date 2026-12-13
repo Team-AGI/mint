@@ -263,9 +263,9 @@ const INTAKE_STATUS = {
 
 const chip = (tone, label) => html`<span class="chip ${tone}">${label}</span>`;
 const sameSite = (u) => { try { const x = new URL(u, location.href); return x.hostname === location.hostname ? x.pathname + x.search + x.hash : u; } catch { return u; } };
-const decisionChip = (d) => {
+const decisionChip = (d, { inColumn = false } = {}) => {
   const [tone, label] = DECISION[d] || ["", d];
-  return html`<span class="chip verdict ${tone}"><span>판정</span> ${label}</span>`;
+  return html`<span class="chip verdict ${tone}">${inColumn ? "" : html`<span>판정</span> `}${label}</span>`;
 };
 const gradeChip = (g, prefix = "") => (g ? chip(g, `${prefix}${GRADE[g]}`) : chip("outline", "미판정"));
 const REL_STATUS = { ACTIVE: ["outline", "이용 중"], TERMINATED: ["block", "종료"], TERMINATING: ["alert", "종료 중"], SUSPENDED: ["alert", "중지"] };
@@ -812,7 +812,7 @@ const decisionReason = (r) => ({ "P-RATE-003": "중복 호출 차단", "P-CONSEN
 function decisionRow(r) {
   return html`<tr class="clickable tone-${(DECISION[r.decision] || ["none"])[0]}" tabindex="0" data-act="decision" data-id="${r.id}">
     <td class="t">${when(r.at, { seconds: true })}</td>
-    <td>${decisionChip(r.decision)}${r.invalid ? chip("outline", "무효 처리") : ""}</td>
+    <td>${decisionChip(r.decision, { inColumn: true })}${r.invalid ? chip("outline", "무효 처리") : ""}</td>
     <td class="who-cell"><b>${r.who}</b></td>
     <td><b>${r.server_name || r.server}</b><span class="sub mono">${breakName(r.tool)}</span>${r.decision === "Block" ? html`<span class="sub">${decisionReason(r)}</span>` : ""}</td>
     <td>${TOOL_PATH.gateway[1]}</td><td>${r.outcome_axes?.execution || "—"}</td><td>${outcomeSummary({ task: r.outcome_axes?.task })}</td></tr>`;
@@ -1393,7 +1393,7 @@ const callRow = (r) => {
     <td class="chev" aria-hidden="true">›</td></tr>`;
   }
   return html`<tr class="clickable tone-${(DECISION[r.decision] || ["none"])[0]}" tabindex="0" data-act="decision" data-id="${r.id}">
-    <td class="nowrap">${when(r.at, { seconds: true })}</td><td>${decisionChip(r.decision)}${r.invalid ? chip("outline", "무효 처리") : ""}${basisMini(ruleBasis(r.policy_id))}</td>
+    <td class="nowrap">${when(r.at, { seconds: true })}</td><td>${decisionChip(r.decision, { inColumn: true })}${r.invalid ? chip("outline", "무효 처리") : ""}${basisMini(ruleBasis(r.policy_id))}</td>
     <td><b>${r.server_name || r.server}</b><span class="sub mono">${breakName(r.tool)}</span></td><td>${nextCell(r)}</td>
     <td class="nowrap">${chip(run.tone, run.unknown ? html`<span aria-hidden="true">!</span> ${run.label}` : run.label)}</td><td class="chev" aria-hidden="true">›</td></tr>`;
 };
@@ -3618,7 +3618,7 @@ function endpointCallsPanel(toolData) {
         <td class="small nowrap">${when(e.called_at, { seconds: true })}</td><td>${e.hostname || e.endpoint_id}<span class="sub">${[e.owner_name, e.account].filter((v, i, all) => v && v !== e.hostname && all.indexOf(v) === i).join(" · ")}</span></td>
         <td>${chip("plain", harnessName(e.harness))}</td><td>${chip(...(TOOL_PATH[e.path] || ["outline", e.path]))}</td>
         <td><b>${e.server_name || e.server}</b><span class="sub mono">${e.tool}</span></td>
-        <td>${e.decision ? html`${decisionChip(e.decision)}<span class="sub">${policyLabel(e.policy_id)}</span>${basisMini(ruleBasis(e.policy_id))}${e.link_strength === "supporting" ? html`<span class="sub">보조 연결</span>` : ""}` : e.outcome_axes?.decision || "—"}</td>
+        <td>${e.decision ? html`${decisionChip(e.decision, { inColumn: true })}<span class="sub">${policyLabel(e.policy_id)}</span>${basisMini(ruleBasis(e.policy_id))}${e.link_strength === "supporting" ? html`<span class="sub">보조 연결</span>` : ""}` : e.outcome_axes?.decision || "—"}</td>
         <td>${e.outcome_axes?.execution || "—"}</td><td>${e.outcome_axes?.task ? outcomeSummary({ task: e.outcome_axes.task }) : e.failed === true ? chip("block", "도구 오류") : "—"}</td>
         <td class="num">${e.input_bytes == null ? "—" : byteText(e.input_bytes)}</td><td class="num">${e.output_bytes == null ? "—" : byteText(e.output_bytes)}</td></tr>`)}</tbody></table>` : empty("엔드포인트 관찰 기록 없음"), { flush: true, sub: toolData ? `관찰 ${toolData.total}건` : "" });
 }

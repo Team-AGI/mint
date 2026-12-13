@@ -109,3 +109,20 @@ test("the shared request form only asks for the URL and purpose and keeps the en
   assert.match(form, /placeholder="E.g. look up/);
   assert.doesNotMatch(translate("신청하면 MINT가 자동으로 검사하고 관리자에게 심사를 요청합니다."), HANGUL);
 });
+
+test("verdict chips use the column heading only in decision columns", () => {
+  const helpers = source.slice(source.indexOf("class Raw "), source.indexOf("const short ="));
+  const labels = source.slice(source.indexOf("const DECISION ="), source.indexOf("const ARTIFACT_KIND"));
+  const verdict = source.slice(source.indexOf("const decisionChip ="), source.indexOf("const gradeChip"));
+  const format = new Function(helpers + labels + verdict + "return decisionChip;")();
+  assert.match(String(format("Block")), /<span>판정<\/span> 차단/);
+  assert.equal(String(format("Block", { inColumn: true })), '<span class="chip verdict block">차단</span>');
+  assert.match(String(format("<tag>", { inColumn: true })), /&lt;tag&gt;/);
+});
+
+test("the console logo uses black on light surfaces and retains dark mode contrast", () => {
+  const css = readFileSync(new URL("console.css", dir), "utf8");
+  assert.match(css, /--logo-ink:#111;/);
+  assert.match(css, /\[data-theme="dark"\][^{]*\{[^}]*--logo-ink:#ecf2f8;/);
+  assert.match(css, /\.app-title \.logo\{[^}]*color:var\(--logo-ink\)/);
+});

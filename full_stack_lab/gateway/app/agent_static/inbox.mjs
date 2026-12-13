@@ -272,7 +272,7 @@ export async function inboxRoute(c, query, data = null) {
 }
 
 const recentCalls = (c, rows) => (rows?.length ? c.html`<table class="data rows-32"><thead><tr><th>시각</th><th>판정</th><th>도구</th></tr></thead><tbody>
-  ${rows.map((r) => c.html`<tr><td class="nowrap">${c.when(r.at)}</td><td>${c.decisionChip(r.decision)}</td><td class="cut"><code>${r.server}.${r.tool}</code></td></tr>`)}
+  ${rows.map((r) => c.html`<tr><td class="nowrap">${c.when(r.at)}</td><td>${c.decisionChip(r.decision, { inColumn: true })}</td><td class="cut"><code>${r.server}.${r.tool}</code></td></tr>`)}
   </tbody></table>` : c.empty("최근 호출 없음"));
 
 const decide = (c, ...buttons) => c.html`<div class="row-actions inbox-decide">${buttons.map(([act, label, attrs]) =>

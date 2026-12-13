@@ -17,7 +17,7 @@ MCP 도입부터 폐기까지의 보안 정책 90개를 OPA/Rego 판정 코드�
 
 이 패키지는 MINT 게이트웨이의 실행 판정 경로에 연결되어 있지 않습니다.
 
-- 게이트웨이는 `deploy/compose.yaml`의 `opa` 서비스에 `full_stack_lab/opa/`를 마운트하고, `mcp.authz` 패키지의 `decision` 규칙(`/v1/data/mcp/authz/decision`)에 질의합니다.
+- `deploy/compose.yaml`은 OPA와 게이트웨이의 `/policy`에 같은 폴더를 읽기 전용으로 마운트합니다. `MINT_POLICY_DIR`이 설정되면 해당 폴더를, 값이 없으면 저장소의 `full_stack_lab/opa/`를 사용합니다. 게이트웨이는 OPA의 `mcp.authz` 패키지에 있는 `decision` 규칙(`/v1/data/mcp/authz/decision`)에 질의합니다.
 - `policy/pac/`의 패키지(`mcp.pol.*`)는 마운트되지 않으며, 게이트웨이 코드도 이 패키지를 질의하지 않습니다.
 - 따라서 이 패키지는 조직의 보안 정책을 코드로 표현한 별도 패키지입니다. 정책 검토, 정책 문구와 판정 조건의 대조, 외부 시스템 연동에 쓰며, 이 패키지에 규칙이 있다는 사실만으로 게이트웨이가 해당 정책을 집행한다고 볼 수 없습니다.
 - 게이트웨이 판정 번들이 쓰는 정책 ID는 이 패키지의 `POL-*` 체계와 별개입니다.
