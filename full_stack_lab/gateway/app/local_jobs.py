@@ -347,6 +347,24 @@ async def _device_control(device: dict) -> str:
     return (await endpoint_plane.managed_policy(device))['control_hash']
 
 
+async def _read_conversation(connection, device, server, local, method, params, allowed):
+    """Only a real, live MCP conversation may keep a read-only source process."""
+    from . import upstream_sessions
+    conversation = upstream_sessions.downstream.get()
+    manifest = local["manifest"]
+    if (not conversation or method != "tools/call" or not manifest.get("source")
+            or not allowed["observed"] or allowed["handover"] or manifest.get("env")
+            or conversation[1] != transport_context.get().get("jti")):
+        return None
+    digest = hashlib.sha256(conversation[0].encode()).hexdigest()
+    permitted = await (await connection.execute("""
+        SELECT 1 FROM mcp_client_sessions c JOIN mcp_tools t ON t.server_id=c.server_id
+        WHERE c.session_hash=%s AND c.principal=%s AND c.device_id=%s AND c.server_id=%s
+          AND c.token_jti=%s AND c.terminated_at IS NULL AND t.name=%s AND t.enabled AND t.action='r'
+        """, (digest, device["owner_token"], device["endpoint_id"], server, conversation[1], params["name"]))).fetchone()
+    return digest if permitted else None
+
+
 async def exchange(device_id: str, local: dict, method: str, params: dict, timeout: float, *, handover: bool = True) -> dict:
     validate_params(params)
     device = await _device(device_id)
@@ -390,14 +408,15 @@ async def exchange(device_id: str, local: dict, method: str, params: dict, timeo
             raise NotStarted("로컬 실행 저장 상한입니다.", 'P-RATE-003')
         if (await (await connection.execute("SELECT count(*) AS n FROM local_jobs WHERE state IN ('queued','claimed')")).fetchone())['n']>=ACTIVE_TOTAL_LIMIT:
             raise NotStarted('로컬 실행 전체 대기열 상한입니다.','P-RATE-003')
+        conversation = await _read_conversation(connection, device, server, local, method, params, allowed)
         await connection.execute(
             """INSERT INTO local_jobs(id,device_id,user_token,server_id,manifest_sha256,manifest,signature,method,params,deadline,
-                                     policy_generation,device_epoch,device_policy,request_id,token_jti,control_sha256,policy_version,run_seconds)
+                                     policy_generation,device_epoch,device_policy,request_id,token_jti,control_sha256,policy_version,run_seconds,conversation_hash)
                SELECT %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
-                 local_execution_policy_version(),%s""",
+                 local_execution_policy_version(),%s,%s""",
             (job,device_id,device['owner_token'],server,local['manifest_sha256'],Jsonb(local['manifest']),local['signature'],
              method,Jsonb(params),datetime.now(UTC)+timedelta(seconds=timeout),allowed['policy_generation'],device['device_epoch'],control,
-             (event or {}).get('request_id'),transport_context.get().get('jti'),control_generation(server),run_timeout))
+             (event or {}).get('request_id'),transport_context.get().get('jti'),control_generation(server),run_timeout,conversation))
     _notify("device", device_id)
     if event is not None and method=='tools/call':
         # An unreadable job is uncertain until a durable row proves it was never claimed.
@@ -444,6 +463,8 @@ def remember(row: dict, event: dict | None):
         return
     view = {key: str(row[key]) if row.get(key) is not None else None for key in
             ('id','request_id','device_id','server_id','method','manifest_sha256','claimed_at','started_at','finished_at','stopped_at','state','result_sha256')}
+    if row.get("process_group"):
+        view["process_group"] = str(row["process_group"])
     event.setdefault('client', {}).setdefault('local_jobs', []).append(view)
     if row['method'] == 'tools/call':
         # The runner starts its container only after /start succeeds: a job refused before that never ran, so it
@@ -455,6 +476,8 @@ async def record_evidence(row, event=None, connection=None):
     remember(row,event)
     snapshot={key:str(row[key]) if row.get(key) is not None else None for key in
               ('state','claimed_at','started_at','finished_at','stopped_at','result_sha256','manifest_sha256','method')}
+    if row.get('process_group'):
+        snapshot['process_group'] = str(row['process_group'])
     execute=connection.execute if connection else db.execute
     await execute('INSERT INTO local_job_events(job_id,request_id,device_id,server_id,evidence) VALUES(%s,%s,%s,%s,%s)',
                   (row['id'],row.get('request_id'),row['device_id'],row['server_id'],Jsonb(snapshot)))
@@ -658,7 +681,16 @@ async def session(endpoint: str, timeout: float, device_id: str | None, *, disco
 
 # ── device side ──────────────────────────────────────────────────────────────
 
-async def claim(device: dict, wait: float) -> dict | None:
+def same_process(first, next_job):
+    """A process never crosses a client, account, policy generation or source version."""
+    return (bool(first.get('conversation_hash')) and next_job['method'] == 'tools/call'
+            and all(first[k] == next_job[k] for k in (
+                "device_id", "user_token", "server_id", "token_jti", "conversation_hash",
+                "manifest_sha256", "device_policy", "device_epoch", "policy_version",
+                "control_sha256", "policy_generation")))
+
+
+async def claim(device: dict, wait: float, *, resume=None) -> dict | None:
     loop = asyncio.get_running_loop()
     end = loop.time() + wait
     while True:
@@ -668,11 +700,28 @@ async def claim(device: dict, wait: float) -> dict | None:
             await connection.execute("SELECT pg_advisory_xact_lock(hashtext('local:admission'))")
             await connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ('local:claim:'+device['endpoint_id'],))
             await cleanup(connection)
+            previous = None
+            if resume:
+                previous = await (await connection.execute("""
+                    SELECT j.* FROM local_jobs j JOIN mcp_client_sessions c
+                    ON c.session_hash=j.conversation_hash AND c.terminated_at IS NULL
+                    WHERE j.id=%s AND j.device_id=%s AND j.state='done' AND j.process_group=j.id
+                      AND j.stopped_at IS NULL AND NOT j.stop_requested
+                      AND j.started_at>clock_timestamp()-interval '60 seconds'
+                      AND NOT EXISTS(SELECT 1 FROM local_jobs x WHERE x.process_group=j.id AND x.stop_requested)
+                      AND NOT EXISTS(SELECT 1 FROM local_jobs q WHERE q.state='queued'
+                          AND q.device_id<>j.device_id AND (q.user_token=j.user_token OR q.server_id=j.server_id))
+                    """, (resume, device['endpoint_id']))).fetchone()
+                if not previous:
+                    return None
             row = await (await connection.execute(
                 """SELECT * FROM local_jobs WHERE device_id=%s AND state='queued' AND deadline>clock_timestamp()
                    AND NOT EXISTS(SELECT 1 FROM local_jobs a WHERE a.device_id=%s AND
-                       (a.state='claimed' OR (a.started_at IS NOT NULL AND a.stopped_at IS NULL)))
-                   ORDER BY created_at LIMIT 1""", (device['endpoint_id'],device['endpoint_id']))).fetchone()
+                       (a.state='claimed' OR (a.started_at IS NOT NULL AND a.stopped_at IS NULL
+                         AND (a.process_group IS NULL OR a.process_group IS DISTINCT FROM %s::uuid))))
+                   ORDER BY created_at LIMIT 1""", (device['endpoint_id'],device['endpoint_id'],resume))).fetchone()
+            if previous and row and not same_process(previous, row):
+                return None
             if row:
                 # Lock order: execution locks first, the job row last. The candidate was chosen without a
                 # lock, so it is read again under the locks; if it was cancelled or changed meanwhile, nothing is claimed.
@@ -687,17 +736,18 @@ async def claim(device: dict, wait: float) -> dict | None:
                                            generation=row['policy_generation'])
                 active = await (await connection.execute("""SELECT count(*) AS n FROM local_jobs WHERE
                    (device_id=%s OR user_token=%s OR server_id=%s) AND
-                   (state='claimed' OR (started_at IS NOT NULL AND stopped_at IS NULL))""",
-                   (device['endpoint_id'],device['owner_token'],row['server_id']))).fetchone()
+                   (state='claimed' OR (started_at IS NOT NULL AND stopped_at IS NULL
+                      AND (process_group IS NULL OR process_group IS DISTINCT FROM %s::uuid)))""",
+                   (device['endpoint_id'],device['owner_token'],row['server_id'],resume))).fetchone()
                 if active['n']>=ACTIVE_LIMIT:
                     row=None
                 elif not allowed or not await current_job(connection,row,device):
                     await connection.execute("UPDATE local_jobs SET state='expired',stop_requested=true,finished_at=clock_timestamp() WHERE id=%s",(row['id'],))
                     row=None
                 else:
-                    row = await (await connection.execute("""UPDATE local_jobs SET state='claimed',claimed_at=clock_timestamp(),
+                    row = await (await connection.execute("""UPDATE local_jobs SET state='claimed',claimed_at=clock_timestamp(),process_group=%s,
                         lease_until=LEAST(deadline,clock_timestamp()+make_interval(secs=>%s)) WHERE id=%s RETURNING *""",
-                        (CLAIM_SECONDS,row['id']))).fetchone()
+                        (resume,CLAIM_SECONDS,row['id']))).fetchone()
         if row or loop.time() >= end:
             return row and {**row, "id": str(row["id"]), "deadline": row["deadline"].isoformat(),
                             'lease_until':row['lease_until'].isoformat(), 'device_epoch':device['device_epoch'],
@@ -762,6 +812,17 @@ async def validate_job(device: dict, job_id: str, *, start=False) -> dict:
                                               (job_id,device['endpoint_id']))).fetchone()
         allowed = await authorized(connection,device,row['server_id'],row['manifest_sha256'],row['method'],
                                    generation=row['policy_generation'])
+        if row.get('process_group'):
+            root = await (await connection.execute("""
+                SELECT j.* FROM local_jobs j
+                JOIN mcp_client_sessions c ON c.session_hash=j.conversation_hash
+                    AND c.principal=j.user_token AND c.token_jti=j.token_jti::text
+                    AND c.device_id=j.device_id AND c.server_id=j.server_id
+                WHERE j.id=%s AND j.process_group=j.id AND j.state='done'
+                    AND j.stopped_at IS NULL AND NOT j.stop_requested
+                    AND c.terminated_at IS NULL FOR SHARE OF j,c""", (row['process_group'],))).fetchone()
+            if not root or not same_process(root, row):
+                raise NotStarted("이전 로컬 읽기 연결이 종료되거나 변경됐습니다.")
         # The job was made under the control still in force (current_job). Servers added or removed elsewhere keep
         # the job; a change to its control stops it.
         if (not allowed or row['stop_requested'] or row['state']!='claimed' or row['deadline']<=datetime.now(UTC)
@@ -813,12 +874,31 @@ def clean_description_hash(tool: dict) -> str | None:
     return hashlib.sha256(canonical(inspect.cleandoc(text))).hexdigest()
 
 
-async def complete(device: dict, job_id: str, result: dict | None, error: str | None, *, stopped: bool = False, isolation=None, diagnostics=None) -> bool:
+async def process_stopped(device, group):
+    """Apply one real stop receipt to all the calls made by this OS process."""
+    async with db.transaction() as connection:
+        # Serialize the receipt with resume admission. A receipt can never leave
+        # a new claimed row pointing at a process already recorded as stopped.
+        await connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ('local:claim:'+device['endpoint_id'],))
+        rows = await (await connection.execute("""
+            UPDATE local_jobs SET stopped_at=clock_timestamp(),
+                state=CASE WHEN state='claimed' THEN 'expired' ELSE state END,
+                finished_at=COALESCE(finished_at,clock_timestamp())
+            WHERE device_id=%s AND process_group=%s AND stopped_at IS NULL RETURNING *
+            """, (device['endpoint_id'], group))).fetchall()
+        for row in rows:
+            await record_evidence(row, connection=connection)
+    for row in rows:
+        _notify('job', row['id'])
+    return len(rows)
+
+
+async def complete(device: dict, job_id: str, result: dict | None, error: str | None, *, stopped: bool = False, retained=False, isolation=None, diagnostics=None) -> bool:
     if (result is None) == (error is None):
         raise ValueError("결과와 오류 중 하나만 보냅니다.")
     if result is not None and len(json.dumps(result)) > MAX_RESULT_BODY:
         result, error = None, "로컬 실행 결과가 상한을 넘었습니다."
-    if not stopped:
+    if stopped == retained or (retained and (error or result is None or result.get('isError'))):
         raise ValueError("컨테이너 정지 확인이 필요합니다.")
     if error is not None and diagnostics is not None:
         error=await failure_message(error,diagnostics)
@@ -833,9 +913,14 @@ async def complete(device: dict, job_id: str, result: dict | None, error: str | 
         row = await (await connection.execute(
         """UPDATE local_jobs SET state=CASE WHEN state='claimed' AND deadline>clock_timestamp() AND NOT stop_requested
                       THEN 'done' ELSE 'expired' END,result=%s,error=%s,result_sha256=%s,
-                      finished_at=clock_timestamp(),stopped_at=clock_timestamp()
-           WHERE id=%s AND device_id=%s AND claimed_at IS NOT NULL AND stopped_at IS NULL RETURNING *""",
-            (Jsonb(result) if result is not None else None, error and error[:500],digest,job_id,device['endpoint_id']))).fetchone()
+                      finished_at=clock_timestamp(),stopped_at=CASE WHEN %s THEN clock_timestamp() END,
+                      process_group=CASE WHEN %s THEN COALESCE(process_group,id) ELSE process_group END
+           WHERE id=%s AND device_id=%s AND claimed_at IS NOT NULL AND stopped_at IS NULL AND state<>'done'
+             AND (NOT %s OR (conversation_hash IS NOT NULL AND method='tools/call' AND manifest ? 'source'
+                         AND state='claimed' AND started_at IS NOT NULL AND NOT stop_requested
+                         AND deadline>clock_timestamp())) RETURNING *""",
+            (Jsonb(result) if result is not None else None, error and error[:500],digest,stopped,retained,
+             job_id,device['endpoint_id'],retained))).fetchone()
         if row:
             await record_evidence(row,connection=connection)
             if diagnostics is not None and error is not None:
@@ -880,7 +965,8 @@ async def quiesce(*, server_id='', user_token='', device_id=''):
             state=CASE WHEN started_at IS NULL THEN 'expired' ELSE state END,
             finished_at=CASE WHEN started_at IS NULL THEN clock_timestamp() ELSE finished_at END
             WHERE (%s='' OR server_id=%s) AND (%s='' OR user_token=%s) AND (%s='' OR device_id=%s)
-              AND state IN ('queued','claimed')""",(server_id,server_id,user_token,user_token,device_id,device_id))
+              AND (state IN ('queued','claimed') OR (process_group IS NOT NULL AND stopped_at IS NULL))""",
+            (server_id,server_id,user_token,user_token,device_id,device_id))
     until = asyncio.get_running_loop().time()+RUN_SECONDS+5
     while await db.fetch_one("""SELECT id FROM local_jobs WHERE started_at IS NOT NULL AND stopped_at IS NULL
         AND (%s='' OR server_id=%s) AND (%s='' OR user_token=%s) AND (%s='' OR device_id=%s) LIMIT 1""",
@@ -919,7 +1005,8 @@ async def prepare_token_revocation(connection, tokens):
     await db.execute("""UPDATE local_jobs SET stop_requested=true,
         state=CASE WHEN started_at IS NULL THEN 'expired' ELSE state END,
         finished_at=CASE WHEN started_at IS NULL THEN clock_timestamp() ELSE finished_at END
-        WHERE token_jti=ANY(%s::uuid[]) AND state IN ('queued','claimed')""",(identities,))
+        WHERE token_jti=ANY(%s::uuid[]) AND (state IN ('queued','claimed') OR
+             (process_group IS NOT NULL AND stopped_at IS NULL))""",(identities,))
     until=asyncio.get_running_loop().time()+RUN_SECONDS+5
     while await (await connection.execute('SELECT id FROM local_jobs WHERE token_jti=ANY(%s::uuid[]) AND started_at IS NOT NULL AND stopped_at IS NULL LIMIT 1',(identities,))).fetchone():
         if asyncio.get_running_loop().time()>=until:
@@ -934,7 +1021,8 @@ async def recoverable(device):
         finished_at=COALESCE(finished_at, clock_timestamp())
         WHERE device_id=%s AND claimed_at IS NOT NULL AND started_at IS NULL AND stopped_at IS NULL
           AND lease_until<=clock_timestamp()""", (device['endpoint_id'],))
-    return await db.fetch_all("""SELECT id, (manifest ? 'source') AS process FROM local_jobs WHERE device_id=%s AND claimed_at IS NOT NULL
+    return await db.fetch_all("""SELECT id, (manifest ? 'source') AS process, process_group IS NOT NULL AS retained
+        FROM local_jobs WHERE device_id=%s AND claimed_at IS NOT NULL AND (process_group IS NULL OR process_group=id)
         AND stopped_at IS NULL AND (started_at IS NOT NULL OR lease_until<=clock_timestamp()) ORDER BY created_at LIMIT 16""",
         (device['endpoint_id'],))
 

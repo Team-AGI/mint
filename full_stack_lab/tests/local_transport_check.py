@@ -203,13 +203,20 @@ class LocalExecution(unittest.TestCase):
                           expires_at=future, contracts={"read": pin}, protocol_version=runner.PROTOCOL)
         self.events = []
 
-    def execute(self, grants, signed=True):
+    def execute(self, grants, signed=True, slot=None):
         events = self.events
 
         class Session:
             def __init__(self, prepared, account, check, *args):
                 check()
+                self.stopped = threading.Event()
+                self.failure = None
+                self.stderr_lock, self.stderr_tail = threading.Lock(), bytearray()
+                self.process = SimpleNamespace(poll=lambda: None)
                 events.append("spawn")
+
+            def diagnostic(self, secrets):
+                return {"kind": "failed"}
 
             def mapping(self, namespace):
                 return {"engine": namespace}
@@ -235,9 +242,47 @@ class LocalExecution(unittest.TestCase):
             stack.enter_context(patch.object(runner, "signed", return_value=signed))
             stack.enter_context(patch.object(runner, "ProcessSession", Session))
             stack.enter_context(patch.object(source, "prepare", return_value=()))
+            stack.enter_context(patch.object(runner.threading, "Timer"))
             self.threads = stack.enter_context(patch.object(runner.threading, "Thread"))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-            return runner.execute_job(self.config, self.job, self.gateway, SimpleNamespace(pw_uid=1001))
+            return runner.execute_job(self.config, self.job, self.gateway, SimpleNamespace(pw_uid=1001), slot)
+
+    def parked(self):
+        slot = runner.ReadProcess()
+        self.addCleanup(slot.cancel_timer)
+        self.job.update(device_id='pc', user_token='user', token_jti='grant', conversation_hash='chat')
+        answer = self.execute([self.grant] * 4, slot=slot)
+        self.assertTrue(answer['retained'])
+        self.assertFalse(answer['stopped'])
+        self.job.update(id='next', process_group='sample')
+        self.events.clear()
+        return slot
+
+    def test_read_reuse_rechecks_contract_and_executes_every_call(self):
+        slot = self.parked()
+        answer = self.execute([self.grant] * 2, slot=slot)
+        self.assertTrue(answer['retained'])
+        self.assertEqual(self.events, [JOBS+'/next/start', 'tools/list', JOBS+'/next/control', 'tools/call'])
+        receipt = Mock()
+        slot.release(self.config, receipt)
+        receipt.assert_called_once_with(self.config, JOBS+'/sample/stopped', {})
+        self.assertEqual(self.events[-1], 'stop')
+
+    def test_scope_change_never_acquires_live_process(self):
+        slot = self.parked()
+        for key in ('user_token', 'account_uid', 'server_id', 'token_jti', 'device_id', 'conversation_hash',
+                    'policy_version', 'manifest_sha256', 'control_sha256', 'process_group', 'method'):
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                slot.take({**self.job, key: 'different'})
+        self.assertFalse(self.events)
+
+    def test_replaced_contract_stops_reused_process_before_call(self):
+        slot = self.parked()
+        answer = self.execute([self.grant, {**self.grant, 'contracts': {}}], slot=slot)
+        self.assertTrue(answer['stopped'])
+        self.assertNotIn('retained', answer)
+        self.assertNotIn('tools/call', self.events)
+        self.assertEqual(self.events[-1], 'stop')
 
     def test_fresh_start_grant_then_live_control_before_call(self):
         answer = self.execute([self.grant] * 4)

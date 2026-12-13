@@ -12,6 +12,12 @@ ALTER TABLE local_jobs ADD COLUMN IF NOT EXISTS result_sha256 text;
 ALTER TABLE local_jobs ADD COLUMN IF NOT EXISTS token_jti uuid;
 ALTER TABLE local_jobs ADD COLUMN IF NOT EXISTS policy_version text;
 ALTER TABLE local_jobs ADD COLUMN IF NOT EXISTS control_sha256 text;
+-- A warm source process has one OS identity and one stop receipt for its whole
+-- lifetime. Its individual calls retain distinct grants, results and timestamps.
+ALTER TABLE local_jobs ADD COLUMN IF NOT EXISTS conversation_hash text;
+ALTER TABLE local_jobs ADD COLUMN IF NOT EXISTS process_group uuid;
+CREATE INDEX IF NOT EXISTS local_live_group ON local_jobs(process_group)
+    WHERE process_group IS NOT NULL AND stopped_at IS NULL;
 ALTER TABLE local_jobs ADD COLUMN IF NOT EXISTS run_seconds double precision NOT NULL DEFAULT 60 CHECK (run_seconds>0 AND run_seconds<=60);
 -- The per-call bound is 60 seconds; installed databases carry the older 20-second check, which the next line drops.
 ALTER TABLE local_jobs DROP CONSTRAINT IF EXISTS local_jobs_run_seconds_check;

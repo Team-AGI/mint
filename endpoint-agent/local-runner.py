@@ -615,7 +615,55 @@ def employee_documents(config):
     return (employee.pw_dir,employee.pw_uid,employee.pw_gid)
 
 
-def execute_job(config, job, request, account):
+class ReadProcess:
+    """One short idle slot per runner. It holds a live process, never a tool result."""
+    def __init__(self):
+        self.session = self.timer = self.group = None
+
+    @staticmethod
+    def scope(job):
+        return tuple(job[k] for k in (
+            'device_id', 'account_uid', 'user_token', 'server_id', 'token_jti',
+            'conversation_hash', 'manifest_sha256', 'device_epoch', 'device_policy',
+            'policy_version', 'control_sha256', 'policy_generation'))
+
+    def park(self, job, session, hello):
+        self.key = self.scope(job)
+        self.group = job.get('process_group') or job['id']
+        self.session, self.version = session, hello.get('protocolVersion')
+        # A broken HTTP connection must not keep an idle child alive.
+        self.timer = threading.Timer(6, session.stop)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def cancel_timer(self):
+        if self.timer:
+            self.timer.cancel()
+            self.timer.join()
+            self.timer = None
+
+    def take(self, job):
+        self.cancel_timer()
+        if (not self.session or self.session.stopped.is_set() or self.session.failure
+                or self.session.process.poll() is not None
+                or job.get('process_group') != self.group or job['method'] != 'tools/call'
+                or not job.get('conversation_hash') or self.scope(job) != self.key):
+            raise ValueError('이전 읽기 연결의 범위나 상태가 달라졌습니다')
+        with self.session.stderr_lock:
+            self.session.stderr_tail.clear()
+        return self.session
+
+    def release(self, config, request):
+        if self.session:
+            self.cancel_timer()
+            session, group = self.session, self.group
+            self.session = self.group = None
+            if not session.stop():
+                raise OSError('로컬 읽기 연결 종료 확인 실패')
+            request(config, f'/api/endpoint/local-jobs/{group}/stopped', {})
+
+
+def execute_job(config, job, request, account, slot=None):
     manifest=job['manifest']
     if account.pw_uid!=job['account_uid'] or account.pw_uid!=config['uid']:
         raise ValueError('등록한 실행 계정 번호가 아닙니다')
@@ -632,7 +680,11 @@ def execute_job(config, job, request, account):
         control=request(config,path+'/control')
         check_control(job,control)
         return control
-    control=check()
+    reuse = bool(job.get('process_group'))
+    if reuse:
+        session = slot.take(job)
+    else:
+        check()
     def stop_at_deadline():
         if not cancelled.wait(max(0,deadline-time.time())):
             cancelled.set()
@@ -644,6 +696,8 @@ def execute_job(config, job, request, account):
                 try:
                     check()
                 except Exception:
+                    if cancelled.is_set():
+                        return
                     cancelled.set()
                     if session:
                         session.stop()
@@ -670,7 +724,10 @@ def execute_job(config, job, request, account):
         control=started
         deadline=min(iso(started['deadline']).timestamp(),time.time()+READ_SECONDS)
         threading.Thread(target=stop_at_deadline,daemon=True).start()
-        if 'source' in manifest:
+        if reuse:
+            if session.stopped.is_set():
+                raise ValueError('로컬 읽기 연결 종료')
+        elif 'source' in manifest:
             session=ProcessSession.__new__(ProcessSession)
             # ProcessSession checks immediately before spawning. Validate the fresh
             # start grant locally here. The watchdog and pre-call checks stay live.
@@ -686,12 +743,16 @@ def execute_job(config, job, request, account):
         if 'source' not in manifest:
             isolation['engine_version']=config['local_engine']['version']
             isolation['engine']=config['local_engine']['engine']
-        check()
-        hello=session.request('initialize',{'protocolVersion':PROTOCOL,'capabilities':{},
-                              'clientInfo':{'name':'mint-local-runner','version':'1'}},deadline-time.time())
+        if reuse:
+            hello = {'protocolVersion': slot.version}
+        else:
+            check()
+            hello=session.request('initialize',{'protocolVersion':PROTOCOL,'capabilities':{},
+                                  'clientInfo':{'name':'mint-local-runner','version':'1'}},deadline-time.time())
         if control.get('protocol_version') and hello.get('protocolVersion')!=control['protocol_version']:
             raise ValueError('승인된 프로토콜 판본과 다릅니다')
-        session._send({'jsonrpc':'2.0','method':'notifications/initialized'})
+        if not reuse:
+            session._send({'jsonrpc':'2.0','method':'notifications/initialized'})
         method,params=job['method'],job['params'] or {}
         if method=='initialize':
             result=hello
@@ -729,8 +790,14 @@ def execute_job(config, job, request, account):
         cancelled.set()
         if isolation:
             answer['isolation']=isolation
-        # Even an initialization failure has a durable started row and needs a stop receipt.
-        if session:
+        # Only a successful read in a bound conversation is eligible. Every new job
+        # must still obtain /start, list its tools, and pass live control and contract checks.
+        if (slot is not None and session and 'source' in manifest and job.get('conversation_hash')
+                and job['method'] == 'tools/call' and 'result' in answer and not result.get('isError')
+                and not session.stopped.is_set() and not session.failure and session.process.poll() is None):
+            slot.park(job, session, hello)
+            answer.update(retained=True, stopped=False)
+        elif session:
             answer['stopped']=session.stop()
             if 'error' in answer and hasattr(session,'stderr_lock'):
                 secrets=[*(config.get(k) for k in ('device_key','access_token','refresh_token','password')),
@@ -783,7 +850,10 @@ def recover(config, request):
                     stopped=group_stopped(pid)
             if not stopped:
                 raise OSError('이전 프로세스 트리 정지가 확인되지 않았습니다')
-            request(config,f'/api/endpoint/local-jobs/{identity}',{'error':'실행기 재연결 후 정지 확인','stopped':True})
+            if job.get('retained'):
+                request(config,f'/api/endpoint/local-jobs/{identity}/stopped',{})
+            else:
+                request(config,f'/api/endpoint/local-jobs/{identity}',{'error':'실행기 재연결 후 정지 확인','stopped':True})
             continue
         engines=0
         for engine in ('podman','docker'):
@@ -992,22 +1062,38 @@ def run(config, request, log):
     if config.get('verify_transport'):
         request = JobTransport(request, config['verify_transport'])
     failures,last=0,None
+    slot = ReadProcess()
     while True:
         try:
-            recover(config,request)
-            job=request(config,'/api/endpoint/local-jobs?wait=5').get('job')
+            if slot.session:
+                job = request(config, f'/api/endpoint/local-jobs?wait=3.5&resume={slot.group}').get('job')
+                if not job:
+                    slot.release(config, request)
+                    continue
+            else:
+                recover(config,request)
+                job=request(config,'/api/endpoint/local-jobs?wait=5').get('job')
             if last is not None:
                 log({'local_runner':'ready'})
             failures,last=0,None
             if not job:
                 continue
             try:
-                answer=execute_job(config,job,request,account)
+                answer=execute_job(config,job,request,account,slot)
             except Exception as exc:
                 # No start grant was accepted, or the outcome is unknown; never retry a claimed job.
                 answer={'error':type(exc).__name__,'stopped':False}
             request(config,f"/api/endpoint/local-jobs/{job['id']}",answer)
+            if slot.session and not answer.get('retained'):
+                slot.release(config, request)
         except Exception as exc:
+            # A failed result POST is ambiguous. Stop locally, reconcile via
+            # recovery, and never replay the call.
+            if slot.session:
+                try:
+                    slot.release(config, request)
+                except Exception:
+                    pass  # recovery uses the durable process identity
             # The Gateway refuses a device that is not active (pending activation, quarantined): that is waiting, not a
             # fault. Say it once per change and back off, instead of an error line every second.
             status=getattr(exc,'code',None)

@@ -2296,6 +2296,7 @@ class LocalJobDiagnostics(BaseModel):
 
 
 class LocalJobResult(BaseModel):
+    retained: bool = False
     result: dict | None = None
     error: str | None = Field(default=None, max_length=500)
     stopped: bool = False
@@ -2304,10 +2305,11 @@ class LocalJobResult(BaseModel):
 
 
 @app.get("/api/endpoint/local-jobs")
-async def endpoint_local_job(wait: float = 25, device: dict = Depends(endpoint_device("enforcement"))) -> dict:
+async def endpoint_local_job(wait: float = 25, device: dict = Depends(endpoint_device("enforcement")),
+                             resume: uuid.UUID | None = None) -> dict:
     """승인된 로컬 MCP 실행 요청을 그 장치에만 내준다. 장치는 바깥으로만 연결한다."""
     try:
-        return {"job": await local_jobs.claim(device, max(0.0, min(wait, 25.0)))}
+        return {"job": await local_jobs.claim(device, max(0.0, min(wait, 25.0)), resume=resume)}
     except local_jobs.NotStarted as exc:  # e.g. a quarantined device: refuse, do not fail with 500
         raise HTTPException(409, str(exc)) from exc
 
@@ -2317,13 +2319,19 @@ async def endpoint_local_job_result(job_id: uuid.UUID, request: LocalJobResult,
                                     device: dict = Depends(endpoint_device("enforcement"))) -> dict:
     try:
         accepted = await local_jobs.complete(device, str(job_id), request.result, request.error,
-                                             stopped=request.stopped, isolation=request.isolation,
+                                             stopped=request.stopped, retained=request.retained, isolation=request.isolation,
                                              diagnostics=request.diagnostics.model_dump() if request.diagnostics else None)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if not accepted:
         raise HTTPException(409, "이 장치가 받은 진행 중 요청이 아닙니다.")
     return {"accepted": True}
+
+
+@app.post("/api/endpoint/local-jobs/{process_group}/stopped")
+async def endpoint_local_process_stopped(process_group: uuid.UUID,
+                                         device: dict = Depends(endpoint_device("enforcement"))) -> dict:
+    return {"released": await local_jobs.process_stopped(device, process_group)}
 
 
 @app.get("/api/endpoint/local-jobs/recovery")

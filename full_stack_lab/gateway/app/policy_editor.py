@@ -100,6 +100,28 @@ async def verify(candidate: dict | None) -> list[dict]:
              "reason": result["reason"]} for case, result in zip(cases, results)]
 
 
+async def _release_idle_reads() -> None:
+    """Request actual process termination before switching policy.
+
+    Never cancel an executing call here. The database guard still protects
+    the final transaction if a new execution races this check.
+    """
+    rows = await db.fetch_all("""
+        UPDATE local_jobs j SET stop_requested=true
+         WHERE j.process_group=j.id AND j.state='done' AND j.stopped_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM local_jobs x WHERE x.process_group=j.id AND x.state='claimed')
+         RETURNING j.id""")
+    if not rows:
+        return
+    groups = [row['id'] for row in rows]
+    end = asyncio.get_running_loop().time() + 5
+    while await db.fetch_one(
+            "SELECT 1 FROM local_jobs WHERE id=ANY(%s::uuid[]) AND stopped_at IS NULL LIMIT 1", (groups,)):
+        if asyncio.get_running_loop().time() >= end:
+            raise HTTPException(409, "PC에서 이전 연결의 종료를 확인 중입니다. 잠시 후 다시 적용하세요.")
+        await asyncio.sleep(.1)
+
+
 async def change(action: str, request: Change, actor: str) -> dict:
     current = await state()
     stale = HTTPException(409, "다른 변경이 저장됐습니다. 화면을 새로 고친 뒤 다시 시도하세요.")
@@ -128,6 +150,8 @@ async def change(action: str, request: Change, actor: str) -> dict:
     switching = action != "save"
     active = candidate if switching else current["active"]
     previous = current["active"] if switching else current["previous"]
+    if switching and active != current["active"]:
+        await _release_idle_reads()
     # Compare and swap after the OPA requests. Concurrent saves cannot silently
     # change the draft under validation or overwrite a newer applied version.
     async with db.transaction() as connection:
