@@ -370,6 +370,8 @@ backup() {
     for f in data.json policy_ledger.json residency.json; do
       [[ ! -f "$MINT_POLICY_DIR/$f" ]] || cp -- "$MINT_POLICY_DIR/$f" "$dir/opa-policy/"
     done
+  else
+    touch "$dir/opa-default"
   fi
   # LiteLLM 매핑·CA는 함께 둔다. 관리 키는 비밀 저장소가 정본이라 복구 뒤 rotate-key로 다시 넣는다.
   for f in bindings.json ca.pem; do [[ ! -f "litellm/$f" ]] || cp "litellm/$f" "$dir/litellm-$f"; done
@@ -392,6 +394,9 @@ restore() {
   fi
   if [[ -d "$dir/opa-policy" ]]; then
     python3 "$DEPLOY_DIR/policy_source.py" restore --mode replace --source "$dir/opa-policy"
+    unset MINT_POLICY_DIR
+  elif [[ -f "$dir/opa-default" ]]; then
+    python3 "$DEPLOY_DIR/policy_source.py" restore --mode default
     unset MINT_POLICY_DIR
   fi
   load_env
