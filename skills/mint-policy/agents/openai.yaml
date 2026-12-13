@@ -1,0 +1,4 @@
+interface:
+  display_name: "MINT Standalone 조직 정책"
+  short_description: "MINT Standalone 조직 정책 후보를 작성하고 검증합니다."
+  default_prompt: "$mint-policy로 Standalone의 기본 규칙에서 조직에 필요한 변경만 담은 후보를 만들어 주세요."
