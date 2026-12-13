@@ -35,14 +35,26 @@ def parse_address(raw):
     return address, parts, port
 
 
-def cli_prefix():
-    executable = shutil.which("mint")
+def executable_prefix(command):
+    executable = shutil.which(command)
     if not executable:
-        raise ValueError("설치된 직원용 mint CLI를 찾을 수 없습니다.")
+        raise ValueError(CLI_UNAVAILABLE)
     path = Path(executable).absolute()
     if os.name == "nt" and path.suffix.lower() in (".cmd", ".bat"):
         return windows_prefix(path)
     return [str(path)]
+
+
+def cli_prefix(explicit):
+    try:
+        prefix = executable_prefix(explicit or "mint")
+        submit = call(prefix, ["request", "--help"])
+        listing = call(prefix, ["requests", "--help"])
+    except ValueError:
+        raise ValueError(CLI_UNAVAILABLE) from None
+    if "--source" in submit and "--purpose" in submit and "--json" in listing:
+        return prefix
+    raise ValueError(CLI_UNAVAILABLE)
 
 
 def call(prefix, args, write=False):
@@ -92,6 +104,7 @@ def validated_purpose(raw):
 
 ADDRESS_LIMIT = 300
 MIN_PURPOSE, MAX_PURPOSE = 10, 1000
+CLI_UNAVAILABLE = "단독형 직원용 CLI를 찾을 수 없습니다. 설치 명령 이름이나 경로를 --cli로 지정하세요."
 LIST_UNAVAILABLE = "단독형 mint requests --json에서 신청 내역을 확인하지 못했습니다. 직원 PC 연결을 확인하세요."
 UNCONFIRMED = "신청 접수 여부를 확인하지 못했습니다. 다시 제출하기 전에 상태를 조회하세요."
 FIELDS = ("name", "status", "created_at", "registered_server_id")
@@ -151,6 +164,7 @@ def submit_request(prefix, name, address, purpose):
 
 def main():
     parser = argparse.ArgumentParser(description="단독형 MINT 도입 신청")
+    parser.add_argument("--cli", help="단독형 직원용 CLI 이름 또는 실행 파일 경로")
     modes = parser.add_subparsers(dest="action", required=True)
     submit = modes.add_parser("submit")
     submit.add_argument("--address", required=True)
@@ -161,7 +175,7 @@ def main():
     try:
         name = target_name(args.address) if args.address is not None else None
         purpose = validated_purpose(args.purpose) if args.action == "submit" else None
-        prefix = cli_prefix()
+        prefix = cli_prefix(args.cli)
         rows = list_requests(prefix, name)
         report = {"requests": rows}
         if args.action == "submit":

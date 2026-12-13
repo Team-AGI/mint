@@ -13,8 +13,8 @@ from unittest.mock import patch
 import intake
 
 
-def fake_cli(root, list_args, submit_response, show_response=None):
-    fake = root / "fake_mint.py"
+def fake_cli(root, list_args, submit_response, show_response=None, flavor="sa"):
+    fake = root / (flavor + "_mint.py")
     fake.write_text(
         f"""import json
 import os
@@ -23,7 +23,12 @@ from pathlib import Path
 args = sys.argv[1:]
 with Path(os.environ["MINT_FAKE_LOG"]).open("a", encoding="utf-8") as handle:
     handle.write(json.dumps(args) + "\\n")
-if args == {list_args!r}:
+if args[-1:] == ["--help"]:
+    helps = {{("request",): "--source --purpose", ("requests",): "--json"}}
+    if {flavor!r} != "sa" or tuple(args[:-1]) not in helps:
+        sys.exit(2)
+    print(helps[tuple(args[:-1])])
+elif args == {list_args!r}:
     print(os.environ["MINT_FAKE_LIST"])
 elif args[:2] == ["request", "show"]:
     print({show_response!r})
@@ -46,16 +51,18 @@ class IntakeTest:
         self.root = Path(folder.name)
         self.log = self.root / "argv.jsonl"
 
-    def run_helper(self, argv, document=None, fail=False):
+    def run_helper(self, argv, document=None, fail=False, candidates=None):
         env = {
             "MINT_FAKE_LOG": str(self.log),
             "MINT_FAKE_LIST": json.dumps(self.empty if document is None else document),
             "MINT_FAKE_FAIL": "yes" if fail else "",
         }
+        selector = (patch.object(intake, "cli_prefix", return_value=self.cli) if candidates is None else
+                    patch.object(intake, "executable_prefix", side_effect=candidates.__getitem__))
         out = io.StringIO()
         err = io.StringIO()
         with (patch.dict(os.environ, env), patch.object(sys, "argv", ["intake.py", *argv]),
-              patch.object(intake, "cli_prefix", return_value=self.cli),
+              selector,
               contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
             code = intake.main()
         return code, json.loads(out.getvalue()) if out.getvalue() else None, err.getvalue()
@@ -115,6 +122,16 @@ class StandaloneIntakeTest(IntakeTest, unittest.TestCase):
     def test_wrong_mint_cli_shape_does_not_submit(self):
         self.assertEqual(self.submit(document={"requests": []})[0], 1)
         self.assertEqual(self.calls(), [self.list_args])
+
+    def test_explicit_renamed_cli_is_verified_before_any_write(self):
+        mfl = fake_cli(self.root, [], "wrong", flavor="mfl")
+        args = ["--cli=renamed", "submit", "--address=" + self.address, "--purpose=" + self.purpose]
+        self.assertEqual(self.run_helper(args, candidates={"renamed": mfl})[0], 1)
+        self.assertEqual(self.run_helper(args, candidates={"renamed": self.cli})[0], 0)
+        self.assertEqual(self.calls(), [
+            ["request", "--help"], ["request", "--help"], ["requests", "--help"], self.list_args,
+            ["request", "docs.example.com/mcp", "--source=" + self.address, "--purpose=" + self.purpose],
+        ])
 
     def test_windows_uses_installed_python_entry(self):
         shim = self.root / "bin" / "mint.cmd"
