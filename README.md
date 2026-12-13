@@ -4,19 +4,19 @@
 
 # MINT
 
-MCP 거버넌스 게이트웨이
+Standalone MCP 거버넌스 게이트웨이
 
 한국어 · [English](README.en.md)
 
-![버전](https://img.shields.io/badge/버전-1.1.0-1f4287)
+![버전](https://img.shields.io/badge/버전-1.2.0-1f4287)
 ![MCP](https://img.shields.io/badge/MCP-2025--11--25-1f4287)
 ![Docker](https://img.shields.io/badge/설치-Docker%20Compose-2496ED?logo=docker&logoColor=white)
 ![License](https://img.shields.io/badge/라이선스-MIT-1f4287)
 
 </div>
 
-MINT는 기업의 AI 에이전트가 쓰는 MCP 서버를 도입부터 폐기까지 관리하는 거버넌스 게이트웨이입니다.
-직원이 신청한 MCP 서버를 검사하고 승인해 직원 PC의 AI 에이전트 설정에 배포하고, 이용 중 발생하는 모든 도구 호출을 실행 전에 조직 보안 정책으로 판정해 기록합니다.
+MINT Standalone은 기업의 AI 에이전트가 쓰는 MCP 서버를 도입부터 폐기까지 관리하는 독립형 거버넌스 게이트웨이입니다.
+직원이 신청한 MCP 서버를 검사하고 승인해 직원 PC의 AI 에이전트 설정에 배포합니다. 게이트웨이를 지나는 도구 호출은 실행 전에 조직 보안 정책으로 판정해 기록합니다.
 
 판정과 기록에는 근거가 된 조직 보안 정책의 번호와 제목이 함께 남습니다.
 MINT는 기능마다 충족하는 정책을 대장으로 관리하므로, 보안 담당자는 조직 정책 90개 중 제품이 자동으로 집행하는 정책과 별도 조치가 필요한 정책을 구분해 볼 수 있습니다.
@@ -24,15 +24,44 @@ MCP 서버마다 적용 정책의 충족 상태는 점검표와 점수로 확인
 
 지원하는 AI 클라이언트는 Claude Code, Codex, GitHub Copilot, OpenCode, Cursor, Grok Build이며, DeepSeek 등 다른 모델도 이 클라이언트에서 골라 쓸 수 있습니다.
 
-<p align="center">
-  <img src="assets/architecture.png" alt="MINT 단독형 구성도" width="100%">
-</p>
+## 구성
 
-구성도의 흰 타일은 MINT에 포함된 오픈소스, 검은 선 아이콘은 MINT 기능, 주황 상자는 데이터와 설정, 로고만 있는 항목은 외부 제품과 서비스입니다.
-파란 선은 MCP 호출, 검은 선은 관리와 보고, 회색 점선은 AI 서비스 직접 연결, 보라 점선은 모델 요청입니다.
+```mermaid
+flowchart LR
+    Employee["직원과 AI 클라이언트"] --> Kit["직원 PC의 MINT 키트"]
+    Employee -->|신청과 내 호출| HTTPS
+    Admin["관리자"] -->|심사와 운영| HTTPS
+    Kit -->|MCP 호출과 단말 상태| HTTPS
+
+    subgraph MINT["MINT Standalone · Docker Compose"]
+        HTTPS["Caddy · HTTPS 진입점"]
+        Console["웹 콘솔 · 로그인 · 단말 API"]
+        Gateway["MCP 게이트웨이 · 전후 집행"]
+        Intake["도입 검사 · 공급망 작업 실행기"]
+        Policy["OPA · 실행 정책"]
+        Privacy["Presidio · 개인정보 검사"]
+        Store["PostgreSQL · 승인 · 감사 기록"]
+
+        HTTPS --> Console
+        HTTPS --> Gateway
+        Console -->|신청과 승인 기록| Store
+        Intake <-->|신청 조회와 검사 결과| Store
+        Console -->|승인 반영| Gateway
+        Gateway -->|실행 판정| Policy
+        Gateway --> Privacy
+        Gateway --> Store
+    end
+
+    Gateway -->|허용된 원격 호출| Remote["원격 MCP 서버"]
+    Gateway -.->|관리형 실행 요청| Kit
+    Kit -->|승인된 로컬 실행| Local["로컬 MCP 서버"]
+```
+
+관리자 승인 뒤 게이트웨이의 정책·등록 상태와 직원 PC의 허용 목록이 연결됩니다. 운영자는 기본 실행 정책에 조직 규칙을 합치거나 전체 정책을 교체할 수 있습니다. 배포와 검증 절차는 [조직별 실행 정책](policy/ORGANIZATION.md)에 있습니다.
 
 ## 목차
 
+- [구성](#구성)
 - [주요 기능](#주요-기능)
 - [지원 환경](#지원-환경)
 - [시작하기](#시작하기)
@@ -47,7 +76,7 @@ MCP 서버를 쓰는 순서에 따라 도입 신청, 검증, 승인과 배포, �
 
 ### 1. 도입 신청과 검증
 
-직원은 콘솔의 내 MCP › 새 신청이나 터미널의 `mint request` 명령으로 필요한 MCP 서버와 사용 목적을 적어 신청합니다.
+직원은 콘솔에서 필요한 MCP 서버의 주소와 사용 목적을 적어 신청합니다. PC에서 `mint request`로도 신청할 수 있습니다.
 원격 MCP 서버는 제공하는 도구 목록과 이용 조건을 수집하고, 소스 코드로 받는 MCP 서버는 고정한 커밋을 공급망 검사합니다.
 
 | 검사 | 내용 |
@@ -61,12 +90,10 @@ MCP 서버를 쓰는 순서에 따라 도입 신청, 검증, 승인과 배포, �
 
 ### 2. 승인과 배포
 
-관리자는 도입 심사에서 검사 결과를 확인하고 사용할 도구, 사용 대상(전체, 부서, 직원), 이용 기한을 정해 승인합니다.
-기본 설정에서는 신청자가 아닌 관리자가 승인하므로, 한 사람이 신청과 승인을 모두 처리하지 않습니다.
-부서를 사용 대상으로 지정하면 입사, 퇴사, 이용 정지가 자동으로 반영됩니다.
+관리자는 도입 심사에서 자동 검사 결과를 보고 한 번 승인하거나 거절합니다. 승인하면 서버 등록과 직원 PC 반영이 이어지고, 승인된 서버의 도구는 기본 허용됩니다. 관리자는 이후 도구별 차단, 사용 대상(전체·부서·직원), 이용 기한을 관리할 수 있습니다. 부서를 사용 대상으로 지정하면 입사, 퇴사, 이용 정지가 자동으로 반영됩니다.
 
 승인된 MCP 서버는 직원 PC에 설치한 MINT 키트를 통해 Claude Code와 Codex CLI의 관리형 설정에 반영됩니다.
-직원은 MCP 서버 주소나 인증 정보를 직접 입력하지 않으며, MCP 서버 이용에 필요한 인증 정보는 게이트웨이가 보관합니다.
+AI 클라이언트 설정에 필요한 연결 정보는 키트가 반영하고, 원격 MCP 서버 이용에 필요한 인증 정보는 게이트웨이가 보관합니다.
 소스 코드로 승인한 로컬 MCP 서버는 키트가 직원 PC에서 실행하고, 승인되지 않은 로컬 MCP 서버는 실행을 막습니다.
 
 ### 3. 호출 판정과 응답 보호
@@ -142,14 +169,16 @@ DeepSeek와 Grok 같은 모델은 위 클라이언트에서 모델로 골라 씁
 
 ## 시작하기
 
+설치부터 첫 호출까지는 [빠른 시작](docs/QUICKSTART.md)을 따릅니다.
+
 ### 1. 게이트웨이 설치
 
 게이트웨이로 쓸 Linux 장비에서 아래 명령을 실행합니다.
 
 ```bash
-git clone --branch v1.1.0 https://github.com/Team-AGI/mint.git
+git clone --branch v1.2.0 https://github.com/Team-AGI/mint.git
 cd mint/deploy
-./install.sh --bind <사내 IPv4>
+./install.sh --bind '설치 서버의 IPv4'
 ```
 
 설치가 끝나면 필요한 설정과 키가 자동으로 만들어지고, 콘솔 접속에 쓸 루트 인증서가 `deploy/ca/root.crt`에 저장됩니다.
@@ -199,6 +228,8 @@ Windows와 Linux는 기본으로 간편 모드로 설치되며, 설치 점검을
 콘솔에 접속할 수 없을 때는 `deploy/`에서 `./mint.sh status`로 상태를, `./mint.sh logs gateway`로 기록을 확인하고, 관리자 비밀번호는 `./mint.sh set-password root`로 다시 정할 수 있습니다.
 전체 명령 목록은 [게이트웨이 설치와 운영](deploy/README.md)에서 확인할 수 있습니다.
 
+실행 정책은 설치 시 기본 정책을 사용합니다. 일부 규칙과 데이터를 합치려면 `overlay`, 조직 정책 전체를 적용하려면 `replace`를 선택합니다. `./policy.sh check`로 검증한 뒤 `./policy.sh apply`로 적용하며, `default`로 배포판 정책을 다시 적용할 수 있습니다. [조직별 실행 정책](policy/ORGANIZATION.md)
+
 ## 도입 전에 확인할 사항
 
 | 항목 | 내용 |
@@ -216,6 +247,7 @@ Windows와 Linux는 기본으로 간편 모드로 설치되며, 설치 점검을
 
 | 문서 | 내용 |
 | --- | --- |
+| [빠른 시작](docs/QUICKSTART.md) | 관리자 설치, 직원 신청·첫 호출, 정책 변경·백업·복구 |
 | [사용자 안내서](docs/user-guide/README.md) | 직원과 관리자를 위한 시작하기, 기능별 사용 방법, 문제 해결 |
 | [사용설명서 PDF](docs/user-guide/mint-user-manual.pdf) | 설치부터 운영까지 한 권으로 엮은 인쇄용 설명서(A4) |
 | [간단 사용법](docs/user-guide/quick-use.md) | 직원 PC에서 `mint` 명령으로 확인, 신청, 소스 받기 |
@@ -224,6 +256,8 @@ Windows와 Linux는 기본으로 간편 모드로 설치되며, 설치 점검을
 | [직원 PC 키트 안내](endpoint-agent/README.md) | 운영체제별 설치와 제거, `mint` 명령 사용법 |
 | [LiteLLM 연동](addons/litellm/README.md) | LiteLLM을 함께 쓰는 조직의 연동 방법 |
 | [보안 정책](policy/README.md) | MINT에 들어 있는 보안 정책과 정책 코드의 구성 |
+| [조직별 실행 정책](policy/ORGANIZATION.md) | 기본 정책 사용, 일부 수정, 전체 교체 |
+| [AI 에이전트 스킬](skills/README.md) | 정책 작성과 MCP 도입을 지원하는 스킬 |
 | [변경 기록](CHANGELOG.md) | 판본별 변경 내용 |
 | [버전과 태그 관리](docs/RELEASING.md) | 제품 판본과 문서 변경 이력의 구분 |
 

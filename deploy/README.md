@@ -1,8 +1,8 @@
 # MINT 운영 설치 및 관리
 
-이 문서는 MINT 1.0.7를 조직의 서버에 설치하고 운영하는 관리자를 위한 안내입니다. 아래 명령은 별도 표시가 없으면 `mint/deploy`에서 실행합니다.
+이 문서는 MINT Standalone 1.2.0을 조직의 서버에 설치하고 운영하는 관리자를 위한 안내입니다. 아래 명령은 별도 표시가 없으면 `mint/deploy`에서 실행합니다.
 
-설치 후 콘솔 사용은 [관리자 운영 안내](../docs/user-guide/administrator.md), 직원 배포는 [처음 시작하기](../docs/user-guide/getting-started.md)를 봅니다. 출시 태그와 문서 변경 이력의 구분은 [버전과 태그 관리](../docs/RELEASING.md)를 따릅니다.
+설치에서 첫 호출까지는 [빠른 시작](../docs/QUICKSTART.md)에 있습니다. 설치 후 콘솔 사용은 [관리자 운영 안내](../docs/user-guide/administrator.md), 직원 배포는 [처음 시작하기](../docs/user-guide/getting-started.md)를 봅니다. 출시 태그와 문서 변경 이력의 구분은 [버전과 태그 관리](../docs/RELEASING.md)를 따릅니다.
 
 ## 설치 전 준비
 
@@ -17,9 +17,9 @@
 ## 설치와 첫 로그인
 
 ```bash
-git clone --branch v1.1.0 https://github.com/Team-AGI/mint.git
+git clone --branch v1.2.0 https://github.com/Team-AGI/mint.git
 cd mint/deploy
-./install.sh --bind <사내 IPv4>
+./install.sh --bind '설치 서버의 IPv4'
 ```
 
 설치기는 `.env.example`을 `.env`로 복사하고 비어 있는 비밀 값과 서명 키를 생성합니다. 기존 `.env`와 키는 유지합니다. 이미지를 빌드하고 서비스를 기동한 뒤 루트 인증서와 지문을 내보냅니다. 설치 전에 설정을 바꾸려면 `.env.example`을 `.env`로 복사하고 필요한 값을 수정한 다음 설치합니다. `.env`는 비밀 값을 포함하므로 접근 권한을 제한하고 안전하게 백업합니다.
