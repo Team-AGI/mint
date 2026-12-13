@@ -12,7 +12,9 @@ import time
 import unicodedata
 from contextlib import contextmanager
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ENTER = "\x1b[?1049h\x1b[?25l"
 LEAVE = "\x1b[0m\x1b[?25h\x1b[?1049l"
@@ -652,33 +654,42 @@ def tab_bar(active, profile, total, data=None):
     data = data or {}
     counts = {1: len(data.get("unregistered") or []) + len(data.get("consents") or []),
               3: sum(1 for r in data.get("requests") or [] if r.get("status") == "OPEN")}
+    labels = [f"{i + 1} {name}" + (f" {counts[i]}" if counts.get(i) else "") for i, name in enumerate(PAGES)]
+    start = 0
+    while start < active and sum(width(label) + 3 for label in labels[start:active + 1]) - 1 > total:
+        start += 1
     parts, cells = [], 0
-    for i, name in enumerate(PAGES):
-        label = f"{i + 1} {name}" + (f" {counts[i]}" if counts.get(i) else "")
+    for i, label in enumerate(labels[start:], start):
         if cells + width(label) + 3 > total:
             break
-        parts.append(paint(f" {label} ", "accent", profile, bold=True, reverse=True) if i == active
-                     else (f"[{label}]" if profile == "none" and i == active else " " + paint(label, "dim", profile) + " "))
+        if i == active:
+            parts.append(f"[{label}]" if profile == "none" else paint(f" {label} ", "accent", profile, bold=True, reverse=True))
+        else:
+            parts.append(" " + paint(label, "dim", profile) + " ")
         cells += width(label) + 2 + (1 if parts[:-1] else 0)
     return Line(" ".join(parts), cells)
 
 
 def table_rows(columns, rows, room, profile, selected=None):
     """Columns sized to their values, the widest one shortened until the table fits; values coloured as the console's chips."""
+    marker = selected is not None and profile == "none"
+    room -= 2 if marker else 0
     widths = [max(width(str(c)), *(width(str(r[i])) for r in rows)) if rows else width(str(c)) for i, c in enumerate(columns)]
-    while sum(widths) + 2 * (len(widths) - 1) > room and max(widths) > 6:
+    gap = "  " if sum(min(6, w) for w in widths) + 2 * (len(widths) - 1) <= room else " "
+    while sum(widths) + len(gap) * (len(widths) - 1) > room and max(widths) > 4:
         widest = widths.index(max(widths))
         widths[widest] -= 1
     cell = lambda value, i: fit(str(value), widths[i]) + " " * max(0, widths[i] - width(fit(str(value), widths[i])))
-    head = "  ".join(cell(c, i) for i, c in enumerate(columns))
+    prefix = "  " if marker else ""
+    head = prefix + gap.join(cell(c, i) for i, c in enumerate(columns))
     out = [Line(paint(head, "dim", profile, bold=True), width(head))]
     for n, row in enumerate(rows):
-        plain = "  ".join(cell(v, i) for i, v in enumerate(row))
+        plain = gap.join(cell(v, i) for i, v in enumerate(row))
         if n == selected:
-            out.append(Line(paint(plain, "accent", profile, bold=True, reverse=True) if profile != "none" else "> " + plain, width(plain)))
+            out.append(Line(paint(plain, "accent", profile, bold=True, reverse=True) if not marker else "> " + plain))
             continue
-        text = "  ".join(paint(cell(v, i), value_role(v), profile, bold=bool(value_role(v))) for i, v in enumerate(row))
-        out.append(Line(text, width(plain)))
+        text = prefix + gap.join(paint(cell(v, i), value_role(v), profile, bold=bool(value_role(v))) for i, v in enumerate(row))
+        out.append(Line(text, width(plain) + len(prefix)))
     return out
 
 
@@ -693,9 +704,12 @@ def console_page(screen, columns, lines, profile, g, tabs):
     badge, badge_role, _ = _badge(screen.summary, (), time.time(), 180)
     title, tile = t(TITLE), 4 if profile == "none" else 6
     pill = g["dot"] + " " + t(badge)
+    head = app_mark(profile) + "  " + paint(title, "dim", profile)
     head_cells = tile + 2 + width(title)
+    if head_cells + 2 + width(pill) > total:
+        head, head_cells = app_mark(profile), tile
     gap = max(2, total - head_cells - width(pill))
-    out = [Line(""), Line(" " + app_mark(profile) + "  " + paint(title, "dim", profile) + " " * gap + paint(pill, badge_role, profile, bold=True),
+    out = [Line(""), Line(" " + head + " " * gap + paint(pill, badge_role, profile, bold=True),
                           1 + head_cells + gap + width(pill)),
            Line(" " + tabs.text, 1 + tabs.cells), Line(" " + paint(g["h"] * total, "border", profile), 1 + total)]
     cards = []
@@ -716,7 +730,7 @@ def console_page(screen, columns, lines, profile, g, tabs):
     elif screen.page == 2:
         calls = data.get("calls", [])
         rows = [(n, *row) for n, row in enumerate(access.call_rows(data), 1)]
-        room = max(3, lines - 9)
+        room = max(1, lines - len(out) - 6)
         first = max(0, min(screen.sel - room // 2, len(rows) - room))
         body = table_rows(("번호", *access.CALL_COLUMNS), rows[first:first + room], inner, profile,
                           screen.sel - first if calls else None) if rows else [Line(paint("—", "dim", profile), 1)]
@@ -725,14 +739,10 @@ def console_page(screen, columns, lines, profile, g, tabs):
         for name, rows in (("내 요청", access.request_rows(data)), ("도입 신청", access.application_rows(data))):
             cards.append((f"{name} · {len(rows)}", table_rows(("서버", "상태", "시각"), rows, inner, profile) if rows else [Line(paint("—", "dim", profile), 1)]))
     room = max(1, lines - 1 - len(out) - 2)
-    for name, rows in cards:
-        box = card(name, rows, inner, profile, g)
-        if len(box) > room:
-            if room < 4:
-                break
-            box = card(name, rows[:room - 3] + [Line(paint("…", "dim", profile), 1)], inner, profile, g)
-        out += [Line(" " + x.text, 1 + x.cells) for x in box]
-        room -= len(box)
+    body = [line for name, rows in cards for line in card(name, rows, inner, profile, g)]
+    screen.scroll_max = max(0, len(body) - room)
+    screen.scroll = min(screen.scroll, screen.scroll_max)
+    out += [Line(" " + x.text, 1 + x.cells) for x in body[screen.scroll:screen.scroll + room]]
     if screen.notice:
         note = fit(screen.notice, total - 2)
         out.append(Line(" " + paint(g["next"], "accent", profile, bold=True) + " " + paint(note, "accent", profile), 3 + width(note)))
@@ -743,16 +753,18 @@ def console_page(screen, columns, lines, profile, g, tabs):
 
 
 def page_keys(screen, check, sources):
-    keys = [("q", "종료"), ("1-4", "화면")]
+    keys = [("q", "종료")]
     if screen.page == 0:
         keys += [("c", "지금 점검")] if check else []
     if screen.page in (0, 1) and sources:
         keys.append(("s", "소스 받기"))
     if screen.page == 2:
-        keys += [("Esc", "목록")] if screen.detail is not None else [("↑↓", "선택"), ("Enter", "상세")]
+        keys += [("Esc", "목록"), ("↑↓", "스크롤")] if screen.detail is not None else [("↑↓", "선택"), ("Enter", "상세")]
     if screen.page == 3:
         keys.append(("n", "도입 요청"))
-    return tuple(keys + [("o", "웹 콘솔"), ("r", "새로고침")])
+    if screen.page in (1, 3):
+        keys.append(("↑↓", "스크롤"))
+    return tuple(keys + [("1-4", "화면"), ("o", "웹 콘솔"), ("r", "새로고침")])
 
 
 def open_console(screen):
@@ -773,19 +785,30 @@ def open_console(screen):
 
 
 def new_request(access, address):
-    """The local screen's request form as three questions; the same checks as the form, said before sending."""
+    """Ask for the address and purpose, then use the employee request path."""
     profile, g = color_profile(sys.stdout), glyphs_for(sys.stdout)
     arrow = paint(g["next"], "accent", profile, bold=True)
     if sys.stdout.isatty():
         sys.stdout.write("\x1b[2J\x1b[H")
     print("\n  " + app_mark(profile) + "  " + paint("도입 요청", "title", profile, bold=True) + "\n")
-    print("  빈 서버 이름 Enter · Ctrl+C 취소\n")
-    server = input(f"  {arrow} " + paint("서버 이름 ", "dim", profile)).strip()
-    if not server:
+    print("  빈 주소 Enter · Ctrl+C 취소\n")
+    source = input(f"  {arrow} " + paint("대상 주소 (https://) ", "dim", profile)).strip()
+    if not source:
         return
-    source = input(f"  {arrow} " + paint("소스 주소 (https://, 없으면 Enter) ", "dim", profile)).strip()
     purpose = input(f"  {arrow} " + paint("사용 목적 (10자 이상) ", "dim", profile)).strip()
-    problem = access.request_problem(server, source, purpose)
+    try:
+        url = urlsplit(source)
+        valid = url.scheme == "https" and url.hostname and url.username is None and not url.fragment
+        port = url.port
+    except ValueError:
+        valid = False
+    if valid:
+        server = url.hostname + (f":{port}" if port else "") + url.path
+        if len(server) > 80:
+            server = server[:67] + "-" + sha256(server.encode()).hexdigest()[:12]
+        problem = access.request_problem(server, source, purpose)
+    else:
+        problem = "계정 정보가 없는 HTTPS 대상 주소를 입력하세요"
     try:
         message = problem or access.mint_request(address, server, source, purpose)
     except (OSError, ValueError, KeyError, TypeError):
@@ -825,6 +848,7 @@ class Screen:
         self.keys, self.spin = (), 0  # 키를 실제로 받는 화면(live·finish)만 안내를 단다
         # The local screen's pages (mint ui) in the terminal; page 0 is the status cards, the rest need the console data.
         self.page, self.data, self.sources, self.sel, self.detail, self.notice, self.access = 0, None, None, 0, None, "", None
+        self.scroll = self.scroll_max = 0
         self._restore_vt = self._terminal = None
         self._handlers = {}
         self._size = None
@@ -1042,7 +1066,18 @@ def live(read, check=None, screen=None, sources=None, address=None):
         # Every 30 seconds or on r: one Gateway round trip per refresh, not per key.
         fetched[0] = time.monotonic()
         try:
+            old_calls = (screen.data or {}).get("calls", [])
+            detail = old_calls[screen.detail] if screen.detail is not None and 0 <= screen.detail < len(old_calls) else None
+            if detail is None:
+                screen.detail = None
             screen.data = screen.access.receive(address, {"action": "self"})
+            if detail is not None:
+                calls = screen.data.get("calls", [])
+                decision = detail.get("decision_id")
+                screen.detail = next((i for i, row in enumerate(calls)
+                                      if row == detail or (decision and row.get("decision_id") == decision)), None)
+                if screen.detail is None:
+                    screen.scroll = 0
         except (OSError, ValueError, KeyError, TypeError):
             screen.data = screen.data if isinstance(screen.data, dict) else {}
         try:
@@ -1090,13 +1125,16 @@ def live(read, check=None, screen=None, sources=None, address=None):
                 if key not in ("o",):
                     screen.notice = ""
                 if screen.detail is not None and key in ("\x1b", "back", "left", "enter"):
-                    screen.detail = None
+                    screen.detail, screen.scroll = None, 0
                     continue
                 if key in ("1", "2", "3", "4"):
-                    screen.page, screen.detail = int(key) - 1, None
+                    screen.page, screen.detail, screen.scroll = int(key) - 1, None, 0
                     continue
                 if key in ("left", "right"):
-                    screen.page, screen.detail = (screen.page + (1 if key == "right" else -1)) % len(PAGES), None
+                    screen.page, screen.detail, screen.scroll = (screen.page + (1 if key == "right" else -1)) % len(PAGES), None, 0
+                    continue
+                if (screen.page in (1, 3) or screen.detail is not None) and key in ("up", "down", "j", "k"):
+                    screen.scroll = max(0, min(screen.scroll_max, screen.scroll + (1 if key in ("down", "j") else -1)))
                     continue
                 calls = (screen.data or {}).get("calls", [])
                 if screen.page == 2 and key in ("up", "down", "j", "k") and calls:

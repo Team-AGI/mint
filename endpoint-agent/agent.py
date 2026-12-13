@@ -66,6 +66,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from itertools import chain
 from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -357,6 +358,27 @@ def seal_os_event(event: dict, raw_text: str, collector: str, steps: list) -> di
 
 # ── 설정 파일 관측 ───────────────────────────────────────────────────────────
 
+def _config_paths(root: Path):
+    # Windows의 대소문자·정션 처리와 구버전 pathlib의 탐색 오류 처리는 그대로 둔다.
+    if sys.platform != "linux" or not hasattr(root, "walk"):
+        yield from root.rglob("*.json")
+        yield from root.rglob("*.toml")
+        return
+
+    if "node_modules" in root.parts:
+        return
+    # rglob처럼 하위 디렉터리 링크는 따라가지 않고, 이름이 맞는 링크·디렉터리 자체는 포함한다.
+    for parent, folders, files in root.walk():
+        for name in chain(folders, files):
+            if name.endswith((".json", ".toml")):
+                yield parent / name
+        # 파일명까지 네 단계다. walk가 다음 디렉터리를 열기 전에 대상에서 제외한다.
+        if len(parent.relative_to(root).parts) >= 3:
+            folders.clear()
+        elif "node_modules" in folders:
+            folders.remove("node_modules")
+
+
 def candidate_files() -> list[Path]:
     found: list[Path] = []
     for root in SCAN_PATHS:
@@ -366,12 +388,11 @@ def candidate_files() -> list[Path]:
             found.append(root)
             continue
         try:
-            candidates = sorted([*root.rglob("*.json"), *root.rglob("*.toml")])
+            candidates = sorted(_config_paths(root))
         except OSError:
             SCAN_ERRORS.add("config_unreadable")
             continue
         for path in candidates:
-            # 깊게 파고들면 node_modules 같은 곳의 JSON을 전부 읽게 된다.
             if len(path.relative_to(root).parts) > 4 or "node_modules" in path.parts:
                 continue
             if path.suffix == ".toml" and path.name == "config.toml" and path.parent.name not in (".codex", ".grok"):

@@ -814,12 +814,14 @@ async def policy_ledger_view(user: dict = Depends(admin_caller)) -> dict:
         policy_deployment_evidence(),
     )
     loaded = isinstance(ledger, dict)
+    mode = os.getenv("MINT_POLICY_MODE")
     recent = {row["policy_id"]: {"count": row["count"], "last_seen_at": row["last_seen_at"]} for row in records}
     entries = [{**entry, "policy_id": pid, "recent": recent.get(pid, {"count": 0, "last_seen_at": None}),
                 "monitor_behavior": "protected" if pid.startswith(core.ALWAYS_ENFORCED) else "eligible"}
                for pid, entry in sorted((ledger if loaded else {}).items(), key=lambda item: item[1].get("priority", 9999))]
     return {
         "source_state": "loaded" if loaded else "unavailable",
+        "configured_mode": mode if mode in ("default", "overlay", "replace") else None,
         "checked_at": checked_at.isoformat(),
         "deployment": deployment,
         "record_window_hours": 24,

@@ -93,7 +93,10 @@ async def main_check() -> int:
     for p in patches:
         p.start()
     try:
-        ledger = await main.policy_ledger_view(user={"principal": "root"})
+        for mode in ("default", "overlay", "replace", "unexpected"):
+            with patch.dict(main.os.environ, MINT_POLICY_MODE=mode):
+                ledger = await main.policy_ledger_view(user={"principal": "root"})
+            CHECKS.ok(f"configured source {mode}", ledger["configured_mode"] == (None if mode == "unexpected" else mode))
         CHECKS.ok("the ledger response carries tunables and the merged catalog", len(ledger["tunables"]) == 16 and ledger["organization"]["policies"][0]["behavior"]
                   and ledger["organization"]["behaviors"])
         with patch.object(organization_policy, "tunables", AsyncMock(side_effect=ValueError("bad"))):
