@@ -1678,6 +1678,11 @@ async def provision_managed_sources() -> None:
             current = {**evidence, "risk_assessment": risk, "managed_risk_input": risk_input,
                        "managed_source_claim": uuid.uuid4().hex}
             current.pop("managed_source_error", None)
+            # A preview opened before source approval is a draft, not a
+            # second approval. Keep the evidence, but do not treat an
+            # unsubmitted preview as the selected one-click scope.
+            if "one_click_scope" not in current and "approval_proposal" in current:
+                current["source_preview"] = current.pop("approval_proposal")
             if not await db.fetch_one(
                     """UPDATE mcp_intake_requests SET risk_input=%s, evidence=%s WHERE id=%s AND status='APPROVED'
                        AND registered_server_id IS NULL AND evidence=%s RETURNING id""",
