@@ -338,7 +338,7 @@ async def lifespan(_: FastAPI):
         await db.close()
 
 
-app = FastAPI(title="MCP Governance Security Gateway", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="MCP Governance Security Gateway", version="1.2.0", lifespan=lifespan)
 
 
 @app.exception_handler(StarletteHTTPException)
