@@ -1160,7 +1160,7 @@ async def consume_enrollment(raw: str, key: str, hostname: str, username: str, u
                              platform: str = "linux", local_sid: str | None = None,
                              helper_command: str | None = None, machine_id: str | None = None,
                              relay_command: str | None = None,
-                             mode: str = "isolated") -> dict:
+                             mode: str = "isolated", linux_python: str | None = None) -> dict:
     endpoint_id = "managed-" + str(uuid.uuid4())
     async with db.transaction() as connection:
         grant = await (await connection.execute(
@@ -1198,6 +1198,8 @@ async def consume_enrollment(raw: str, key: str, hostname: str, username: str, u
                   else {"managed_platform": "macos"} if platform == "macos" else {})
         if relay_command and platform == "windows":
             detail["relay_command"] = relay_command
+        if linux_python and platform == "linux":
+            detail["linux_python"] = linux_python
         detail["mode"] = mode
         if machine_id:
             detail["machine_id"] = machine_id
@@ -1308,6 +1310,9 @@ async def managed_policy(device: dict, *, connection=None) -> dict:
         hook_python = (hook_dir + "\\python\\python.exe").replace("\\", "/")
     elif managed_platform(device) == "linux":
         hook_dir, hook_python = "/usr/local/lib/mcpgw-managed", "/usr/bin/python3"
+        alternate = detail.get("linux_python")
+        if isinstance(alternate, str) and re.fullmatch(r"/usr/(?:local/)?bin/python3\.(?:10|11|12)", alternate):
+            hook_python = alternate
 
     def hook_args(harness: str) -> list:
         return ["-I", "-S", "-X", "utf8", (hook_dir + "/agent.py").replace(chr(92), "/"), "hook", harness]

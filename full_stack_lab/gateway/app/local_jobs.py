@@ -16,6 +16,7 @@ import os
 import posixpath
 import re
 import uuid
+import weakref
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -27,7 +28,34 @@ from . import db
 
 PREFIX = "local:"
 UTC = timezone.utc
-# shortcut: bounded queues poll their rows; use LISTEN/NOTIFY if measured latency warrants it.
+# Within a worker, wake a long poll as soon as the corresponding transaction commits.
+# Other workers, restarts and cancellations still use the same bounded database poll.
+_waiters = weakref.WeakValueDictionary()
+
+
+def _listen(kind, identity):
+    key = (asyncio.get_running_loop(), kind, identity)
+    waiter = _waiters.get(key)
+    if waiter is None:
+        waiter = asyncio.Event()
+        _waiters[key] = waiter
+    return waiter
+
+
+def _notify(kind, identity):
+    waiter = _waiters.pop((asyncio.get_running_loop(), kind, identity), None)
+    if waiter is not None:
+        waiter.set()
+
+
+async def _wait_for_commit(waiter, seconds):
+    try:
+        await asyncio.wait_for(waiter.wait(), timeout=seconds)
+    except asyncio.TimeoutError:
+        pass
+
+
+
 POLL_SECONDS = 0.05
 MAX_RESULT_BODY = 262144
 MAX_PARAMS_BYTES = int(os.getenv("LOCAL_PARAMS_MAX_BYTES", "65536"))
@@ -366,16 +394,18 @@ async def exchange(device_id: str, local: dict, method: str, params: dict, timeo
             """INSERT INTO local_jobs(id,device_id,user_token,server_id,manifest_sha256,manifest,signature,method,params,deadline,
                                      policy_generation,device_epoch,device_policy,request_id,token_jti,control_sha256,policy_version,run_seconds)
                SELECT %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
-                 (SELECT source_sha256 FROM policy_versions WHERE status='ACTIVE' ORDER BY activated_at DESC LIMIT 1),%s""",
+                 local_execution_policy_version(),%s""",
             (job,device_id,device['owner_token'],server,local['manifest_sha256'],Jsonb(local['manifest']),local['signature'],
              method,Jsonb(params),datetime.now(UTC)+timedelta(seconds=timeout),allowed['policy_generation'],device['device_epoch'],control,
              (event or {}).get('request_id'),transport_context.get().get('jti'),control_generation(server),run_timeout))
+    _notify("device", device_id)
     if event is not None and method=='tools/call':
         # An unreadable job is uncertain until a durable row proves it was never claimed.
         event['upstream_attempted']=True
     loop = asyncio.get_running_loop()
     end = loop.time() + timeout
     while loop.time() < end:
+        wake = _listen("job", job)
         row = await db.fetch_one("SELECT * FROM local_jobs WHERE id=%s", (job,))
         if row['state'] in ('done','expired') and row.get('stop_requested') and (row.get('error') or row['state']=='expired'):
             # 관리 조치로 멈춘 실행을 시간 초과로 보이게 하면 직원이 이유를 모른 채 재시도한다.
@@ -397,7 +427,7 @@ async def exchange(device_id: str, local: dict, method: str, params: dict, timeo
             if row['claimed_at'] is None:
                 raise NotStarted("로컬 실행 전에 요청이 취소됐습니다.")
             raise TimeoutError("수령 뒤 로컬 실행 결과를 확인하지 못했습니다.")
-        await asyncio.sleep(POLL_SECONDS)
+        await _wait_for_commit(wake, POLL_SECONDS)
     expired = await db.fetch_one(
         """UPDATE local_jobs SET state='expired',stop_requested=true,finished_at=clock_timestamp()
            WHERE id=%s AND state IN ('queued','claimed') RETURNING *""", (job,))
@@ -632,6 +662,7 @@ async def claim(device: dict, wait: float) -> dict | None:
     loop = asyncio.get_running_loop()
     end = loop.time() + wait
     while True:
+        wake = _listen("device", device["endpoint_id"])
         device = await _device(device['endpoint_id'])
         async with db.transaction() as connection:
             await connection.execute("SELECT pg_advisory_xact_lock(hashtext('local:admission'))")
@@ -671,7 +702,7 @@ async def claim(device: dict, wait: float) -> dict | None:
             return row and {**row, "id": str(row["id"]), "deadline": row["deadline"].isoformat(),
                             'lease_until':row['lease_until'].isoformat(), 'device_epoch':device['device_epoch'],
                             'account_uid':device['local_uid']}
-        await asyncio.sleep(0.1)
+        await _wait_for_commit(wake, min(0.1, end - loop.time()))
 
 
 async def lock_execution(connection, row):
@@ -698,9 +729,9 @@ async def current_job(connection,row,device):
     from . import disposal
     if await asyncio.to_thread(disposal.blocked, jti=row.get('token_jti'),server_id=row['server_id'],raise_errors=True):
         return False
-    policy=await (await connection.execute("SELECT source_sha256 FROM policy_versions WHERE status='ACTIVE' ORDER BY activated_at DESC LIMIT 1")).fetchone()
+    policy=await (await connection.execute("SELECT local_execution_policy_version() AS version")).fetchone()
     revoked=await (await connection.execute('SELECT jti FROM agent_revoked_tokens WHERE jti=%s',(row['token_jti'],))).fetchone() if row['token_jti'] else None
-    return (bool(policy) and row['policy_version']==policy['source_sha256'] and not revoked
+    return (policy['version'] is not None and row['policy_version']==policy['version'] and not revoked
             and row['control_sha256']==control_generation(row['server_id'])
             and row['device_epoch']==device['device_epoch'] and await _same_control(row,device,connection=connection))
 
@@ -813,6 +844,8 @@ async def complete(device: dict, job_id: str, result: dict | None, error: str | 
             if isolation:
                 await connection.execute("""INSERT INTO local_job_events(job_id,request_id,device_id,server_id,evidence)
                      VALUES(%s,%s,%s,%s,%s)""",(job_id,row['request_id'],row['device_id'],row['server_id'],Jsonb({'isolation':isolation})))
+    if row:
+        _notify("job", str(job_id))
     return row is not None
 
 

@@ -15,9 +15,11 @@ import base64
 import binascii
 import ntpath
 import os
+import platform
 import queue
 import re
 import struct
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -228,6 +230,29 @@ def command_line(handle):
     return C.wstring_at(pointer, length // 2) if pointer else ""
 
 
+def preflight():
+    """Verify the supported process API and x64 layout against this process, without starting the watcher."""
+    if os.name != "nt":
+        return "platform_unsupported"
+    native = os.environ.get("PROCESSOR_ARCHITEW6432") or platform.machine()
+    if native.lower() not in ("amd64", "x86_64") or struct.calcsize("P") != 8:
+        return "architecture_unsupported"
+    try:
+        pid = os.getpid()
+        if pid not in process_ids() or pid not in processes():
+            return "process_query_unavailable"
+        handle = kernel.OpenProcess(QUERY | VM_READ, False, pid)
+        if not handle:
+            return "process_query_unavailable"
+        try:
+            ready = all((command_line(handle), owner(handle), image_path(handle), current_directory(handle)))
+            return "ready" if ready else "process_query_unavailable"
+        finally:
+            kernel.CloseHandle(handle)
+    except (OSError, ValueError, struct.error):
+        return "process_query_unavailable"
+
+
 def peek(handle, address, size):
     buffer, done = C.create_string_buffer(size), C.c_size_t()
     if not size or not kernel.ReadProcessMemory(handle, address, buffer, size, C.byref(done)) or done.value != size:
@@ -376,4 +401,8 @@ def self_check():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--check"]:
+        result = preflight()
+        print(result)
+        raise SystemExit(0 if result == "ready" else 1)
     self_check()

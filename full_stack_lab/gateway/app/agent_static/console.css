@@ -500,6 +500,34 @@ table.data.compact td{height:auto;padding-top:6px;padding-bottom:6px}
 .policy-band.policy-source{margin:0;padding:0;border:0}
 .policy-source .band-item{min-width:0;flex-wrap:wrap;overflow-wrap:anywhere}
 .policy-source a.band-item b{color:var(--brand);text-decoration:underline;text-underline-offset:3px}
+#policy-editor{display:grid;gap:14px;min-width:0;overflow-wrap:anywhere}
+.edit-panel,.edit-rule{display:grid;gap:14px;min-width:0;padding:18px}
+.edit-panel :is(h2,p){margin:0}
+.edit-panel h2{font-size:17px}
+.edit-panel .muted,.edit-modes span{font-size:14px;line-height:1.55;color:var(--ink-3)}
+.edit-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.edit-row>:is(b,strong,.muted){margin-right:auto}
+.edit-modes,.edit-fields,.edit-condition,.edit-result{display:grid;align-items:end;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.edit-modes{align-items:stretch}
+.edit-modes button{display:grid;align-content:start;gap:5px;text-align:start;cursor:pointer;padding:14px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel);color:var(--ink)}
+.edit-modes button[aria-pressed=true]{background:var(--brand-soft);box-shadow:inset 0 0 0 1px var(--brand);color:var(--brand-2);border-color:var(--brand)}
+.edit-rule{background:var(--panel-2);border:1px solid var(--line-strong);border-radius:8px}
+.edit-fields{grid-template-columns:2fr 1fr}
+.edit-condition{grid-template-columns:1fr 2fr auto}
+.edit-rule label{display:grid;gap:5px;min-width:0;color:var(--ink-2);font-size:14px;font-weight:550}
+.edit-rule :is(select,input){min-width:0;width:100%;min-height:40px;padding:7px 10px;border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--panel);color:var(--ink);font-size:15px}
+.edit-actions,.edit-result{border-top:1px solid var(--line);padding-top:14px}
+.edit-result{grid-template-columns:minmax(120px,1fr) auto 3fr;align-items:center}
+.edit-panel details summary{cursor:pointer}
+#policy-editor [data-feedback]{margin:0;color:var(--brand-2)}
+#policy-editor [role=alert],.edit-panel .edit-warning{color:var(--block)}
+@media(max-width:720px){
+ .edit-panel,.edit-rule{padding:12px}
+ .edit-modes,.edit-fields,.edit-condition,.edit-result{grid-template-columns:minmax(0,1fr)}
+ .edit-condition .btn{justify-self:end}
+ .edit-actions .muted{flex-basis:100%}
+ .edit-panel .btn,.edit-rule :is(select,input){min-height:44px}
+}
 .policy-band .band-item b{font-variant-numeric:tabular-nums;color:var(--ink)}
 .policy-band .band-item.alert b{color:var(--alert)}
 .code-title{display:flex;align-items:center;gap:8px;margin:18px 0 8px;font-size:14.5px;font-weight:650}

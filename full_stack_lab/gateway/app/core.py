@@ -553,6 +553,7 @@ async def approve_baseline(server_id: str, actor: str, note: str) -> dict:
 async def bootstrap() -> None:
     await db.wait_until_ready()
     await db.execute((Path(__file__).parent / "agent_tables.sql").read_text())
+    await db.execute((Path(__file__).parent / "policy_editor.sql").read_text())
     await db.execute((Path(__file__).parent / "lifecycle_tables.sql").read_text())
     await db.execute((Path(__file__).parent / "v2_tables.sql").read_text())
     await db.execute((Path(__file__).parent / "oidc_tables.sql").read_text())
@@ -2248,12 +2249,25 @@ def local_verdict(policy_id: str, decision: str, reason: str, **extra: Any) -> d
 
 
 async def _policy(input_document: dict) -> dict:
+    # Read the committed version again on the final dispatch check. Never accept an
+    # editor document from the caller, or copy the organisation's rules into audit inputs.
+    row = await db.fetch_one("SELECT active FROM policy_editor_state WHERE singleton")
+    return await evaluate_policy(input_document, row["active"])
+
+
+async def evaluate_policy(input_document: dict, active: dict | None) -> dict:
+    input_document = dict(input_document)
+    input_document.pop("web_policy", None)
+    if active:
+        input_document["web_policy"] = active
     response = await _opa().post(OPA_URL, json={"input": input_document})
     response.raise_for_status()
     result = response.json().get("result")
     # Do not include an invalid policy response in the audit error verbatim.
     if not POLICY_RESULT.is_valid(result):
         raise RuntimeError("OPA returned an invalid decision contract")
+    if active and result.get("conditions", {}).get("web_revision") != active["revision"]:
+        raise RuntimeError("OPA did not evaluate the applied web policy")
     restrictions = result["restrictions"]
     enforceable = set(input_document.get("tool", {}).get("restrictable") or [])
     if (result["decision"] == "Restrict" and not restrictions) or not set(restrictions) <= enforceable:

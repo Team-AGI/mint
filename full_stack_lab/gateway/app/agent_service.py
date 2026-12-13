@@ -91,6 +91,7 @@ async def lifespan(_: FastAPI):
     private_key()  # fail fast if this process is not actually the token issuer
     await db.wait_until_ready()
     await db.execute((Path(__file__).parent / "agent_tables.sql").read_text())
+    await db.execute((Path(__file__).parent / "policy_editor.sql").read_text())
     await db.execute((Path(__file__).parent / "lifecycle_tables.sql").read_text())
     await db.execute((Path(__file__).parent / "v2_tables.sql").read_text())
     await db.execute((Path(__file__).parent / "oidc_tables.sql").read_text())

@@ -44,7 +44,7 @@ FUNCTIONS = Path("/etc/profile.d/mcpgw-managed.sh")
 RC_FILES = (Path("/etc/bash.bashrc"), Path("/etc/zsh/zshrc"))
 HOOK_BEGIN, HOOK_END = "# >>> mcpgw managed launchers >>>", "# <<< mcpgw managed launchers <<<"
 PRIVILEGED = {"sudo", "wheel", "docker", "lxd", "libvirt", "root", "adm"}
-MIN_PYTHON = (3, 8)  # Ubuntu 20.04; Claude Code·Codex themselves need 20.04+
+MIN_PYTHON = (3, 10)
 # 도구 → 패키지. 설치 첫머리에 한 번 조회해 없는 것만 모아 패키지 관리자를 한 번 갱신하고 한 번에 설치한다.
 # openssl은 로컬 MCP 승인 서명 검증(local-runner)이, curl은 하네스·점검 도구가 쓴다.
 REQUIRED = {"gcc": "gcc", "nft": "nftables", "apparmor_parser": "apparmor-utils", "curl": "curl", "openssl": "openssl"}
@@ -136,15 +136,9 @@ def employee_account(explicit: str | None) -> str:
 # -- packages and harness binaries -------------------------------------------------
 
 def check_python() -> None:
-    """설치기와 서비스가 쓰는 /usr/bin/python3가 모두 지원 판본인지 설치 전에 확인한다(서비스는 시스템 python3로 돈다)."""
+    """Install and run the service with the same Python selected by install.sh."""
     if sys.version_info < MIN_PYTHON:
-        raise Failed("Python 3.8 이상이 필요합니다(설치기 판본 %d.%d)" % sys.version_info[:2])
-    system = Path("/usr/bin/python3")
-    if not system.is_file():
-        raise Failed("관리형 서비스가 쓰는 /usr/bin/python3가 없습니다")
-    found = out(str(system), "-c", "import sys;print('%d.%d' % sys.version_info[:2])")
-    if not re.fullmatch(r"\d+\.\d+", found) or tuple(map(int, found.split("."))) < MIN_PYTHON:
-        raise Failed(f"/usr/bin/python3가 3.8 미만입니다({found or '판본 확인 실패'})")
+        raise Failed("Python 3.10 이상이 필요합니다(설치기 판본 %d.%d)" % sys.version_info[:2])
 
 
 def has_engine() -> bool:
@@ -175,9 +169,11 @@ TOML_CHECK = ("import sys, importlib.util; sys.path.append('/usr/lib/python3/dis
 
 
 def ensure_toml() -> None:
-    """The endpoint agent reads Codex's config.toml. Python 3.11+ has tomllib; Ubuntu 20.04·22.04 (3.8·3.10)
-    need the distribution's tomli (22.04) or toml (20.04) package, or Codex settings go unread. Best effort."""
-    if sys.version_info >= (3, 11) or run("/usr/bin/python3", "-I", "-c", TOML_CHECK, check=False, quiet=True,
+    """Check that the selected interpreter can read Codex's config.toml.
+
+    Python 3.11+ includes tomllib. For Python 3.10, try the distribution's tomli or toml package.
+    """
+    if sys.version_info >= (3, 11) or run(sys.executable, "-I", "-c", TOML_CHECK, check=False, quiet=True,
            stderr=subprocess.DEVNULL).returncode == 0 or not shutil.which("apt-get"):
         return
     env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
@@ -867,6 +863,11 @@ def main() -> int:
 
 
 def connect(managed, employee: str, isolated: bool, args, started: float) -> int:
+    mode = "isolated" if isolated else "simple"
+    try:
+        managed.legacy_linux_preflight(mode)
+    except ValueError as exc:
+        raise Failed(str(exc)) from None
     bundle = json.loads(args.enrollment.read_text())
     credentials = [bundle.get("enrollment_token"), bundle.get("device_key")]
     # 로그인이 먼저다: 틀린 비밀번호로 패키지부터 설치하지 않고, 로그인 시간이 단계 시간에 섞이지 않는다.
@@ -887,7 +888,7 @@ def connect(managed, employee: str, isolated: bool, args, started: float) -> int
     else:
         account, companion = employee, False
     try:
-        prepared = managed.enroll(bundle, account, pwd.getpwnam(account).pw_uid, "isolated" if isolated else "simple")
+        prepared = managed.enroll(bundle, account, pwd.getpwnam(account).pw_uid, mode)
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
         managed.diagnostic("enroll", exc, credentials)
         raise Failed("연결 등록·정책 수신에 실패했습니다. " + managed.preparation_error(exc)
@@ -909,7 +910,7 @@ def connect(managed, employee: str, isolated: bool, args, started: float) -> int
     try:
         result = install_managed(account, placed, args.enrollment,
                                  pwd.getpwnam(employee).pw_uid if companion else None,
-                                 "isolated" if isolated else "simple", prepared=prepared)
+                                 mode, prepared=prepared)
         if companion:
             step("직원 계정에서 바로 실행되게 연결")
             result["launchers"] = write_shims(employee, account, tuple(placed))

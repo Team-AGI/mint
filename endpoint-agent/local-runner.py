@@ -5,6 +5,8 @@ ambiguous result. A stop receipt means the local engine confirmed the container 
 """
 import base64
 import hashlib
+import http.client
+import io
 import json
 import os
 import queue
@@ -20,6 +22,8 @@ import tempfile
 import threading
 import time
 import uuid
+import urllib.error
+from urllib.parse import urlsplit
 from datetime import datetime
 from pathlib import Path
 
@@ -635,14 +639,18 @@ def execute_job(config, job, request, account):
             if session:
                 session.stop()
     def watch():
-        while not cancelled.wait(.2):
-            try:
-                check()
-            except Exception:
-                cancelled.set()
-                if session:
-                    session.stop()
-                return
+        try:
+            while not cancelled.wait(.2):
+                try:
+                    check()
+                except Exception:
+                    cancelled.set()
+                    if session:
+                        session.stop()
+                    return
+        finally:
+            if isinstance(request, JobTransport):
+                request.close()
     threading.Thread(target=watch,daemon=True).start()
     answer={'error':'로컬 실행 결과를 확인하지 못했습니다'}
     isolation=None
@@ -653,14 +661,24 @@ def execute_job(config, job, request, account):
             namespace="process"
         else:
             engine,namespace=engine_configuration(config,manifest,check)
-        check()
+        # /start itself locks and checks authorization, lease, policy and revocation.
+        # A preceding /control round trip cannot guarantee any of those for /start.
+        if cancelled.is_set():
+            raise ValueError('취소된 로컬 실행')
         started=request(config,path+'/start',{})
         check_control(job,started)
+        control=started
         deadline=min(iso(started['deadline']).timestamp(),time.time()+READ_SECONDS)
         threading.Thread(target=stop_at_deadline,daemon=True).start()
         if 'source' in manifest:
             session=ProcessSession.__new__(ProcessSession)
-            session.__init__(prepared,account,check,job["id"],config,job['server_id'])
+            # ProcessSession checks immediately before spawning. Validate the fresh
+            # start grant locally here. The watchdog and pre-call checks stay live.
+            def check_start():
+                if cancelled.is_set():
+                    raise ValueError('취소된 로컬 실행')
+                check_control(job,started)
+            session.__init__(prepared,account,check_start,job["id"],config,job['server_id'])
         else:
             session=Session.__new__(Session)
             session.__init__(engine,manifest,account,namespace,'mcpgw-local-'+job['id'],check,employee_documents(config))
@@ -684,10 +702,10 @@ def execute_job(config, job, request, account):
             # Each fresh container must present the requested tool's approved contract on this device.
             listed=session.request('tools/list',{},deadline-time.time())
             tool=next((t for t in listed.get('tools',[]) if t.get('name')==params['name']),None)
+            control=check()
             pin=control['contracts'].get(params['name'])
             if not tool or not contract_matches(tool,pin):
                 raise ContractMismatch('엔드포인트의 도구 계약이 승인값과 다릅니다')
-            check()
             result=session.request(method,params,deadline-time.time())
         else:
             raise ValueError('허용하지 않는 로컬 요청')
@@ -848,7 +866,6 @@ def prepare_once(config, request, log, account, done, folders, failed):
             log({'local_runner':'prepare_error','error':type(exc).__name__})
         return PREPARE_WAITING if status in (401,403,409) else PREPARE_EVERY
     release_withdrawn(config, entries, log)
-    release_withdrawn(config, entries, log)
     documents=employee_documents(config)
     current={(entry['server_id'],entry['manifest_sha256']) for entry in entries}
     for memory in (folders,failed):
@@ -914,8 +931,66 @@ def prepare(config, request, log):
         time.sleep(prepare_once(config,request,log,account,done,folders,failed))
 
 
+class JobTransport:
+    """Reuse a TLS connection per thread, never a grant, response, or MCP process."""
+    MAX_AGE = 60
+    MAX_IDLE = 10
+    MAX_RESPONSE = 131072
+
+    def __init__(self, request, verify):
+        self.fallback = request
+        self.verify = verify
+        self.local = threading.local()
+
+    def close(self):
+        conn = getattr(self.local, 'conn', None)
+        if conn is not None:
+            self.local.conn = None
+            conn.close()
+
+    def __call__(self, config, path, body=None, **options):
+        if options or not path.startswith('/api/endpoint/local-jobs'):
+            return self.fallback(config, path, body, **options)
+        key = tuple(config.get(k) for k in ('gateway_url', 'ca_certificate', 'ca_sha256', 'tailscale_node_id'))
+        url = urlsplit(key[0])
+        if url.scheme != 'https':
+            self.close()
+            return self.fallback(config, path, body)
+        now = time.monotonic()
+        slot = self.local
+        if getattr(slot, 'conn', None) is not None and (
+                key != slot.key or now - slot.created > self.MAX_AGE or now - slot.idle > self.MAX_IDLE):
+            self.close()
+        # Claim and lease renewal also use GET. Let the runner's recovery loop
+        # handle a lost connection without replaying any request here.
+        if getattr(slot, 'conn', None) is None:
+            context = self.verify(config)
+            slot.conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=15, context=context)
+            slot.key, slot.created = key, time.monotonic()
+        try:
+            headers = {'Content-Type': 'application/json', 'X-Endpoint-Key': config['device_key']}
+            data = None if body is None else json.dumps(body).encode()
+            slot.conn.request('GET' if data is None else 'POST', path, data, headers)
+            with slot.conn.getresponse() as response:
+                payload = response.read(self.MAX_RESPONSE + 1)
+                if len(payload) > self.MAX_RESPONSE:
+                    raise ValueError('로컬 실행 응답 크기 상한')
+                if not 200 <= response.status < 300:
+                    raise urllib.error.HTTPError(key[0] + path, response.status, response.reason,
+                                                 response.headers, io.BytesIO(payload))
+                if response.will_close:
+                    self.close()
+                slot.idle = time.monotonic()
+                return json.loads(payload)
+        except Exception:
+            self.close()
+            raise
+
+
 def run(config, request, log):
     account=runner_account(config)
+    if config.get('verify_transport'):
+        request = JobTransport(request, config['verify_transport'])
     failures,last=0,None
     while True:
         try:

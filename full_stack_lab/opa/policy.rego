@@ -706,8 +706,41 @@ in_force(pid) if {
 	environment in entry.environments
 }
 
+# A partial edit changes only a matching, in-force candidate. Other candidates
+# retain their original priorities, conflicts and independent enforcement.
+web_policy := object.get(input, "web_policy", {"mode": "default", "rules": []})
+
+web_matches[i] := rule if {
+	some i, rule in web_policy.rules
+	every cond in rule.when {
+		object.get(input, split(cond.field, "."), null) == cond.value
+	}
+}
+
+web_edits[pid] := rule if {
+	web_policy.mode == "overlay"
+	some _, rule in web_matches
+	pid := rule.base
+}
+
+web_verdict(rule) := {
+	"decision": rule.action,
+	"reason": rule.name,
+	"restrictions": {},
+	"policy_name": rule.name,
+	"policy_version": sprintf("web-%d", [web_policy.revision]),
+	"conditions": {"matched": [cond.field | some cond in rule.when], "violated": []},
+}
+
 active_candidates[pid] := verdict if {
 	some pid, verdict in candidate
+	in_force(pid)
+	not web_edits[pid]
+}
+
+active_candidates[pid] := web_verdict(rule) if {
+	some pid, rule in web_edits
+	candidate[pid]
 	in_force(pid)
 }
 
@@ -757,8 +790,8 @@ ledger_failure_verdict := {
 
 enrich(verdict, pid) := object.union(verdict, {
 	"policy_id": pid,
-	"policy_name": object.get(data.policy_ledger, [pid, "name"], ""),
-	"policy_version": object.get(data.policy_ledger, [pid, "version"], "unknown"),
+	"policy_name": object.get(verdict, "policy_name", object.get(data.policy_ledger, [pid, "name"], "")),
+	"policy_version": object.get(verdict, "policy_version", object.get(data.policy_ledger, [pid, "version"], "unknown")),
 	"policy_status": object.get(data.policy_ledger, [pid, "status"], "unknown"),
 	"priority": object.get(data.policy_ledger, [pid, "priority"], 9999),
 	"risk_ids": object.get(data.policy_ledger, [pid, "risk_ids"], []),
@@ -770,8 +803,31 @@ enrich(verdict, pid) := object.union(verdict, {
 	"environment": environment,
 })
 
-decision := enrich(ledger_failure_verdict, "P-CONTROL-LEDGER-001") if {
+base_decision := enrich(ledger_failure_verdict, "P-CONTROL-LEDGER-001") if {
 	count(unregistered_candidates) > 0
 } else := enrich(base_verdict, selected_id) if {
 	selected_id
 } else := enrich(default_verdict, "P-CONTROL-DEFAULT-001")
+
+# An organisation-only draft has no distribution candidates. The first matching
+# row wins. A missing allow rule must not grant access.
+web_decision := object.union(web_verdict(rule), {
+	"policy_id": sprintf("ORG-WEB-%d-%d", [web_policy.revision, first + 1]),
+	"policy_status": "운영",
+	"priority": first + 1,
+	"environment": environment,
+}) if {
+	web_policy.mode == "replace"
+	first := min(object.keys(web_matches))
+	rule := web_matches[first]
+} else := object.union(web_verdict({"action": "Block", "name": "일치하는 조직 규칙이 없습니다.", "when": []}), {
+	"policy_id": "ORG-WEB-DEFAULT",
+	"policy_status": "운영",
+	"environment": environment,
+}) if {
+	web_policy.mode == "replace"
+} else := base_decision
+
+decision := base_decision if {
+	web_policy.mode == "default"
+} else := object.union(web_decision, {"conditions": {"web_revision": web_policy.revision}})

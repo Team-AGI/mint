@@ -2,13 +2,17 @@
 // 판정은 부모(kernel_watch.py)가 한다. 표준 입력 명령: exempt <pid> | protect <pid> | enforce 0|1 | unprotect
 #define _GNU_SOURCE
 #include <errno.h>
+#include <limits.h>
+#include <linux/perf_event.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 #include <bpf/libbpf.h>
@@ -18,6 +22,9 @@
 
 static volatile sig_atomic_t stop;
 static struct kwatch_bpf *skel;
+static int *extra_perf_fds;
+static size_t extra_perf_count;
+static size_t extra_perf_capacity;
 
 // 감시기가 멈춘 프로세스. 판정 없이 끝나면 되살린다(멈춘 채 버려지지 않게).
 #define HELD 512
@@ -156,10 +163,127 @@ static int quiet(enum libbpf_print_level level, const char *fmt, va_list args)
 	return level == LIBBPF_WARN ? vfprintf(stderr, fmt, args) : 0;
 }
 
+static void detach_probes(void)
+{
+	kwatch_bpf__destroy(skel);
+	for (size_t i = 0; i < extra_perf_count; i++)
+		close(extra_perf_fds[i]);
+	free(extra_perf_fds);
+}
+
+static int open_tracepoint(const char *name, int cpu, struct perf_event_attr *attr)
+{
+	int fd = syscall(SYS_perf_event_open, attr, -1, cpu, -1, PERF_FLAG_FD_CLOEXEC);
+	if (fd < 0)
+		fprintf(stderr, "%s CPU %d perf 이벤트 연결 실패: %s\n", name, cpu, strerror(errno));
+	return fd;
+}
+
+static int tracepoint_id(const char *name, unsigned long long *id)
+{
+	const char *roots[] = {"/sys/kernel/tracing", "/sys/kernel/debug/tracing"};
+	char path[256];
+	for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
+		snprintf(path, sizeof(path), "%s/events/%s/id", roots[i], name);
+		FILE *f = fopen(path, "r");
+		if (f) {
+			int got = fscanf(f, "%llu", id);
+			fclose(f);
+			return got == 1 ? 0 : -EINVAL;
+		}
+	}
+	return -ENOENT;
+}
+
+static int attach_tracepoint(const char *name, struct bpf_program *prog,
+			     struct bpf_link **link, const char *online)
+{
+	struct perf_event_attr attr = {.type = PERF_TYPE_TRACEPOINT, .size = sizeof(attr), .disabled = 1};
+	unsigned long long id;
+	int err = tracepoint_id(name, &id);
+	if (err)
+		return err;
+	attr.config = id;
+
+	// The kernel shares the tracepoint's BPF program list across CPUs. Add our program
+	// once. Some kernels also require a live perf event on the CPU running the syscall.
+	for (const char *p = online; *p >= '0' && *p <= '9';) {
+		char *end;
+		long first = strtol(p, &end, 10);
+		long last = first;
+		if (*end == '-') {
+			p = end + 1;
+			last = strtol(p, &end, 10);
+			if (end == p)
+				return -EINVAL;
+		}
+		if (first < 0 || last < first || last >= INT_MAX || (*end != ',' && *end != '\n' && *end))
+			return -EINVAL;
+		for (int cpu = first; cpu <= last; cpu++) {
+			int fd = open_tracepoint(name, cpu, &attr);
+			if (fd < 0)
+				return -errno;
+			if (!*link) {
+				*link = bpf_program__attach_perf_event(prog, fd);
+				err = libbpf_get_error(*link);
+				if (!err)
+					continue;
+				*link = NULL;
+			} else if (ioctl(fd, PERF_EVENT_IOC_ENABLE, 0) < 0) {
+				err = -errno;
+			} else {
+				if (extra_perf_count == extra_perf_capacity) {
+					size_t capacity = extra_perf_capacity ? extra_perf_capacity * 2 : 16;
+					int *fds = reallocarray(extra_perf_fds, capacity, sizeof(*extra_perf_fds));
+					if (!fds) {
+						close(fd);
+						return -ENOMEM;
+					}
+					extra_perf_fds = fds;
+					extra_perf_capacity = capacity;
+				}
+				extra_perf_fds[extra_perf_count++] = fd;
+				continue;
+			}
+			close(fd);
+			return err;
+		}
+		if (*end != ',')
+			return 0;
+		p = end + 1;
+	}
+	return -EINVAL;
+}
+
+static int attach_probes(void)
+{
+	struct { const char *name; struct bpf_program *prog; struct bpf_link **link; } probes[] = {
+		{"syscalls/sys_enter_write", skel->progs.tp_write, &skel->links.tp_write},
+		{"syscalls/sys_enter_sendto", skel->progs.tp_sendto, &skel->links.tp_sendto},
+		{"syscalls/sys_enter_writev", skel->progs.tp_writev, &skel->links.tp_writev},
+		{"sched/sched_process_exec", skel->progs.tp_exec, &skel->links.tp_exec},
+	};
+	FILE *f = fopen("/sys/devices/system/cpu/online", "r");
+	if (!f)
+		return -errno;
+	char *online = NULL;
+	size_t size = 0;
+	ssize_t got = getline(&online, &size, f);
+	fclose(f);
+	int err = got > 0 ? 0 : -EINVAL;
+	for (size_t i = 0; !err && i < sizeof(probes) / sizeof(probes[0]); i++) {
+		bpf_program__set_autoattach(probes[i].prog, false);
+		err = attach_tracepoint(probes[i].name, probes[i].prog, probes[i].link, online);
+	}
+	free(online);
+	return err ? err : kwatch_bpf__attach(skel);
+}
+
 int main(int argc, char **argv)
 {
 	unsigned int uid = 0xffffffff;
 	int enforce = 0;
+	int check = 0;
 	const char *prefix[4] = {};
 	int nprefix = 0;
 	setvbuf(stdout, NULL, _IOFBF, 1 << 16);
@@ -174,6 +298,8 @@ int main(int argc, char **argv)
 			uid = (unsigned int)strtoul(argv[++i], NULL, 10);
 		else if (!strcmp(argv[i], "--enforce"))
 			enforce = 1;
+		else if (!strcmp(argv[i], "--check"))
+			check = 1;
 		else if (!strcmp(argv[i], "--exempt-prefix") && i + 1 < argc && nprefix < 4)
 			prefix[nprefix++] = argv[++i];
 
@@ -195,12 +321,27 @@ int main(int argc, char **argv)
 	bpf_program__set_autoattach(skel->progs.ssl_read_ex_ret, false);
 	if (kwatch_bpf__load(skel)) {
 		fprintf(stderr, "적재 실패: %s\n", strerror(errno));
+		kwatch_bpf__destroy(skel);
 		return 3;
+	}
+	// Connect all online CPUs before enabling observation or enforcement in the maps.
+	int attach_err = attach_probes();
+	if (attach_err) {
+		fprintf(stderr, "온라인 CPU 전체에 연결하지 못했습니다: %s\n", strerror(-attach_err));
+		detach_probes();
+		return 4;
+	}
+	if (check) {
+		// Zero config: no PID namespace or protected PIDs, so probes cannot capture or act on processes.
+		detach_probes();
+		puts("KWATCH_PREFLIGHT_V1");
+		return 0;
 	}
 	// 이 적재기의 PID 네임스페이스. 커널은 이 네임스페이스의 번호로 알린다(컨테이너·WSL 배포판 안에서도 kill이 맞게).
 	struct stat ns;
 	if (stat("/proc/self/ns/pid", &ns) != 0) {
 		fprintf(stderr, "PID 네임스페이스를 읽지 못했습니다: %s\n", strerror(errno));
+		detach_probes();
 		return 3;
 	}
 	set_cfg(CFG_NSINO, (unsigned long long)ns.st_ino);
@@ -217,10 +358,6 @@ int main(int argc, char **argv)
 	}
 	mark(skel->maps.exempt, getpid());
 	mark(skel->maps.protect, getpid());
-	if (kwatch_bpf__attach(skel)) {
-		fprintf(stderr, "연결 실패: %s\n", strerror(errno));
-		return 4;
-	}
 	int uprobes = 0;
 	printf("{\"ready\":1,\"pid\":%d,\"lsm\":%d,\"ssl\":[", getpid(), lsm);
 	int first = 1;
@@ -240,8 +377,10 @@ int main(int argc, char **argv)
 	fflush(stdout);
 
 	struct ring_buffer *rb = ring_buffer__new(bpf_map__fd(skel->maps.events), on_event, NULL, NULL);
-	if (!rb)
+	if (!rb) {
+		detach_probes();
 		return 5;
+	}
 	struct pollfd fds[2] = {{ring_buffer__epoll_fd(rb), POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}};
 	char line[256];
 	size_t used = 0;
@@ -273,6 +412,6 @@ int main(int argc, char **argv)
 	}
 	release_held(0);
 	ring_buffer__free(rb);
-	kwatch_bpf__destroy(skel);
+	detach_probes();
 	return 0;
 }

@@ -1,6 +1,6 @@
 #!/bin/sh
 # mint-kwatch 정적 실행 파일 빌드(Debian·Ubuntu: clang, bpftool, libbpf-dev, libelf-dev, zlib1g-dev, libzstd-dev).
-# 커널 BTF로 vmlinux.h를 만들고 CO-RE로 컴파일하므로 BTF가 있는 다른 커널(5.8 이상)에서도 돈다.
+# 커널 BTF로 vmlinux.h를 만들고 CO-RE로 컴파일한다. 대상 커널의 적재·연결은 실행 파일의 --check로 확인한다.
 set -eu
 cd "$(dirname "$0")"
 out=${1:-../mint-kwatch}

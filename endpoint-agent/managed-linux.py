@@ -14,6 +14,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 import pwd
 import re
 import secrets
@@ -47,8 +48,7 @@ TOKEN_CACHE_SECONDS = 180
 PROGRAM_FILES = ("managed-linux.py", "enforce-linux.py", "broker_binding.py", "agent.py", "os-observer.py",
                  "offline_buffer.py", "local-runner.py", "stdio_source.py", "stdio_windows.py", "kit_screen.py", "kit_access.py",
                  "mcp_relay.py", "kernel_watch.py")
-# eBPF sensor of kernel_watch.py (kwatch/build.sh). Optional: a kit without it, or a kernel without BTF, installs without
-# the kernel watch and the device never reports the kernel_watch check.
+# Optional eBPF sensor of kernel_watch.py (kwatch/build.sh).
 KWATCH = PROGRAMS / "mint-kwatch"
 STATUS_SHIM = Path("/usr/local/bin/mint")
 OLD_STATUS_SHIM = Path("/usr/local/bin/mcpgw-status")
@@ -259,12 +259,75 @@ def kwatch_unit(user):
     return f"mcpgw-kwatch-{user}.service"
 
 
-def kwatch_unit_text(user, uid, observer):
+def kwatch_preflight(sensor, btf=Path("/sys/kernel/btf/vmlinux")):
+    if not sensor.is_file():
+        return "sensor_missing"
+    if os.uname().machine != "x86_64":
+        return "architecture_unsupported"
+    if not btf.is_file():
+        return "btf_missing"
+    try:
+        # Legacy builds would start the sensor on an unknown option.
+        marker = b"KWATCH_PREFLIGHT_V1"
+        if marker not in sensor.read_bytes():
+            return "preflight_unavailable"
+        probe = subprocess.run([str(sensor), "--check"], stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return "preflight_failed"
+    if probe.returncode == 0 and probe.stdout.strip() == marker:
+        return "ready"
+    return {3: "load_rejected", 4: "attach_rejected"}.get(probe.returncode, "preflight_failed")
+
+
+def kwatch_for_install(username):
+    watch = kwatch_preflight(Path(__file__).with_name(KWATCH.name))
+    if watch != "ready":
+        previous = STATE / username / "config.json"
+        if previous.is_file() and json.loads(previous.read_text()).get("kernel_watch"):
+            raise ValueError(f"센서 점검 실패({watch}). 기존 관리형 설치를 유지합니다.")
+        print(f"커널 센서 설치 생략({watch}). 관리형 PC 설정은 계속 설치합니다.", file=sys.stderr)
+    return watch
+
+
+def managed_python():
+    selected = Path(sys.executable)
+    system = Path("/usr/bin/python3")
+    if sys.version_info < (3, 10):
+        raise ValueError("관리형 키트에 Python 3.10 이상이 필요합니다")
+    if selected.resolve() == system.resolve() and protected(system) and protected(system.resolve()):
+        return str(system)
+    if re.fullmatch(r"/usr/(?:local/)?bin/python3\.(?:10|11|12)", str(selected)) and protected(selected) and protected(selected.resolve()):
+        return str(selected)
+    raise ValueError("관리자가 설치한 Python 경로에서 install.sh로 실행하세요")
+
+
+def legacy_linux_preflight(mode):
+    try:
+        release = platform.freedesktop_os_release()
+    except OSError:
+        return
+    version = release.get("VERSION_ID")
+    if release.get("ID") != "ubuntu" or version not in {"16.04", "18.04"}:
+        return
+    if mode == "isolated":
+        raise ValueError(f"Ubuntu {version}에서는 간편 모드 키트로 연결하세요. 이 판본의 격리 계정 구성은 지원하지 않습니다")
+    try:
+        service = subprocess.run(["systemctl", "show", "--property=Version"],
+                                 capture_output=True, text=True, timeout=5)
+        if service.returncode == 0 and service.stdout.strip().startswith("Version="):
+            return
+    except (OSError, subprocess.SubprocessError):
+        pass
+    raise ValueError(f"Ubuntu {version}에서 관리형 연결을 설치하려면 실행 중인 시스템 systemd가 필요합니다")
+
+
+def kwatch_unit_text(user, uid, observer, python="/usr/bin/python3"):
     # Restart=always brings it back a second after any kill; RefuseManualStop refuses `systemctl stop` even to root.
     # Staying down (masked, sensor unloadable) fails the kernel_watch check and the Gateway quarantines the PC.
     return ("[Unit]\nDescription=MCP Gateway kernel watch\nAfter=network-online.target "
             f"mcpgw-managed-{user}.service\nRefuseManualStop=yes\n\n[Service]\nType=simple\n"
-            f"ExecStart=/usr/bin/python3 -I -S {PROGRAMS}/kernel_watch.py --config {observer} --uid {uid} --mode block "
+            f"ExecStart={python} -I -S {PROGRAMS}/kernel_watch.py --config {observer} --uid {uid} --mode block "
             f"--sensor {KWATCH} --exempt-prefix {PROGRAMS}/ --exempt-prefix {ENFORCEMENT}/ "
             f"--exempt-unit mcpgw-managed-{user}.service\n"
             "Restart=always\nRestartSec=1\nUMask=0077\n\n[Install]\nWantedBy=multi-user.target\n")
@@ -547,7 +610,7 @@ def restart_codex_daemons(uid):
                 os.kill(int(entry.name), signal.SIGTERM)
 
 
-def write_helper(user):
+def write_helper(user, python):
     """Simple mode's header helper, at the path the Gateway renders for every Linux device. A script, not the
     helper script runs without a user profile or compiler."""
     folder = ENFORCEMENT / ("mcpgw-" + user)
@@ -555,11 +618,11 @@ def write_helper(user):
         node.mkdir(mode=0o755, exist_ok=True)
         node.chmod(0o755)
     helper = folder / "header-helper"
-    private_write(helper, f"#!/bin/sh\nexec /usr/bin/python3 -I -S {PROGRAMS}/managed-linux.py header --socket /run/mcpgw-{user}.sock\n")
+    private_write(helper, f"#!/bin/sh\nexec {python} -I -S {PROGRAMS}/managed-linux.py header --socket /run/mcpgw-{user}.sock\n")
     helper.chmod(0o755)
     # AI clients without a header command (Cursor, Copilot, OpenCode, ...) start this as a local MCP server.
     relay = folder / "mcp-bridge"
-    private_write(relay, f"#!/bin/sh\nexec /usr/bin/python3 -I -S {PROGRAMS}/managed-linux.py bridge --socket /run/mcpgw-{user}.sock \"$@\"\n")
+    private_write(relay, f"#!/bin/sh\nexec {python} -I -S {PROGRAMS}/managed-linux.py bridge --socket /run/mcpgw-{user}.sock \"$@\"\n")
     relay.chmod(0o755)
 
 
@@ -627,6 +690,8 @@ def preparation_request(config, path, body=None, *, credential=True):
 
 def enroll(bundle, username, uid, mode="isolated", platform="linux"):
     """Network preparation only; no installed file or OS task is changed."""
+    python = managed_python() if platform == "linux" else None
+    watch = kwatch_for_install(username) if platform == "linux" else None
     verify_transport(bundle)
     if not bundle.get("enrollment_token"):
         access = load_module("kit_access", Path(__file__).with_name("kit_access.py"))
@@ -635,10 +700,13 @@ def enroll(bundle, username, uid, mode="isolated", platform="linux"):
     machine = machine_id() if platform == "linux" else None
     enrolled = preparation_request(bundle, "/oauth/device-enroll", {"enrollment_token": bundle["enrollment_token"],
         "device_key": bundle["device_key"], "hostname": socket.gethostname(), "local_username": username,
-        "local_uid": uid, "mode": mode, "platform": platform, **({"machine_id": machine} if machine else {})}, credential=False)
+        "local_uid": uid, "mode": mode, "platform": platform, **({"machine_id": machine} if machine else {}),
+        **({"linux_python": python} if python and python != "/usr/bin/python3" else {})}, credential=False)
     config = {k: bundle[k] for k in ("gateway_url", "tailscale_node_id", "device_key")}
     config.update({k: bundle[k] for k in ("ca_certificate", "ca_sha256", "manifest_pubkey", "local_engine") if k in bundle})
     config["endpoint_id"] = enrolled["endpoint_id"]
+    if watch is not None:
+        config["kernel_watch_preflight"] = watch
     policy = preparation_request(config, "/api/endpoint/managed-policy")
     if (policy["tailscale_node_id"] != config["tailscale_node_id"]
             or policy.get("gateway_url", config["gateway_url"]) != config["gateway_url"]):
@@ -653,9 +721,12 @@ def enroll(bundle, username, uid, mode="isolated", platform="linux"):
 def install(args, prepared=None):
     if os.geteuid() != 0:
         raise ValueError("조직 관리자가 root로 설치해야 합니다")
+    python = managed_python()
     # A manual install without --mode  is the isolated one.
     args.mode = getattr(args, "mode", "isolated")
     simple = args.mode == "simple"
+    if prepared is None:
+        legacy_linux_preflight(args.mode)
     bundle = json.loads(args.enrollment.read_text())
     verify_transport(bundle)
     person = pwd.getpwnam(args.user)
@@ -695,17 +766,18 @@ def install(args, prepared=None):
             raise ValueError("관리할 하네스(codex·claude)가 없습니다")
         if "codex" in binaries:
             enforcer.companions("codex", Path(binaries["codex"]))
+    source = Path(__file__).parent
     config, policy, enrolled = prepared if prepared is not None else enroll(bundle, args.user, person.pw_uid, args.mode)
+    watch = config.get("kernel_watch_preflight") or kwatch_for_install(args.user)
     if (STATE / args.user).exists():
         rollback(args)
-    source = Path(__file__).parent
     PROGRAMS.mkdir(mode=0o755, parents=True, exist_ok=True)
     if not protected(PROGRAMS):
         raise ValueError("프로그램 경로가 root 관리 경로가 아닙니다")
     for name in PROGRAM_FILES:
         private_write(PROGRAMS / name, (source / name).read_text())
         (PROGRAMS / name).chmod(0o755)
-    if (source / KWATCH.name).is_file():
+    if watch == "ready":
         KWATCH.write_bytes((source / KWATCH.name).read_bytes())
         KWATCH.chmod(0o755)
     pip_archive = source / 'pip.zip'
@@ -729,7 +801,7 @@ def install(args, prepared=None):
                   broker_binding="uid" if simple else args.broker_binding, harnesses=sorted(binaries),
                   harness_paths=harness_paths(binaries),
                   socket=f"/run/mcpgw-{args.user}.sock", nft_baseline=str(folder / "nft-baseline.json"),
-                  kernel_watch=KWATCH.is_file() and Path("/sys/kernel/btf/vmlinux").exists())
+                  kernel_watch=watch == "ready", kernel_watch_preflight=watch)
     private_write(config_path, json.dumps(config))
     for target in FILES.values():
         if target.exists() and not ours(target.read_text(), config["gateway_url"]):
@@ -737,12 +809,12 @@ def install(args, prepared=None):
     apply_policy(policy)
     forget_stale_sign_in(person.pw_dir)
     if simple:
-        write_helper(args.user)
+        write_helper(args.user, python)
         edit_environment(ca_environment(config))
         if trusted:
             restart_codex_daemons(person.pw_uid)
     else:
-        subprocess.run([sys.executable, str(PROGRAMS / "enforce-linux.py"), "--user", args.user,
+        subprocess.run([python, str(PROGRAMS / "enforce-linux.py"), "--user", args.user,
                         *(["--owner-uid", str(args.owner_uid)] if args.owner_uid is not None else []),
                         "--gateway-port", str(policy["gateway_port"]),
                         *(["--ca", str(ca_path)] if config.get("ca_certificate") else []),
@@ -758,11 +830,11 @@ def install(args, prepared=None):
     Path("/etc/systemd/system", unit).write_text(
         "[Unit]\nDescription=MCP Gateway managed endpoint\nAfter=network-online.target apparmor.service\n"
         + ("" if simple else f"Requires=mcpgw-egress-{args.user}.service\n") + "\n[Service]\nType=simple\n"
-        f"ExecStart=/usr/bin/python3 -I -S {PROGRAMS}/managed-linux.py serve --config {config_path}\n"
+        f"ExecStart={python} -I -S {PROGRAMS}/managed-linux.py serve --config {config_path}\n"
         "Restart=always\nRestartSec=10\nUMask=0077\n\n[Install]\nWantedBy=multi-user.target\n")
     if config["kernel_watch"]:
         Path("/etc/systemd/system", kwatch_unit(args.user)).write_text(
-            kwatch_unit_text(args.user, person.pw_uid, folder / "observer.json"))
+            kwatch_unit_text(args.user, person.pw_uid, folder / "observer.json", python))
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     started = time.time()
     subprocess.run(["systemctl", "enable", "--now", unit], check=True, capture_output=True, text=True)
@@ -774,11 +846,12 @@ def install(args, prepared=None):
         config["home_launchers"] = []  # a new terminal still gets the launcher function
     if bundle.get("enrollment_token"):
         args.enrollment.unlink()
-    command = write_status_shim()
+    command = write_status_shim(python)
     summary = kit_screen.wait_summary(status_path(args.user, "json"), since=started)
     print(json.dumps({"endpoint_id": config["endpoint_id"], "user": args.user, "mode": args.mode,
                       "state": summary.get("state", "unknown"),
-                      "service": unit, "status_command": str(command), "home_launchers": config["home_launchers"]}))
+                      "service": unit, "status_command": str(command), "home_launchers": config["home_launchers"],
+                      "kernel_watch_preflight": watch}))
 
 
 STATE_LABEL = {"active": "활성", "pending": "활성화 대기", "quarantined": "중지 (점검에서 격리됨)",
@@ -887,11 +960,11 @@ def ours_shim(path):
         return False
 
 
-def write_status_shim():
+def write_status_shim(python):
     """`mint` 한 단어로 상태 화면을 연다. 다른 프로그램의 `mint`가 이미 있으면 덮지 않고 옛 이름을 쓴다."""
     target = STATUS_SHIM if not STATUS_SHIM.exists() or ours_shim(STATUS_SHIM) else OLD_STATUS_SHIM
     private_write(target, "#!/bin/sh\n" + SHIM_MARK + "\n"
-                  f'exec /usr/bin/python3 -I -S {PROGRAMS}/managed-linux.py status "$@"\n')
+                  f'exec {python} -I -S {PROGRAMS}/managed-linux.py status "$@"\n')
     target.chmod(0o755)
     if target == STATUS_SHIM and ours_shim(OLD_STATUS_SHIM):
         OLD_STATUS_SHIM.unlink(missing_ok=True)
@@ -1190,6 +1263,7 @@ def serve(args):
         runner_config={**config, "source_root":str(source_root), "source_protected":source_protected}
         local = load_module("local_runner", runner)
         # Separate threads: an image pull that takes minutes must not hold the job loop, and the reverse.
+        runner_config["verify_transport"] = verify_transport
         for target in (local.run, local.prepare):
             threading.Thread(target=target, daemon=True, args=(runner_config, request, log)).start()
 

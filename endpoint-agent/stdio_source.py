@@ -83,8 +83,25 @@ VERIFIED = '.verified'
 
 
 def fingerprint(folder):
-    stats = [(str(path.relative_to(folder)), info.st_size, info.st_mtime_ns, info.st_ino)
-             for path in folder.rglob('*') if path.name != VERIFIED for info in [path.lstat()]]
+    if os.name == "nt":
+        # DirEntry.stat() on Windows can omit the file index.
+        stats = [(str(path.relative_to(folder)), info.st_size, info.st_mtime_ns, info.st_ino)
+                 for path in folder.rglob('*') if path.name != VERIFIED for info in [path.lstat()]]
+        return hashlib.sha256(json.dumps(sorted(stats)).encode()).hexdigest()
+    # Same ordered relative-path metadata as before. Avoid building thousands of
+    # Path objects and walking every directory twice on each invocation.
+    stats = []
+    todo = [(os.fspath(folder), '')]
+    while todo:
+        parent, prefix = todo.pop()
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                rel = prefix + entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    todo.append((entry.path, rel + os.sep))
+                if entry.name != VERIFIED:
+                    info = entry.stat(follow_symlinks=False)
+                    stats.append((rel, info.st_size, info.st_mtime_ns, info.st_ino))
     return hashlib.sha256(json.dumps(sorted(stats)).encode()).hexdigest()
 
 
@@ -166,6 +183,11 @@ def prepare(config, manifest, request, check=None, seconds=1800):
     # (pip --isolated, npm ci). 64자 이름은 wheel의 깊은 파일을 Windows 경로 한도(260자) 너머로 민다: 16자로 둔다.
     installed = hashlib.sha256(json.dumps(source, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     folder = base / installed[:16]
+    # Before source-based folders, the exact same signed manifest used its own
+    # digest. Keep an installed copy usable through an in-place kit upgrade.
+    legacy = base / digest[:16]
+    if not folder.exists() and not legacy.is_symlink() and (legacy / '.ready.json').is_file():
+        folder = legacy
     end = time.monotonic() + seconds
     def current():
         if check:
@@ -176,7 +198,6 @@ def prepare(config, manifest, request, check=None, seconds=1800):
     while not guard.acquire(timeout=.2):
         current()
     try:
-        current()
         ready = folder / '.ready.json'
         # 보호·해시 전체 검증은 Windows에서 파일 8천 개에 1분 가까이 걸려 호출 상한을 넘긴다. 실행기 프로세스가
         # 검증을 통과한 폴더의 지문(경로·크기·수정 시각·파일 번호)을 기억하고, 지문이 같으면 다시 하지 않는다.
@@ -185,7 +206,10 @@ def prepare(config, manifest, request, check=None, seconds=1800):
         mark = fingerprint(folder) if ready.is_file() else None
         if mark and (verified.get(str(folder)) == mark or remembered(folder) == mark):
             verified[str(folder)] = mark
+            if time.monotonic() >= end:
+                raise TimeoutError('소스 준비 기한이 지났습니다')
             return command(folder, source, manifest, config), folder, env
+        current()
         if not config['source_protected'](base):
             raise ValueError('실행기 폴더 보호 확인 실패')
         if ready.is_file():

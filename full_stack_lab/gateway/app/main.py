@@ -20,6 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.encoders import jsonable_encoder
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from psycopg.errors import ObjectNotInPrerequisiteState
 from psycopg.types.json import Jsonb
 
 from . import addon, cache, connections, credential_inventory, connectors, core, db, decommission, dispatch, disposal, endpoint_plane, local_jobs, ops_response, privacy, secret_scan, upstream, user_suspend
@@ -41,7 +42,7 @@ from .mcp_facade import build_mcp, transport_security
 from .agent_contract import CONSOLE_SCOPE, ResidencyFields, ToolReview, authenticate, authenticated_user, expired_claims
 from .release import build_info, policy_info
 from . import exceptions as policy_exceptions
-from . import organization_policy
+from . import organization_policy, policy_editor
 from . import activity, alert_delivery, audit, incidents, provisional, registry, residency, retention, review, risk_tier, siem, supplier_assurance, supplier_reputation, tool_sunset, vuln_scan
 
 AGENT_SERVICE_URL = os.getenv("AGENT_SERVICE_URL", "http://agent-service:8000")
@@ -816,7 +817,8 @@ async def policy_ledger_view(user: dict = Depends(admin_caller)) -> dict:
     loaded = isinstance(ledger, dict)
     mode = os.getenv("MINT_POLICY_MODE")
     recent = {row["policy_id"]: {"count": row["count"], "last_seen_at": row["last_seen_at"]} for row in records}
-    entries = [{**entry, "policy_id": pid, "recent": recent.get(pid, {"count": 0, "last_seen_at": None}),
+    entries = [{**entry, "policy_id": pid, "editable": policy_editor.editable(entry, pid),
+                "recent": recent.get(pid, {"count": 0, "last_seen_at": None}),
                 "monitor_behavior": "protected" if pid.startswith(core.ALWAYS_ENFORCED) else "eligible"}
                for pid, entry in sorted((ledger if loaded else {}).items(), key=lambda item: item[1].get("priority", 9999))]
     return {
@@ -833,6 +835,20 @@ async def policy_ledger_view(user: dict = Depends(admin_caller)) -> dict:
         "environment": core.GATEWAY_ENVIRONMENT,
         "policies": entries,
     }
+
+
+@app.get("/api/policy/editor")
+async def policy_editor_read(user: dict = Depends(admin_caller)) -> dict:
+    return await policy_editor.state()
+
+
+@app.post("/api/policy/editor/{action}")
+async def policy_editor_write(action: Literal["save", "validate", "apply", "rollback", "restore"],
+                              request: policy_editor.Change, user: dict = Depends(admin_caller)) -> dict:
+    try:
+        return await policy_editor.change(action, request, user["principal"])
+    except ObjectNotInPrerequisiteState as exc:
+        raise HTTPException(409, "실행 중인 로컬 작업의 종료가 확인되지 않아 기존 정책을 유지했습니다.") from exc
 
 
 async def policy_tunables() -> list[dict]:

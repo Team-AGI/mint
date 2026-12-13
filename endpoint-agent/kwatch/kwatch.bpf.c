@@ -93,7 +93,8 @@ static __always_inline u64 cfg(u32 key)
 
 // 감시기와 같은 PID 네임스페이스에서 보이는 번호(컨테이너·WSL 배포판 안에서 돌 때도 kill이 맞는 프로세스에 간다).
 // 그 네임스페이스 밖의 프로세스는 0.
-static __always_inline u32 vnr(struct pid *p)
+// Keep PID namespace lookup out of callers' loops so the verifier can reuse its state.
+static __noinline u32 vnr(struct pid *p)
 {
 	if (!p)
 		return 0;
@@ -133,7 +134,7 @@ static __always_inline bool watched(struct task_struct *task)
 	if (want != 0xffffffff && uid != want && login != want)
 		return false;
 	struct task_struct *t = task;
-#pragma unroll
+#pragma clang loop unroll(disable)
 	for (int i = 0; i < 8; i++) {
 		u32 id = vpid(t);
 		if (id <= 1)
@@ -205,6 +206,8 @@ static __always_inline bool candidate(const char *h, u8 kind, u8 ftype)
 static __always_inline void emit(u8 kind, u8 ftype, u8 action, int fd, u64 conn, const char *ubuf, u32 len, bool stop)
 {
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	u32 tgid = vpid(task), tid = vtid(task), ppid = vpid(BPF_CORE_READ(task, real_parent));
+	u32 uid = (u32)bpf_get_current_uid_gid();
 	u32 total = len;
 	for (int c = 0; c < MAX_CHUNKS; c++) {
 		u32 off = c * CHUNK;
@@ -227,10 +230,10 @@ static __always_inline void emit(u8 kind, u8 ftype, u8 action, int fd, u64 conn,
 		}
 		e->ts = bpf_ktime_get_ns();
 		e->conn = conn;
-		e->tgid = vpid(task);
-		e->tid = vtid(task);
-		e->ppid = vpid(BPF_CORE_READ(task, real_parent));
-		e->uid = (u32)bpf_get_current_uid_gid();
+		e->tgid = tgid;
+		e->tid = tid;
+		e->ppid = ppid;
+		e->uid = uid;
 		e->len = total;
 		e->off = off;
 		e->n = n;

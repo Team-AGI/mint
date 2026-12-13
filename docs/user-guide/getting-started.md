@@ -33,7 +33,7 @@
 | 고급: 격리 계정 | Windows·Linux의 별도 관리 계정 | 관리자 확인 | 별도 계정과 운영체제의 제한으로 하네스를 분리합니다. |
 | macOS | 별도 관리 계정 | 관리자 확인 | 시험 지원입니다. 설치·상태 확인 방법이 Windows·Linux와 다릅니다. |
 
-Claude Code 또는 Codex CLI와 해당 모델을 이용할 계정도 준비합니다. Linux는 Ubuntu 20.04 이상, x86-64와 `/usr/bin/python3`의 Python 3.8 이상이 필요합니다. Windows는 Windows 11 x64를 지원합니다.
+Claude Code 또는 Codex CLI와 해당 모델을 이용할 계정도 준비합니다. Linux는 x86-64와 관리자 소유의 Python 3.10 이상이 필요합니다. 호환되는 시스템 Python이 없으면 이미 설치된 Python 3.10~3.12를 찾습니다. Ubuntu 16.04와 18.04에서는 간편 모드의 사전 조건을 확인합니다. Windows 10·11과 Windows Server Desktop Experience에서는 x64와 설치 기능을 확인합니다. [운영체제별 센서 호환 범위](sensor-compatibility.md).
 
 ## 3. 운영체제별 설치 파일 실행
 

@@ -9,6 +9,7 @@ import * as charts from "./charts.mjs";
 import * as motion from "./motion.mjs";
 import { inboxRoute, inboxActions, loadInbox, alertCallsHref, waitText } from "./inbox.mjs";
 import { myRoute } from "./my.mjs";
+import { mountPolicyEditor } from "./policy-editor.mjs";
 import { purposePhrase, koStamp, koInput, koClock, koPeriod, parseKoStamp, baseline, remaining, executionView, nextStep, hostRows, mixParts, alertShort } from "./dash.mjs";
 
 const TOKEN_KEY = "mcp-console-token";
@@ -3786,7 +3787,7 @@ function policyBand(enforcement, off, activity, since, until) {
 
 const POLICY_SOURCES = new Map([["default", "배포판 기본"], ["overlay", "부분 수정"], ["replace", "조직 정책만"]]);
 function policyStartTab(ledger, tab, query) {
-  if (["organization", "ledger", "exceptions", "tunables", "coverage"].includes(tab)) return tab;
+  if (["organization", "ledger", "exceptions", "tunables", "coverage", "editor"].includes(tab)) return tab;
   if (["stage", "mode", "behavior", "view", "q"].some((key) => query.has(key))) return "organization";
   return ledger.configured_mode === "default" ? "organization" : "ledger";
 }
@@ -3802,8 +3803,9 @@ function policySourcePanel(ledger) {
       <a class="band-item" href="#/policy?t=ledger">엔진 관리대장
         ${ledger.source_state === "loaded" ? html`<b>${set.name || set.id || "—"}</b> ${set.version || ""} · ${ledger.policies.length}` : "조회 실패"}</a>
       ${engineChip(ledger.deployment)}
+      <a class="band-item" href="#/policy?t=editor"><b>정책 편집기</b><span id="web-policy-active"></span></a>
     </div>
-    <details><summary>조직 정책 만들기와 적용</summary>
+    <details><summary>서버에서 Rego 직접 관리</summary>
       <p>서버의 저장소 루트에서 초안을 만들고 조직에 맞게 수정하세요. 검증 후 적용하면 운영 정책이 바뀝니다.</p>
       <details><summary>부분 수정 · overlay</summary><p>기본 규칙을 유지하고 필요한 값만 바꿉니다. 같은 이름의 Rego 파일은 교체됩니다.</p>${commands("overlay")}</details>
       <details><summary>전체 교체 · replace</summary><p>기본 Rego 없이 시작합니다. 초안은 모든 호출을 차단하므로 허용 조건과 시험을 먼저 작성하세요.</p>${commands("replace")}</details>
@@ -3817,8 +3819,8 @@ function policySourcePanel(ledger) {
 ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
   const hours = 24, until = new Date(), since = new Date(until.getTime() - hours * 3600000);
   const soft = (promise) => promise.catch(() => null);
-  const [{ enforcement }, ledger, activity, exceptionsActive, exceptionsEnded] = await Promise.all([gw("enforcement"), gw("policy/ledger"), soft(gw(`policy/activity?hours=${hours}`)),
-    soft(gw("policy/exceptions?state=active")), soft(gw("policy/exceptions?state=ended")), loadFeatureLedger()]);
+  const [{ enforcement }, ledger, activity, exceptionsActive, exceptionsEnded, editor] = await Promise.all([gw("enforcement"), gw("policy/ledger"), soft(gw(`policy/activity?hours=${hours}`)),
+    soft(gw("policy/exceptions?state=active")), soft(gw("policy/exceptions?state=ended")), soft(gw("policy/editor")), loadFeatureLedger()]);
   policyLedger = ledger.policies;
   policyEvidence = ledger;
   organizationPolicies = ledger.organization?.policies || [];
@@ -3895,13 +3897,18 @@ ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
       head: head("정책"),
       kpis: html`${policyBand(enforcement, offRules.length, activity, since, until)}${policySourcePanel(ledger)}`,
       active: policyStartTab(ledger, tab, query),
-      tabs: [{ key: "organization", label: "기본 정책 참고", body: policyTab },
+      tabs: [{ key: "editor", label: "정책 편집기", body: html`<div id="policy-editor"></div>` },
+        { key: "organization", label: "기본 정책 참고", body: policyTab },
         ...(featureLedger?.features?.length ? [{ key: "coverage", label: "충족 현황", body: coverageTab(organizationPolicies) }] : []),
         { key: "exceptions", label: "예외", n: exceptionsActive?.exceptions.length || null, body: exceptionsPanel(exceptionsActive, exceptionsEnded) },
         ...(tunables.length ? [{ key: "tunables", label: "조정 값", body: tunableTab }] : []),
         { key: "ledger", label: "집행 규칙", n: ledger.source_state === "loaded" ? policyLedger.length : null, body: ledgerTab }],
     }),
-    after: () => { if (query.get("mode") || query.get("stage")) $("#organization-policy-list")?.scrollIntoView?.({ block: "nearest" }); },
+    after: () => {
+      mountPolicyEditor($("#policy-editor"), $("#web-policy-active"), editor, ledger.policies,
+        { html, raw, gw, t, decisionChip, detailText, enforcement });
+      if (query.get("mode") || query.get("stage")) $("#organization-policy-list")?.scrollIntoView?.({ block: "nearest" });
+    },
   };
 };
 

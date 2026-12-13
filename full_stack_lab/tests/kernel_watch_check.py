@@ -8,8 +8,12 @@ import ast
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 ROOT = Path(__file__).resolve().parents[2]
 AGENT = ROOT / "endpoint-agent"
@@ -54,6 +58,55 @@ ok("unit: watches the employee in block mode, the kit's own programs and relay e
    all(part in unit for part in ("--uid 1001", "--mode block", "--exempt-prefix /usr/local/lib/mcpgw-managed/",
                                  "--exempt-prefix /usr/local/lib/mcpgw-enforcement/", "--exempt-unit mcpgw-managed-emp.service")))
 
+with TemporaryDirectory() as directory:
+    folder = Path(directory)
+    sensor, btf = folder / "mint-kwatch", folder / "vmlinux"
+    run = Mock()
+    probe = definitions(AGENT / "managed-linux.py", {"kwatch_preflight"}, {
+        "Path": Path, "os": SimpleNamespace(uname=lambda: SimpleNamespace(machine="x86_64")),
+        "subprocess": SimpleNamespace(run=run, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired),
+    })["kwatch_preflight"]
+    sensor.write_bytes(b"legacy")
+    no_btf = probe(sensor, btf)
+    btf.touch()
+    old = probe(sensor, btf)
+    assert not run.called
+    sensor.write_bytes(b"KWATCH_PREFLIGHT_V1")
+    run.return_value = SimpleNamespace(returncode=3, stdout=b"")
+    refused = probe(sensor, btf)
+    run.return_value = SimpleNamespace(returncode=0, stdout=b"KWATCH_PREFLIGHT_V1\n")
+    ready = probe(sensor, btf)
+    ok("install checks the kernel and avoids running a legacy sensor in probe mode",
+       (no_btf, old, refused, ready) == ("btf_missing", "preflight_unavailable", "load_rejected", "ready")
+       and run.call_args.args[0] == [str(sensor), "--check"])
+ok("a validated alternate Python is used by the kernel watch unit",
+   "ExecStart=/usr/local/bin/python3.12 " in linux["kwatch_unit_text"](
+       "emp", 1001, PurePosixPath("/var/lib/mcpgw-managed/emp/observer.json"), "/usr/local/bin/python3.12"))
+
+os_release = Mock()
+systemctl = Mock(return_value=SimpleNamespace(returncode=0, stdout="Version=229\n"))
+legacy_probe = definitions(AGENT / "managed-linux.py", {"legacy_linux_preflight"}, {
+    "platform": SimpleNamespace(freedesktop_os_release=os_release),
+    "subprocess": SimpleNamespace(run=systemctl, SubprocessError=subprocess.SubprocessError),
+})["legacy_linux_preflight"]
+for version in ("16.04", "18.04"):
+    os_release.return_value = {"ID": "ubuntu", "VERSION_ID": version}
+    legacy_probe("simple")
+    try:
+        legacy_probe("isolated")
+    except ValueError as exc:
+        assert version in str(exc) and "간편 모드" in str(exc)
+    else:
+        raise AssertionError("legacy Ubuntu must reject isolated mode before enrollment")
+assert systemctl.call_count == 2
+systemctl.return_value = SimpleNamespace(returncode=1, stdout="")
+try:
+    legacy_probe("simple")
+except ValueError as exc:
+    ok("legacy Ubuntu permits a simple install only with a reachable systemd", "systemd" in str(exc))
+else:
+    ok("legacy Ubuntu permits a simple install only with a reachable systemd", False)
+
 release = definitions(APP / "release.py", {"KIT_PROGRAMS"}, {})
 service = definitions(APP / "agent_service.py", {"KIT_FILES", "KIT_EXECUTABLE"}, {})
 ok("kit lists: the PC copies what the Gateway digests, and the Linux kit ships it",
@@ -81,6 +134,45 @@ try:
 except AssertionError as exc:
     ok("windows: judges stdio, SSE, Streamable HTTP and model API MCP by what a process runs; kit and approved exempt",
        False, error=repr(exc))
+
+current = 1024
+handle = Mock(OpenProcess=Mock(return_value=1))
+host = SimpleNamespace(name="nt", environ={}, getpid=lambda: current)
+struct = SimpleNamespace(calcsize=Mock(return_value=8), error=ValueError)
+processes = Mock(return_value={current: ()})
+probe_windows = definitions(AGENT / "windows_watch.py", {"preflight"}, {
+    "os": host, "struct": struct, "platform": SimpleNamespace(machine=lambda: "AMD64"),
+    "kernel": handle, "process_ids": lambda: {current}, "processes": processes,
+    "command_line": lambda _: "python.exe", "owner": lambda _: "S-1-5-21-1",
+    "image_path": lambda _: r"C:\python.exe", "current_directory": lambda _: "C:\\",
+    "QUERY": 0x1000, "VM_READ": 0x10,
+})["preflight"]
+ready = probe_windows()
+host.environ["PROCESSOR_ARCHITEW6432"] = "ARM64"
+arm = probe_windows()
+host.environ.clear()
+processes.return_value = {}
+missing = probe_windows()
+ok("windows sensor uses process capabilities on x64, independent of build and product type",
+   (ready, arm, missing) == ("ready", "architecture_unsupported", "process_query_unavailable")
+   and handle.OpenProcess.call_args.args == (0x1010, False, current)
+   and handle.CloseHandle.call_count == 1)
+
+cmdlets = Mock(return_value={"detail": ""})
+installer = definitions(AGENT / "managed-windows.py", {"WINDOWS_INSTALL_CHECK", "windows_install_preflight"}, {
+    "windows_watch_preflight": Mock(), "powershell": cmdlets, "subprocess": subprocess,
+})
+installer["windows_install_preflight"](False)
+simple_checks = cmdlets.call_args.args[1] == {"isolated": False}
+cmdlets.return_value = {"detail": "계정별 Windows 방화벽(LocalUser)"}
+try:
+    installer["windows_install_preflight"](True)
+except ValueError as exc:
+    ok("windows installer preserves settings if a required capability is absent",
+       simple_checks and cmdlets.call_args.args[1] == {"isolated": True} and "LocalUser" in str(exc))
+else:
+    ok("windows installer preserves settings if a required capability is absent", False)
+
 windows = (AGENT / "managed-windows.py").read_text(encoding="utf-8")
 lists = {"gateway kit": "windows_watch.py" in service["KIT_FILES"]["windows"],
          "install copy": re.search(r'for name in \([^)]*"windows_watch\.py"', windows) is not None,

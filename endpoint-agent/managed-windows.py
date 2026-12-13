@@ -899,16 +899,59 @@ def retire_companion(employee):
             tray.rmdir()
 
 
+def windows_watch_preflight():
+    try:
+        watch = sibling("windows_watch.py").preflight()
+    except (AttributeError, OSError):
+        watch = "process_query_unavailable"
+    if watch != "ready":
+        raise ValueError(f"Windows MCP 감시 점검 실패({watch}). 기존 장치 설정을 유지합니다.")
+
+
+WINDOWS_INSTALL_CHECK = """
+$commands = @('Get-LocalUser', 'Get-LocalGroupMember', 'Get-Acl', 'Set-Acl', 'icacls.exe',
+  'New-ScheduledTaskAction', 'New-ScheduledTaskTrigger', 'New-ScheduledTaskPrincipal',
+  'New-ScheduledTaskSettingsSet', 'Register-ScheduledTask', 'Start-ScheduledTask')
+if ($in.isolated) {
+  $commands += @('New-LocalUser', 'New-NetFirewallRule', 'Get-NetFirewallProfile',
+    'Get-NetFirewallRule', 'Get-NetFirewallSecurityFilter')
+}
+$missing = @($commands | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) })
+if ($missing.Count) { @{ detail = ($missing -join ', ') } | ConvertTo-Json -Compress; return }
+try { Get-LocalUser | Out-Null }
+catch { @{ detail = '로컬 계정 기능' } | ConvertTo-Json -Compress; return }
+if ((Get-Service -Name Schedule -ErrorAction SilentlyContinue).Status -ne 'Running') {
+  @{ detail = '실행 중인 작업 스케줄러' } | ConvertTo-Json -Compress; return
+}
+if ($in.isolated -and -not (Get-Command New-NetFirewallRule).Parameters.ContainsKey('LocalUser')) {
+  @{ detail = '계정별 Windows 방화벽(LocalUser)' } | ConvertTo-Json -Compress; return
+}
+@{ detail = '' } | ConvertTo-Json -Compress
+"""
+
+
+def windows_install_preflight(isolated):
+    windows_watch_preflight()
+    try:
+        result = powershell(WINDOWS_INSTALL_CHECK, {"isolated": isolated}, timeout=30)
+        detail = result["detail"]
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        detail = "Windows PowerShell 관리 기능"
+    if detail:
+        raise ValueError(f"Windows 관리형 설치 점검 실패({detail}). 기존 장치 설정을 유지합니다.")
+
+
 def enroll(args):
     if not ctypes.windll.shell32.IsUserAnAdmin():
         raise ValueError("관리자 권한으로 실행해야 합니다")
+    isolated = getattr(args, "isolated_account", False)
+    windows_install_preflight(isolated)
     args = argparse.Namespace(**vars(args))
     bundle = json.loads(args.enrollment.read_text(encoding="utf-8"))
     verify_transport(bundle)
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,31}", args.user):
         raise ValueError("일반 사용자 계정 이름을 지정하세요")
     employee = args.user
-    isolated = getattr(args, "isolated_account", False)
     source_person = account(employee) if isolated else None
     if isolated:
         args.user, person, companion = managed_user(employee, isolated=True)
@@ -965,7 +1008,9 @@ def install(args):
     if not ctypes.windll.shell32.IsUserAnAdmin():
         raise ValueError("관리자 권한으로 실행해야 합니다")
     receipt = getattr(args, "registration", None)
+    isolated = getattr(args, "isolated_account", False)
     if receipt:
+        windows_install_preflight(isolated)
         if not protected([receipt, receipt.parent]):
             raise ValueError("보호된 등록 파일이 필요합니다")
         registration = json.loads(receipt.read_text(encoding="utf-8"))
@@ -973,7 +1018,6 @@ def install(args):
         registration = enroll(args)
     employee = registration["employee"]
     config, policy, enrolled = (registration[k] for k in ("config", "policy", "enrolled"))
-    isolated = getattr(args, "isolated_account", False)
     if args.user != employee or config["mode"] != ("isolated" if isolated else "simple"):
         raise ValueError("등록 계정 확인 실패")
     args.user = config["username"]
@@ -1162,6 +1206,7 @@ def serve(args):
         return source_protected(path)
     runner_config={**config, "uid":None, "source_root":str(source_root), "sandbox_root":str(STATE / "sandbox" / config["sid"]),
                    "source_protected":source_protected, "source_seal":source_seal}
+    runner_config["verify_transport"] = verify_transport
     for target in (runner.run, runner.prepare):
         threading.Thread(target=target, args=(runner_config, request, record), daemon=True).start()
     latest = {"inventory": "pending", "os": {"state": "failed", "error_code": "not_run", "accepted_count": 0}}

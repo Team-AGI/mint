@@ -53,6 +53,15 @@ CREATE TABLE IF NOT EXISTS local_job_events (
 );
 CREATE INDEX IF NOT EXISTS local_job_events_dispatch ON local_job_events(request_id,job_id);
 
+-- Keep the existing bundle hash when no web policy is active. Draft revisions
+-- never change an admitted job's identity.
+CREATE OR REPLACE FUNCTION local_execution_policy_version() RETURNS text LANGUAGE sql STABLE AS $$
+  SELECT p.source_sha256 || COALESCE(':web:' || (e.active->>'revision'), '')
+    FROM policy_versions p CROSS JOIN policy_editor_state e
+   WHERE p.status='ACTIVE' AND e.singleton
+   ORDER BY p.activated_at DESC LIMIT 1
+$$;
+
 -- A state transition cannot claim success while any affected container lacks a stop receipt.
 -- Admission/start share-lock the source rows before changing a job, closing the check/update race.
 CREATE OR REPLACE FUNCTION local_execution_transition() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -82,6 +91,8 @@ BEGIN
   ELSIF TG_TABLE_NAME='local_manifest_revocations' THEN
     s := NEW.server_id;
     PERFORM 1 FROM local_approvals WHERE server_id=s FOR UPDATE;
+  ELSIF TG_TABLE_NAME='policy_editor_state' THEN
+    PERFORM pg_advisory_xact_lock(hashtext('local:policy'));
   ELSIF TG_TABLE_NAME='policy_versions' THEN
     PERFORM pg_advisory_xact_lock(hashtext('local:policy'));
     IF TG_OP='UPDATE' THEN changed := ROW(OLD.status,OLD.source_sha256) IS DISTINCT FROM ROW(NEW.status,NEW.source_sha256); END IF;
@@ -146,6 +157,9 @@ DROP TRIGGER IF EXISTS local_transition ON local_manifest_revocations;
 CREATE TRIGGER local_transition BEFORE INSERT ON local_manifest_revocations FOR EACH ROW EXECUTE FUNCTION local_execution_transition();
 DROP TRIGGER IF EXISTS local_transition ON policy_versions;
 CREATE TRIGGER local_transition BEFORE INSERT OR UPDATE OR DELETE ON policy_versions FOR EACH ROW EXECUTE FUNCTION local_execution_transition();
+DROP TRIGGER IF EXISTS local_transition ON policy_editor_state;
+CREATE TRIGGER local_transition BEFORE UPDATE OF active ON policy_editor_state FOR EACH ROW
+  WHEN (OLD.active IS DISTINCT FROM NEW.active) EXECUTE FUNCTION local_execution_transition();
 DROP TRIGGER IF EXISTS local_transition ON agent_revoked_tokens;
 CREATE TRIGGER local_transition BEFORE INSERT ON agent_revoked_tokens FOR EACH ROW EXECUTE FUNCTION local_execution_transition();
 DROP TRIGGER IF EXISTS local_transition ON mcp_intake_requests;

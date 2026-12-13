@@ -16,6 +16,7 @@ import pwd
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -96,13 +97,14 @@ TOOLS = "cat,ls,head,tail,grep,sed,cut,sort,uniq,wc,printf,env,find,stat,id,whoa
 
 
 def profile(name: str, shell: Path, home: str, binaries: dict[str, Path], helper: bool, managed: bool = False,
-            extras: dict[str, list[Path]] | None = None, binding_mode: str = "warn") -> str:
+            extras: dict[str, list[Path]] | None = None, binding_mode: str = "warn",
+            python: Path = Path("/usr/bin/python3")) -> str:
     if binding_mode not in {"warn", "enforce"}:
         raise ValueError("지원하지 않는 헤더 브로커 결속 모드")
     if binding_mode == "enforce" and not managed:
         raise ValueError("프로세스 결속은 관리형 Linux 브로커에서만 지원합니다")
     if managed and binding_mode == "enforce":
-        return bound_profile(name, shell, home, binaries, extras or {})
+        return bound_profile(name, shell, home, binaries, extras or {}, python)
     def common(shells: str) -> str:
         return f"""
   #include <abstractions/base>
@@ -156,7 +158,6 @@ profile {name}-{key}-tool {{
 {allowed[key]}}}
 """
     if helper:
-        python = Path("/usr/bin/python3").resolve()
         text += f"""profile {name}-credential {{
   #include <abstractions/base>
   /etc/** r,
@@ -167,7 +168,7 @@ profile {name}-{key}-tool {{
   owner {home}/.mcpgw/** rwk,
   network inet stream,
   network inet6 stream,
-  {python} ix,
+  {python.resolve()} ix,
   {f'network unix stream, /run/{name}.sock rw,' if managed else ''}
 }}
 """
@@ -175,7 +176,7 @@ profile {name}-{key}-tool {{
 
 
 def bound_profile(name: str, shell: Path, home: str, binaries: dict[str, Path],
-                  extras: dict[str, list[Path]]) -> str:
+                  extras: dict[str, list[Path]], python: Path = Path("/usr/bin/python3")) -> str:
     """Strict stage: only a harness can delegate to the fixed native header helper.
 
     Shell-based header commands cannot work in this stage. Do not restore dash ix
@@ -252,7 +253,7 @@ profile {tool} {{
   deny capability sys_ptrace,
   deny /proc/*/{{mem,environ}} r,
   deny /proc/*/task/*/{{mem,environ}} r,
-  /usr/bin/python3{{,.[0-9]*}} ix,
+  {python.resolve() if python != Path('/usr/bin/python3') else '/usr/bin/python3{,.[0-9]*}'} ix,
 {socket_rules}}}
 """
     return text
@@ -531,22 +532,23 @@ def main() -> None:
                 options=fixed_options(key, binary, managed=bool(args.managed_agent)),
                 guard=key if key in {"codex", "claude"} else None,
                 managed_uid=person.pw_uid if args.managed_agent else None)
+    python = Path(sys.executable) if args.managed_agent else Path("/usr/bin/python3")
     if args.helper_source:
         source = trusted_binary(args.helper_source)
         helper = folder / "mcpgw_pc.py"
         helper.write_bytes(source.read_bytes())
         helper.chmod(0o644)
-        wrapper(folder / "header-helper", Path("/usr/bin/python3").resolve(), person.pw_dir, args.user,
+        wrapper(folder / "header-helper", python.resolve(), person.pw_dir, args.user,
                 fixed=["-I", "-S", str(helper), "--home", person.pw_dir + "/.mcpgw", "header"])
     if args.managed_agent:
         source = trusted_binary(args.managed_agent)
-        wrapper(folder / "header-helper", Path("/usr/bin/python3").resolve(), person.pw_dir, args.user,
+        wrapper(folder / "header-helper", python.resolve(), person.pw_dir, args.user,
                 fixed=["-I", "-S", str(source), "header", "--socket", f"/run/{name}.sock"])
     rules = folder / "egress.nft"
     rules.write_text(rendered_rules)
     run("nft", "-c", "-f", str(rules))
     policy.write_text(profile(name, shell, person.pw_dir, binaries, bool(args.helper_source or args.managed_agent),
-                              bool(args.managed_agent), extras, args.broker_binding))
+                              bool(args.managed_agent), extras, args.broker_binding, python))
     # Syntax failure must occur before changing the kernel's loaded policy.
     run("apparmor_parser", "-Q", "-T", str(policy))
     run("apparmor_parser", "-r", str(policy))

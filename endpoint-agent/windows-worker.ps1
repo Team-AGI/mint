@@ -126,6 +126,9 @@ function Invoke-EndpointPython([string]$Python, [string[]]$Arguments) {
         if ($timedOut) { throw '엔드포인트 처리 시간 초과' }
         if ($process.ExitCode -ne 0) {
             # Raw diagnostic text stays out of the UI.
+            if ($errorText -match 'Windows (?:MCP 감시|관리형 설치) 점검 실패\(([^\r\n]+)\)\. 기존') {
+                throw ('Windows 설치에 필요한 기능을 확인하세요. ' + $Matches[1])
+            }
             if ($errorText -match '이미 연결되어 있습니다') { throw '이미 연결되어 있습니다' }
             if ($errorText -match '직원 설정의 관리 구간') { throw '직원 설정의 관리 구간 확인 필요' }
             if ($errorText -match '([A-Za-z0-9_][A-Za-z0-9._-]{0,31}) 계정') { $script:detailAccount = $Matches[1] }

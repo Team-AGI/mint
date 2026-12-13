@@ -3,16 +3,30 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BOOTSTRAP="$HERE/bootstrap.py"
-PYTHON="$(command -v python3 || true)"
 if [[ $(uname -s) == Darwin ]]; then
   exec /bin/bash "$HERE/install-macos.sh" "$@"
 fi
-[[ -n $PYTHON ]] || { echo "Python 3.8 이상 설치가 필요합니다." >&2; exit 2; }
-# Before any Python of the kit runs: on Ubuntu 16.04·18.04 (Python 3.5·3.6) it would stop on a syntax
-# error. Claude Code and Codex need Ubuntu 20.04 or later anyway.
-if ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null; then
+PYTHON=
+for candidate in /usr/bin/python3 /usr/bin/python3.{12,11,10} /usr/local/bin/python3.{12,11,10}; do
+  [[ -x $candidate ]] || continue
+  real="$(readlink -f -- "$candidate")" || continue
+  [[ $real == /usr/bin/python3.* || $real == /usr/local/bin/python3.* ]] || continue
+  # This interpreter runs as root. Ignore employee-owned or writable installations and PATH shims.
+  trusted=1
+  for path in "$real" /usr /usr/bin /usr/local /usr/local/bin; do
+    [[ -e $path ]] || continue
+    read -r owner mode <<<"$(stat -Lc '%u %a' -- "$path")"
+    if [[ $owner != 0 || -z $mode ]] || (( (8#$mode & 022) != 0 )); then trusted=0; break; fi
+  done
+  [[ $trusted == 1 ]] || continue
+  if "$candidate" -I -S -B -c 'import sys, ssl; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+    PYTHON="$candidate"
+    break
+  fi
+done
+if [[ -z $PYTHON ]]; then
   OS_NAME="$( (. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME") || uname -sr)"
-  echo "이 PC(${OS_NAME}, $("$PYTHON" -V 2>&1))는 지원하지 않습니다. Ubuntu 20.04 이상(Python 3.8 이상)에서 설치하세요." >&2
+  echo "이 PC(${OS_NAME})에 관리자가 설치한 호환 Python이 없습니다. 시스템 Python 3.10 이상 또는 Python 3.10~3.12가 필요합니다." >&2
   exit 2
 fi
 

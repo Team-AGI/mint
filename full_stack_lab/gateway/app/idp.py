@@ -160,6 +160,7 @@ class DeviceEnrollment(StrictModel):
     # Linux: the account UID. Windows: the account SID and the header command rendered into the
     # managed harness settings (the interpreter path differs per device, so the installer reports it).
     local_uid: int | None = Field(default=None, ge=501)
+    linux_python: str | None = Field(default=None, pattern=r"^/usr/(?:local/)?bin/python3\.(?:10|11|12)$")
     # Linux: sha256 of this machine's id, so a reinstall on the same PC is told from a copy on another.
     machine_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     local_sid: str | None = Field(default=None, pattern=r"^S-1-5-21-\d+-\d+-\d+-\d+$")
@@ -176,6 +177,8 @@ class DeviceEnrollment(StrictModel):
     def per_platform(self):
         if self.platform != "windows" and self.relay_command:
             raise ValueError("중계 명령은 Windows 등록에만 씁니다.")
+        if self.platform != "linux" and self.linux_python:
+            raise ValueError("대체 Python 경로는 Linux 등록에만 씁니다.")
         if self.platform == "linux" and (self.local_uid is None or self.local_uid < 1000 or self.local_sid or self.helper_command
                                          or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,30}", self.local_username)):
             raise ValueError("Linux 등록에는 일반 계정 이름과 UID가 필요합니다.")
@@ -194,7 +197,8 @@ async def device_enroll(request: DeviceEnrollment):
         device = await consume_enrollment(request.enrollment_token, request.device_key, request.hostname,
                                            request.local_username, request.local_uid, platform=request.platform,
                                            local_sid=request.local_sid, helper_command=request.helper_command,
-                                           relay_command=request.relay_command, machine_id=request.machine_id, mode=request.mode)
+                                           relay_command=request.relay_command, machine_id=request.machine_id,
+                                           mode=request.mode, linux_python=request.linux_python)
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
     return {"endpoint_id": device["endpoint_id"], "state": device["managed_state"],
