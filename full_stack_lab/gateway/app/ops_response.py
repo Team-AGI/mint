@@ -1,6 +1,5 @@
 """Operational containment and isolated checks against the loaded policy."""
 import asyncio
-import copy
 import json
 import logging
 import os
@@ -13,6 +12,7 @@ from psycopg.types.json import Jsonb
 from . import db, local_jobs, release, review
 from .alert_store import emit_alert
 from .contract import POLICY_RESULT, canonical_hash
+from .policy_probes import self_test_cases
 from .selective import restricted_tools
 
 INTERVAL = int(os.getenv("OPS_RESPONSE_INTERVAL_SECONDS", "5"))
@@ -236,31 +236,17 @@ async def resume(server_id, actor, note):
     return {"server_id": server_id, "status": "PENDING"}
 
 
-def self_test_cases(base):
-    cases = []
-    for name, patch, decision, policy in (
-        ("normal", {}, "Allow", "P-AUTHZ-ALLOW-001"),
-        ("new-tool", {"contract": {"registered": False}}, "Block", "MCP-REGISTRY-001"),
-        ("unapproved-connection", {"principal": {"shadow_endpoints": 1}}, "Alert", "MCP-SHADOW-001"),
-        ("unapproved-listener", {"principal": {"shadow_listeners": 1}}, "Alert", "MCP-SHADOW-002"),
-        ("call-burst", {"resource": {"data_class": "important"}, "context": {"recent_important": 10, "important_limit": 10}},
-         "Approval", "P-VOLUME-001"),
-        ("repeated-denials", {"context": {"recent_blocks": 5, "block_limit": 5}}, "Alert", "P-ANOMALY-001"),
-    ):
-        value = copy.deepcopy(base)
-        for key, fields in patch.items():
-            value[key] = {**value.get(key, {}), **fields}
-        value["synthetic"] = True
-        cases.append({"name": name, "input": value, "expected": {"decision": decision, "policy_id": policy}})
-    return cases
-
-
 async def self_test(opa_url):
     info = None
     results = []
+    mode = os.getenv("MINT_POLICY_MODE", "default")
     try:
         info = await release.policy_info(opa_url)
-        digest = canonical_hash({k: info.get(k) for k in ("loaded_sha256", "loaded_data_sha256", "capabilities_sha256")})
+        digest = canonical_hash({
+            **{k: info.get(k) for k in ("loaded_sha256", "loaded_data_sha256", "capabilities_sha256")},
+            "self_test_mode": mode,
+            "decision_contract": canonical_hash(POLICY_RESULT.schema),
+        })
     except Exception as exc:
         digest = canonical_hash({"policy_info_error": type(exc).__name__})
         results.append({"synthetic": True, "passed": False, "error": type(exc).__name__})
@@ -275,16 +261,15 @@ async def self_test(opa_url):
         # The normal public read of the PAC15 replay corpus, kept beside this module: the corpus is not shipped.
         baseline = json.loads((Path(__file__).with_name("self_test_baseline.json")).read_text(encoding="utf-8"))
         async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
-            organization_policy = os.getenv("MINT_ORGANIZATION_POLICY") == "1"
-            for case in self_test_cases(baseline):
+            for case in self_test_cases(baseline, mode=mode):
                 response = await client.post(opa_url, json={"input": case["input"]})
                 response.raise_for_status()
                 actual = response.json().get("result")
-                expected = {} if organization_policy else case["expected"]
+                expected = case["expected"]
                 passed = (POLICY_RESULT.is_valid(actual)
                           and all(actual.get(k) == v for k, v in expected.items()))
                 alert = None
-                if passed and not organization_policy and case["name"] != "normal":
+                if passed and expected and case["name"] != "normal":
                     origin_id = str(uuid.uuid4())
                     if case["name"] == "new-tool":
                         alert = await catalog_alerts("synthetic", [{"type": "tool-set-drift", "added": ["synthetic-tool"]}], origin_id, True)

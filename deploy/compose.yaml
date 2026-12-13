@@ -28,7 +28,7 @@ x-gateway-env: &gateway-env
   DB_ADMIN_POOL_MAX: ${DB_ADMIN_POOL_MAX:-3}
   DB_ADMIN_STATEMENT_TIMEOUT_MS: ${DB_ADMIN_STATEMENT_TIMEOUT_MS:-10000}
   OPA_URL: http://opa:8181/v1/data/mcp/authz/decision
-  MINT_ORGANIZATION_POLICY: ${MINT_POLICY_DIR:+1}
+  MINT_POLICY_MODE: ${MINT_POLICY_MODE:-default}
   MCP_FIELD_MODE: "1"
   REGISTRY_DIR: /registry-field
   REGISTRY_RUNTIME_DIR: /registry-runtime

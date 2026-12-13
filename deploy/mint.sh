@@ -48,9 +48,22 @@ env_set() {
 load_env() {
   [[ -f .env ]] || die ".env가 없습니다. ./mint.sh install을 먼저 실행하세요."
   if [[ ! -v MINT_POLICY_DIR && -f policy-runtime/active ]]; then
-    local selected; read -r selected < policy-runtime/active
+    local -a selection
+    local selected source
+    mapfile -t selection < policy-runtime/active
+    selected="${selection[0]:-}"
     [[ "$selected" =~ ^[a-f0-9]{64}$ && -d "policy-runtime/$selected" ]] || die "조직 정책 적용본을 찾을 수 없습니다."
     export MINT_POLICY_DIR="$DEPLOY_DIR/policy-runtime/$selected"
+    if [[ ${#selection[@]} == 1 ]]; then
+      export MINT_POLICY_MODE=replace MINT_POLICY_SOURCE=
+    else
+      source="${selection[2]:-}"
+      [[ ${#selection[@]} == 3 && ( "${selection[1]:-}" == overlay || "${selection[1]:-}" == replace )
+        && "$source" =~ ^[a-f0-9]{64}$ && -d "policy-runtime/source-$source" ]] || die "조직 정책 원본을 찾을 수 없습니다."
+      export MINT_POLICY_MODE="${selection[1]}" MINT_POLICY_SOURCE="$DEPLOY_DIR/policy-runtime/source-$source"
+    fi
+  elif [[ -n "${MINT_POLICY_DIR:-}" && ! -v MINT_POLICY_MODE ]]; then
+    export MINT_POLICY_MODE=replace
   fi
   MINT_VERSION="$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
   [[ "$MINT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "VERSION 형식이 잘못됐습니다: $MINT_VERSION"
@@ -370,6 +383,11 @@ backup() {
     for f in data.json policy_ledger.json residency.json; do
       [[ ! -f "$MINT_POLICY_DIR/$f" ]] || cp -- "$MINT_POLICY_DIR/$f" "$dir/opa-policy/"
     done
+    if [[ -n "${MINT_POLICY_SOURCE:-}" ]]; then
+      mkdir -p "$dir/opa-source"
+      cp -R -- "$MINT_POLICY_SOURCE/." "$dir/opa-source/"
+      printf '%s\n' "$MINT_POLICY_MODE" > "$dir/opa-policy-mode"
+    fi
   else
     touch "$dir/opa-default"
   fi
@@ -382,7 +400,7 @@ restore() {
   local dir="${1:?백업 디렉터리를 지정하세요}"
   [[ -f "$dir/mcp_governance.dump" && -f "$dir/env" ]] || die "$dir 에 백업 파일이 없습니다."
   dir="$(cd "$dir" && pwd)"
-  local key
+  local key mode
   if [[ -f .env ]]; then
     # 같은 서버에서는 지금 설정을 그대로 쓴다. 키가 다르면 백업 데이터의 서명·암호문을 읽을 수 없으므로 멈춘다.
     for key in "${KEYS[@]}"; do
@@ -392,12 +410,18 @@ restore() {
   else
     (umask 077; cp "$dir/env" .env)
   fi
-  if [[ -d "$dir/opa-policy" ]]; then
+  if [[ -f "$dir/opa-policy-mode" || -d "$dir/opa-source" ]]; then
+    [[ -f "$dir/opa-policy-mode" && -d "$dir/opa-source" ]] || die "백업의 조직 정책 모드 또는 원본이 누락됐습니다."
+    read -r mode < "$dir/opa-policy-mode"
+    [[ "$mode" == overlay || "$mode" == replace ]] || die "백업의 조직 정책 모드가 잘못됐습니다."
+    python3 "$DEPLOY_DIR/policy_source.py" restore --mode "$mode" --source "$dir/opa-source"
+    unset MINT_POLICY_DIR MINT_POLICY_MODE MINT_POLICY_SOURCE
+  elif [[ -d "$dir/opa-policy" ]]; then
     python3 "$DEPLOY_DIR/policy_source.py" restore --mode replace --source "$dir/opa-policy"
-    unset MINT_POLICY_DIR
+    unset MINT_POLICY_DIR MINT_POLICY_MODE MINT_POLICY_SOURCE
   elif [[ -f "$dir/opa-default" ]]; then
     python3 "$DEPLOY_DIR/policy_source.py" restore --mode default
-    unset MINT_POLICY_DIR
+    unset MINT_POLICY_DIR MINT_POLICY_MODE MINT_POLICY_SOURCE
   fi
   load_env
   prepare_dirs
@@ -421,6 +445,8 @@ restore() {
 }
 
 upgrade() {
+  local managed_policy=0
+  [[ -v MINT_POLICY_DIR ]] || managed_policy=1
   load_env
   # 1.0.11: the shipped coarse flow mode blocked an employee's own typed search after an unrelated read
   # once POL-E-11 is enforced in every mode. The old default moves to content; another value stays as set.
@@ -431,6 +457,10 @@ upgrade() {
   # 백업이 볼륨을 묶는 이미지는 체크아웃한 새 판본의 것이다. 실행 중인 서비스는 그대로 두고 먼저 만든다.
   dc build -q
   backup
+  if [[ $managed_policy == 1 ]]; then
+    python3 "$DEPLOY_DIR/policy_source.py" refresh
+    unset MINT_POLICY_DIR MINT_POLICY_MODE MINT_POLICY_SOURCE
+  fi
   up
 }
 
