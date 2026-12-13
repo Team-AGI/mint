@@ -119,7 +119,7 @@ const TRANSFORM = {
   event_xml_allowlist: "허용 필드만 추출",
 };
 const transformLabel = (step) => (step.startsWith("server:") ? "서버 · " : "") + (TRANSFORM[step.replace(/^server:/, "")] || step);
-const RECORD_KIND = { config: "MCP 설정", listener: "수신기", "os-event": "엔드포인트 차단", decision: "게이트웨이 판정", "dispatch-intent": "전송 의도", "server-egress": "서버 외부 통신" };
+const RECORD_KIND = { config: "MCP 설정", listener: "수신기", "os-event": "엔드포인트 감시", decision: "게이트웨이 판정", "dispatch-intent": "전송 의도", "server-egress": "서버 외부 통신" };
 const ENDPOINT_CLASS = { registered: ["allow", "등록 서버"], shadow: ["block", "미등록 MCP"], "retired-residue": ["alert", "폐기 잔존"] };
 const CONTROL_STATE = {
   gateway_enforced: ["allow", "게이트웨이 통제"], endpoint_enforced: ["allow", "엔드포인트 통제"],
@@ -2123,9 +2123,9 @@ function showShadowGroup(index) {
       ${g.entries.map((e) => recordRow("config", e.id, html`<td>${entityRef(e.endpoint_id)}</td><td class="small mono address">${e.config_path}</td><td class="small">${originLabel(e.origin)}</td><td>${evidenceChip(e.provenance_state)}</td>`))}</tbody></table>` },
     { key: "listeners", label: "수신기", n: listeners.length, body: listeners.length ? html`<table class="data"><thead><tr><th>시각</th><th>엔드포인트</th><th>주소·프로세스</th><th>증거</th></tr></thead><tbody>
       ${listeners.map((l) => recordRow("listener", l.id, html`<td class="small nowrap">${when(l.observedAt)}</td><td>${entityRef(l.endpointId)}</td><td class="small mono address">${l.address}${l.port ? `:${l.port}` : ""}</td><td>${evidenceChip(l.provenance)}</td>`))}</tbody></table>` : empty("수신기 관측 없음") },
-    { key: "denials", label: "차단 기록", n: events.length, body: events.length ? html`<table class="data"><thead><tr><th>시각</th><th>엔드포인트</th><th>종류</th><th>대상</th></tr></thead><tbody>
+    { key: "denials", label: "감시 기록", n: events.length, body: events.length ? html`<table class="data"><thead><tr><th>시각</th><th>엔드포인트</th><th>종류</th><th>대상</th></tr></thead><tbody>
       ${events.map((e) => recordRow("os-event", e.id, html`<td class="nowrap">${when(e.observed_at)}</td><td>${entityRef(e.endpoint_id)}</td>
-        <td>${chip(osEventObserved(e) ? "outline" : "block", osEventKind(e))}</td><td class="mono small address">${osEventTarget(e)}</td>`))}</tbody></table>` : empty("수신된 차단 기록 없음") },
+        <td>${chip(osEventTone(e), osEventKind(e))}</td><td class="mono small address">${osEventTarget(e)}</td>`))}</tbody></table>` : empty("수신된 감시 기록 없음") },
   ]);
 }
 
@@ -2191,10 +2191,22 @@ function checksChip(checks) {
   return failed.length ? chip("block", `미충족 ${failed.join(", ")}`) : chip("allow", `정상 ${entries.length}/${entries.length}`);
 }
 const MCP_TRANSPORT = { stdio: "stdio", "streamable-http": "Streamable HTTP", sse: "SSE", "llm-api": "모델 API 원격 MCP" };
-const osEventObserved = (e) => e.kind === "mcp-intercepted" && (e.details || {}).action !== "blocked";
+function osEventTone(e) {
+  if (e.kind !== "mcp-intercepted") return "block";
+  return e.details?.action === "block_failed" ? "block" : "outline";
+}
+function osEventResult(action) {
+  if (action === "blocked") return "운영체제가 종료 요청을 수락했습니다. 이 기록만으로 호출 차단 여부를 확인할 수 없습니다.";
+  if (action === "block_failed") return "프로세스 종료 요청에 실패했습니다.";
+  return "활동을 관측했습니다. 이 기록만으로 게이트웨이 경유 여부를 판단할 수 없습니다.";
+}
 function osEventKind(e) {
-  if (e.kind === "mcp-intercepted") return osEventObserved(e) ? "MCP 우회 관측" : "MCP 우회 차단";
-  if (e.kind === "kill-attempt") return (e.details || {}).method === "restart" ? "감시 비정상 종료" : "감시 종료 시도";
+  if (e.kind === "mcp-intercepted") {
+    if (e.details?.action === "block_failed") return "MCP 차단 요청 실패";
+    if (e.details?.action === "blocked") return "MCP 종료 요청 수락";
+    return "MCP 활동 관측";
+  }
+  if (e.kind === "kill-attempt") return (e.details || {}).method === "restart" ? "감시 재시작" : "감시 종료 시도";
   return { "network-denied": "네트워크 차단", "execution-denied": "실행 차단" }[e.kind] || "차단 기록";
 }
 function osEventTarget(e) {
@@ -2474,7 +2486,7 @@ async function showEndpoint(id) {
       ["플랫폼", r.platform || "—"], ["관리 방식", MANAGED_MODE[device?.mode] || "—"]])}`, [
     { key: "checks", label: "통제 점검", body: html`<div class="stack">${quarantineNotice(r, events)}${kv([
         ["엔드포인트 ID", html`<code>${id}</code> <button class="btn sm" type="button" data-act="copy-id" data-value="${id}">복사</button>`],
-        ["관리 계정", device?.account_state ? controlChip(device.account_state) : "—"], ["엔드포인트 차단 24시간", device ? denialCount(device) || "—" : "—"]])}
+        ["관리 계정", device?.account_state ? controlChip(device.account_state) : "—"], ["엔드포인트 감시 기록 24시간", device ? denialCount(device) || "—" : "—"]])}
       ${device && Object.keys(device.checks || {}).length ? html`<table class="data"><thead><tr><th>점검 항목</th><th>결과</th></tr></thead><tbody>
         ${Object.entries(device.checks).map(([k, v]) => html`<tr><td>${CHECK_LABEL[k] || k}</td><td>${v ? chip("allow", "정상") : chip("block", "미충족")}</td></tr>`)}</tbody></table>` : empty("점검 결과 없음")}
       ${(device?.bypass || []).length ? html`<div class="pill-list">${device.bypass.map((b) => chip("block", b))}</div>` : ""}</div>` },
@@ -4373,11 +4385,11 @@ const ACTIONS = {
     rememberDetail(record.id, record.record_kind);
     const view = provenanceView(record.provenance);
     const details = record.details || {};
-    openDrawer(`${RECORD_KIND[record.record_kind]} #${record.id}`, html`<div class="drawer-summary">${record.record_kind === "os-event" ? chip(...denialClass(record.denial_class)) : ""}
+    openDrawer(`${RECORD_KIND[record.record_kind]} #${record.id}`, html`<div class="drawer-summary">${record.record_kind === "os-event" ? (["mcp-intercepted", "kill-attempt"].includes(record.kind) ? chip(osEventTone(record), osEventKind(record)) : chip(...denialClass(record.denial_class))) : ""}
       ${chip("outline", originLabel(record.origin))}<span class="muted small">${when(record.at, { seconds: true })}</span></div>`, [
       { key: "record", label: "기록", body: kv(record.record_kind === "os-event" && record.kind === "mcp-intercepted" ? [
         ["엔드포인트", record.endpoint_id], ["호스트", record.hostname], ["종류", osEventKind(record)],
-        ["전송 방식", MCP_TRANSPORT[details.transport] || details.transport], ["메서드", details.method], ["도구", details.tool],
+        ["조치 결과", osEventResult(details.action)], ["전송 방식", MCP_TRANSPORT[details.transport] || details.transport], ["메서드", details.method], ["도구", details.tool],
         ["대상", details.target], ["MCP 서버", details.server_name], ["프로세스", details.process], ["상위 프로세스", details.parent],
         ["탐지 근거", details.evidence], ["근거 정책", details.policy_id], ["발생", when(record.observed_at, { seconds: true })], ["수신", when(record.received_at, { seconds: true })]]
         : record.record_kind === "os-event" && record.kind === "kill-attempt" ? [
@@ -4780,7 +4792,7 @@ const ACTIONS = {
         ${field.select("owner_token", "사용자", owners)}
         <fieldset><legend>수집 항목</legend>
           <label class="check"><input type="checkbox" name="scopes" value="inventory" checked /> MCP 설정</label>
-          <label class="check"><input type="checkbox" name="scopes" value="enforcement" /> 엔드포인트 차단 기록</label>
+          <label class="check"><input type="checkbox" name="scopes" value="enforcement" /> 엔드포인트 감시 기록</label>
           <label class="check"><input type="checkbox" name="scopes" value="netscan" /> 내부망 MCP 탐색</label></fieldset>`,
       confirm: "등록" });
     if (!fd) return;
@@ -4792,7 +4804,7 @@ const ACTIONS = {
     await reload();
     lastDocument = r.enrollment_key;
     openDrawer("엔드포인트 등록 키", html`<p class="note warn">이 키는 다시 표시되지 않습니다.</p>
-      ${kv([["엔드포인트", html`<code>${r.endpoint_id}</code>`], ["수집 항목", r.scopes.map((s) => ({ inventory: "MCP 설정", enforcement: "엔드포인트 차단 기록", netscan: "내부망 MCP 탐색" })[s] || s).join(", ")], ["등록 키", html`<code>${r.enrollment_key}</code>`]])}
+      ${kv([["엔드포인트", html`<code>${r.endpoint_id}</code>`], ["수집 항목", r.scopes.map((s) => ({ inventory: "MCP 설정", enforcement: "엔드포인트 감시 기록", netscan: "내부망 MCP 탐색" })[s] || s).join(", ")], ["등록 키", html`<code>${r.enrollment_key}</code>`]])}
       <div class="row-actions"><button class="btn sm primary" type="button" data-act="copy-doc">키 복사</button></div>`);
   },
   async "device-revoke"(el) {

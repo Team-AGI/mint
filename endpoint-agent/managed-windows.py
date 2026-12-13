@@ -1145,7 +1145,8 @@ def previous_run_killed(marker):
     except (OSError, ValueError):
         last = {}
     write_file(marker, json.dumps({"pid": os.getpid(), "boot": boot}))
-    return bool(last) and abs(last.get("boot", 0) - boot) < 120
+    return (isinstance(last, dict) and isinstance(last.get("boot"), (int, float))
+            and abs(last["boot"] - boot) < 120)
 
 
 def serve(args):
@@ -1254,9 +1255,24 @@ def serve(args):
     # servers this service starts excepted. It lives and dies with this service, as the heartbeat check reports.
     agent = sibling("agent.py")
     agent.CONFIG["ENDPOINT_HARNESS_PATHS"] = config.get("harness_paths", [])
+    outbox = sibling("offline_buffer.py").WatchOutbox(
+        args.config.with_name("watch-" + hashlib.sha256(config["endpoint_id"].encode()).hexdigest()[:16] + ".jsonl"),
+        lambda events: request(config, "/api/endpoint/os-events", {"endpoint_id": config["endpoint_id"], "events": events}),
+        lambda error: record({"watch_delivery": error}))
+
+    def publish_watch(events):
+        for event in events:
+            raw = json.dumps(event, ensure_ascii=True, sort_keys=True)
+            outbox.put(agent.seal_os_event(event, raw, "windows-watch", ["shape_only", "argv_basename"]))
+
+    threading.Thread(target=outbox.run, daemon=True).start()
+    if killed:
+        publish_watch([{"event_id": f"serve-restart:{config['endpoint_id']}:{time.time_ns()}",
+                       "observed_at": datetime.now(timezone.utc).isoformat(), "kind": "kill-attempt",
+                       "details": {"transport": "signal", "method": "restart", "process": "managed-windows",
+                                   "action": "restarted"}, "denial_class": "unknown"}])
     watch = sibling("windows_watch.py").Watch(
-        config["sid"], PROGRAMS, agent.PROCESS_MARKERS, agent.harness_process,
-        lambda events: request(config, "/api/endpoint/os-events", {"endpoint_id": config["endpoint_id"], "events": events}))
+        config["sid"], PROGRAMS, agent.PROCESS_MARKERS, agent.harness_process, publish_watch)
     threading.Thread(target=watch.run, daemon=True).start()
     sent = {}
     while True:
@@ -1273,14 +1289,6 @@ def serve(args):
                 config["policy_hash"] = policy["policy_hash"]
                 write_file(args.config, json.dumps(config))
             previous = policy["policy_hash"]
-            if killed:
-                with contextlib.suppress(OSError, ValueError, KeyError):
-                    request(config, "/api/endpoint/os-events", {"endpoint_id": config["endpoint_id"], "events": [{
-                        "event_id": f"serve-restart:{config['endpoint_id']}:{int(time.time())}",
-                        "observed_at": datetime.now(timezone.utc).isoformat(), "kind": "kill-attempt",
-                        "details": {"transport": "signal", "method": "restart", "process": "managed-windows",
-                                    "action": "restarted"}, "denial_class": "unknown"}]})
-                    killed = False
             if config.get("mode") == "simple" and restore_codex_block(config, policy):
                 record({"codex_block": "restored"})
             if config.get("mode") == "simple":

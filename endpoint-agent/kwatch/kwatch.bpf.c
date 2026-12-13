@@ -225,8 +225,8 @@ static __always_inline void emit(u8 kind, u8 ftype, u8 action, int fd, u64 conn,
 			return;
 		}
 		if (c == 0 && stop) {
-			bpf_send_signal(SIGSTOP);
-			action = A_STOPPED;
+			if (!bpf_send_signal(SIGSTOP))
+				action = A_STOPPED;
 		}
 		e->ts = bpf_ktime_get_ns();
 		e->conn = conn;
@@ -294,8 +294,7 @@ static __always_inline int on_write(int fd, const char *ubuf, u64 count)
 	// initialize 응답의 protocolVersion은 앞쪽(SDK마다 40자 안), serverInfo는 capabilities 뒤에 온다.
 	if (s->head[0] == '{' && cfg(CFG_ENFORCE) && CONTAINS(s->head, "\"protocolVersion\"", 128)
 	    && CONTAINS(s->head, "\"serverInfo\"", 512)) {
-		bpf_send_signal(SIGKILL);
-		action = A_KILLED;
+		action = bpf_send_signal(SIGKILL) ? A_BLOCK_FAILED : A_KILLED;
 		stop = false;
 	}
 	emit(K_WRITE, ftype, action, fd, fd, ubuf, count > (u64)CHUNK * MAX_CHUNKS ? CHUNK * MAX_CHUNKS : (u32)count, stop);

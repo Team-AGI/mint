@@ -4,7 +4,7 @@
 The SYSTEM service runs Watch in a thread. Every quarter second it lists the processes (one NtQuerySystemInformation
 call) and, for each new process of the enrolled account, reads its command line and, for an interpreter, the files
 that command line names. A process that runs an MCP server or client (stdio, SSE, Streamable HTTP, or a model API
-request carrying remote MCP servers) is ended and recorded. It judges what a process runs, not what it sends: a
+request carrying remote MCP servers) is reported with the OS response to the termination request. It judges what a process runs, not what it sends: a
 user-mode service sees neither another process's pipes nor its TLS plaintext, so code with no MCP marker in its name,
 command line or named files (fed on stdin, imported from another module, fetched at run time) is not seen.
 The service's own descendants (the approved local servers it starts) and the kit's own scripts are exempt.
@@ -16,7 +16,7 @@ import binascii
 import ntpath
 import os
 import platform
-import queue
+from urllib.parse import urlsplit
 import re
 import struct
 import sys
@@ -285,10 +285,14 @@ def examine(pid, sid, decide, block):
         if owner(handle) != sid:
             return None
         command = command_line(handle)
-        found = decide(command, image_path(handle), current_directory(handle))
+        image = image_path(handle)
+        found = decide(command, image, current_directory(handle))
         if found:
-            found["process"] = command
-            found["action"] = "blocked" if block and kernel.TerminateProcess(handle, 1) else "observed"
+            # Store the executable only. Command arguments may contain credentials.
+            found["process"] = ntpath.basename(image)
+            found["action"] = "observed"
+            if block:
+                found["action"] = "blocked" if kernel.TerminateProcess(handle, 1) else "block_failed"
         return found
     finally:
         kernel.CloseHandle(handle)
@@ -298,11 +302,11 @@ class Watch:
     def __init__(self, sid, programs, markers, harness, post, block=True, root=None):
         self.sid, self.programs, self.markers, self.harness, self.post, self.block = sid, programs, markers, harness, post, block
         self.root = os.getpid() if root is None else root
-        self.seen, self.recorded, self.events = set(), {}, queue.Queue()
+        self.seen, self.recorded = set(), {}
         self.beat, self.full, self.pids = 0.0, 0.0, None
 
     def alive(self):
-        return time.monotonic() - self.beat < 5
+        return self.beat > 0 and time.monotonic() - self.beat < 5
 
     def decide(self, command, image, cwd):
         return verdict(command, image, cwd, self.markers, self.harness, self.programs)
@@ -314,47 +318,41 @@ class Watch:
         if pids == self.pids and time.monotonic() - self.full < 2:
             self.beat = time.monotonic()
             return
-        self.pids, self.full = pids, time.monotonic()
         table = processes()
         self.seen &= {(pid, row[1]) for pid, row in table.items()}
         for pid, (ppid, created, _) in table.items():
             if (pid, created) in self.seen:
                 continue
+            if pid > 4 and not descends(pid, table, self.root):
+                found = examine(pid, self.sid, self.decide, self.block)
+                if found:
+                    self.record(pid, created, found, table.get(ppid, (0, 0, ""))[2])
             self.seen.add((pid, created))
-            if pid <= 4 or descends(pid, table, self.root):
-                continue
-            found = examine(pid, self.sid, self.decide, self.block)
-            if found:
-                self.record(pid, created, found, table.get(ppid, (0, 0, ""))[2])
-        self.beat = time.monotonic()
+        self.pids, self.full = pids, time.monotonic()
+        self.beat = self.full
 
     def record(self, pid, created, found, parent):
-        key, now = (found["process"][:160], found["action"]), time.time()
-        if now - self.recorded.get(key, 0) < 60:
-            return  # a client restarting a refused server every second is one record a minute
+        target = found["target"]
+        if "://" in target:
+            try:
+                target = urlsplit(target).hostname or ""
+            except ValueError:
+                target = ""
+        else:
+            target = ntpath.basename(target)
+        key = (found["process"], found["transport"], target, found["action"])
+        now = time.monotonic()
+        if key in self.recorded and now - self.recorded[key] < 60:
+            return
         self.recorded = {k: v for k, v in self.recorded.items() if now - v < 60}
         self.recorded[key] = now
-        details = {"transport": found["transport"], "target": found["target"][:160], "process": found["process"][:160],
+        details = {"transport": found["transport"], "target": target[:160], "process": found["process"][:160],
                    "parent": parent[:160], "evidence": found["evidence"], "action": found["action"], "policy_id": POLICY}
-        self.events.put({"event_id": f"ww:{pid}:{created}:{found['action']}", "observed_at": datetime.now(timezone.utc).isoformat(),
-                         "kind": "mcp-intercepted", "details": {k: v for k, v in details.items() if v},
-                         "denial_class": "blocked_attempt" if found["action"] == "blocked" else "unknown"})
-
-    def deliver(self):
-        # ponytail: held in memory until the Gateway takes them; a restart of the service drops what was not sent.
-        while True:
-            batch = [self.events.get()]
-            while not self.events.empty() and len(batch) < 100:
-                batch.append(self.events.get_nowait())
-            while True:
-                try:
-                    self.post(batch)
-                    break
-                except Exception:  # the Gateway is unreachable: try the same batch again
-                    time.sleep(10)
+        self.post([{"event_id": f"ww:{pid}:{created}:{found['action']}", "observed_at": datetime.now(timezone.utc).isoformat(),
+                   "kind": "mcp-intercepted", "details": {k: v for k, v in details.items() if v},
+                   "denial_class": "blocked_attempt" if found["action"] == "blocked" else "unknown"}])
 
     def run(self):
-        threading.Thread(target=self.deliver, daemon=True).start()
         while True:
             try:
                 self.scan()

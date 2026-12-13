@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import base64
 import glob
+import hashlib
 import importlib.util
 import json
 import os
@@ -26,7 +27,7 @@ from urllib.parse import urlsplit
 
 K_WRITE, K_SSL_WRITE, K_SSL_READ, K_EXEC, K_SIGNAL, K_SNI = 1, 2, 3, 4, 5, 6
 F_PIPE, F_SOCK = 1, 2
-A_STOPPED, A_KILLED = 1, 2
+A_STOPPED, A_KILLED, A_BLOCK_FAILED = 1, 2, 3
 CAP = 8192 * 32
 POLICY = "POL-R-01"  # Gateway는 승인 목록의 서버만 연결한다.
 MCP_METHODS = {"initialize", "notifications/initialized", "tools/list", "tools/call", "resources/list",
@@ -132,10 +133,11 @@ def llm_mcp(body: str) -> list | None:
         value = None
     if isinstance(value, dict):
         urls = []
-        for server in value.get("mcp_servers") or []:
+        servers, tools = value.get("mcp_servers"), value.get("tools")
+        for server in servers if isinstance(servers, list) else ():
             if isinstance(server, dict):
                 urls.append(str(server.get("url", "")))
-        for tool in value.get("tools") or []:
+        for tool in tools if isinstance(tools, list) else ():
             if isinstance(tool, dict) and tool.get("type") == "mcp":
                 urls.append(str(tool.get("server_url", "")))
         return urls or None
@@ -306,7 +308,7 @@ class Watch:
         self.attached: set[str] = set()
 
     def start(self):
-        homes = sorted({str(Path(p).parent.parent) for p in glob.glob("/home/*/.")} | set(self.args.home))
+        homes = sorted({str(Path(p)) for p in glob.glob("/home/*/.")} | set(self.args.home))
         targets = self.args.ssl or ssl_targets(homes)
         command = [str(self.args.sensor), "--uid", str(self.args.uid)]
         command += ["--enforce"] if self.enforce else []
@@ -373,18 +375,31 @@ class Watch:
             pass
         self.command(f"released {pid}")
 
-    def block(self, pid: int, target: str):
-        self.pending.pop(pid, None)
+    @staticmethod
+    def notice(pid: int, target: str):
+        # Never truncate redirected stderr or stall the sensor on a full pipe.
         try:
-            with open(f"/proc/{pid}/fd/2", "w", encoding="utf-8") as err:
-                err.write(NOTICE.format(target=target or "MCP", policy=POLICY))
+            fd = os.open(f"/proc/{pid}/fd/2", os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK | os.O_APPEND)
+            try:
+                if os.isatty(fd):
+                    os.write(fd, NOTICE.format(target=target or "MCP", policy=POLICY).encode())
+            finally:
+                os.close(fd)
         except OSError:
             pass
+
+    def block(self, pid: int, target: str) -> bool:
+        self.notice(pid, target)
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
-            pass
+            # Do not leave a process suspended if enforcement failed.
+            if pid in self.pending:
+                self.resume(pid)
+            return False
+        self.pending.pop(pid, None)
         self.command(f"released {pid}")
+        return True
 
     def record(self, event: dict, found: dict, action: str):
         key = (event["t"], found["transport"], found["method"], found.get("tool", ""), action)
@@ -454,17 +469,17 @@ class Watch:
                 self.resume(tgid)
             return
         if found["transport"] == "stdio":
+            if event["a"] == A_BLOCK_FAILED:
+                found["target"] = self.procs.describe(tgid)
+                self.record(event, found, "block_failed")
+                return
             if event["a"] == A_KILLED:
                 found["target"] = self.procs.describe(tgid)
                 self.record(event, found, "blocked")
                 peer = event["pp"]
                 if peer > 1:
                     found_target = found["target"] or "MCP 서버"
-                    try:
-                        with open(f"/proc/{peer}/fd/2", "w", encoding="utf-8") as err:
-                            err.write(NOTICE.format(target=found_target, policy=POLICY))
-                    except OSError:
-                        pass
+                    self.notice(peer, found_target)
                 return
             if found["role"] == "client" and found["method"] in ("initialize", "tools/call"):
                 peer = pipe_peer(tgid, event["fd"])
@@ -472,7 +487,7 @@ class Watch:
                     return
                 found["target"] = self.procs.describe(peer)
                 # The client's write proves an attempt. Only the kernel
-                # receipt handled above confirms termination of a server.
+                # receipt above confirms acceptance of the termination request.
                 self.record(event, found, "observed")
             elif found["role"] == "server" and not self.enforce:
                 found["target"] = self.procs.describe(tgid)
@@ -484,8 +499,8 @@ class Watch:
                 self.resume(tgid)
             return
         if self.enforce:
-            self.record(event, found, "blocked")
-            self.block(tgid, target)
+            accepted = self.block(tgid, target)
+            self.record(event, found, "blocked" if accepted else "block_failed")
         else:
             self.record(event, found, "observed")
             if stopped:
@@ -532,8 +547,6 @@ class Reporter:
 
     def __init__(self, config: Path | None):
         self.agent = None
-        self.queue: list = []
-        self.lock = threading.Lock()
         self.boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip() if Path("/proc/sys/kernel/random/boot_id").exists() else "boot"
         self.count = 0
         if config:
@@ -544,9 +557,12 @@ class Reporter:
                 time.sleep(1)
             self.agent = load_module("agent", HERE / "agent.py")
             buffer_module = load_module("offline_buffer", HERE / "offline_buffer.py")
-            self.buffer = buffer_module.EventBuffer(config.with_suffix(".kernel-buffer.jsonl"))
-            self.flush_buffer = buffer_module.flush
-            threading.Thread(target=self.loop, daemon=True).start()
+            self.outbox = buffer_module.WatchOutbox(
+                config.with_name("kernel-" + hashlib.sha256(self.agent.endpoint_id().encode()).hexdigest()[:16] + ".jsonl"),
+                lambda events: self.agent.call("POST", "/api/endpoint/os-events",
+                                               {"endpoint_id": self.agent.endpoint_id(), "events": events}),
+                lambda error: print(json.dumps({"kernel_watch": "report_failed", "error": error}), flush=True))
+            threading.Thread(target=self.outbox.run, daemon=True).start()
 
     def __call__(self, details: dict, event: dict, kind: str = "mcp-intercepted"):
         details = {k: v for k, v in details.items() if v not in ("", None)}
@@ -556,23 +572,13 @@ class Reporter:
                  "denial_class": "blocked_attempt" if details.get("action") == "blocked" else "unknown"}
         print(json.dumps({"kernel_watch": "event", **found}, ensure_ascii=False), flush=True)
         if self.agent:
-            raw = json.dumps({k: event[k] for k in ("k", "t", "tid", "pp", "u", "c", "len", "a")}, sort_keys=True)
-            sealed = self.agent.seal_os_event(found, raw, "ebpf-kwatch", ["shape_only", "argv_basename"])
-            with self.lock:
-                self.queue.append(sealed)
-
-    def loop(self):
-        while True:
-            time.sleep(5)
-            with self.lock:
-                batch, self.queue = self.queue[:200], self.queue[200:]
-            try:
-                if batch:
-                    self.buffer.enqueue(batch)
-                self.flush_buffer(self.buffer, lambda events: self.agent.call(
-                    "POST", "/api/endpoint/os-events", {"endpoint_id": self.agent.endpoint_id(), "events": events}))
-            except Exception as exc:  # 보고 실패는 감시를 멈추지 않는다
-                print(json.dumps({"kernel_watch": "report_failed", "error": type(exc).__name__}), flush=True)
+            # Restart reports originate here, not in the kernel, so they do
+            # not contain a trace record. The event id separates independent
+            # observations that happen to have identical packet lengths.
+            raw = {k: event[k] for k in ("k", "t", "tid", "pp", "u", "c", "len", "a") if k in event}
+            raw["event_id"] = found["event_id"]
+            self.outbox.put(self.agent.seal_os_event(
+                found, json.dumps(raw, sort_keys=True), "ebpf-kwatch", ["shape_only", "argv_basename"]))
 
 
 RUN = Path("/run")
@@ -661,18 +667,18 @@ def main() -> int:
     except (OSError, ValueError):
         pass
     state_file.write_text(json.dumps({"pid": os.getpid(), "clean": False}))
-    if previous and not previous.get("clean"):
+    if isinstance(previous, dict) and previous and not previous.get("clean"):
         # 앞선 감시가 정상 종료 없이 끝났다(강제 종료·전원 차단). 기록으로 남긴다.
         reporter({"transport": "signal", "method": "restart", "process": "kernel_watch", "action": "restarted",
                   "uid": 0}, {"t": previous.get("pid", 0), "tid": 0}, kind="kill-attempt")
     watch = Watch(args, reporter)
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: watch.sensor and watch.sensor.terminate())
-    watch.start()
+    sensor_pid = watch.start()
     # 관리 서비스의 점검(kernel_watch)이 읽는다: 센서가 붙은 뒤에만 ready.
-    state_file.write_text(json.dumps({"pid": os.getpid(), "clean": False, "ready": True}))
+    state_file.write_text(json.dumps({"pid": os.getpid(), "sensor_pid": sensor_pid, "clean": False, "ready": True}))
     code = watch.run()
-    state_file.write_text(json.dumps({"pid": os.getpid(), "clean": True}))
+    state_file.write_text(json.dumps({"pid": os.getpid(), "clean": code == 0}))
     return code
 
 

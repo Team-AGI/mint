@@ -7,7 +7,7 @@ const { makeTranslator } = await import("../gateway/app/agent_static/i18n.mjs");
 const { EN } = await import("../gateway/app/agent_static/i18n-en.mjs");
 
 const dir = new URL("../gateway/app/agent_static/", import.meta.url);
-const source = readFileSync(new URL("console.js", dir), "utf8");
+const source = readFileSync(new URL("console.js", dir), "utf8").replace(/\r\n/g, "\n");
 const translate = makeTranslator(EN).translate;
 const HANGUL = /[가-힣]/;
 
@@ -125,4 +125,15 @@ test("the console logo uses black on light surfaces and retains dark mode contra
   assert.match(css, /--logo-ink:#111;/);
   assert.match(css, /\[data-theme="dark"\][^{]*\{[^}]*--logo-ink:#ecf2f8;/);
   assert.match(css, /\.app-title \.logo\{[^}]*color:var\(--logo-ink\)/);
+});
+
+test("endpoint audit distinguishes observed activity, OS receipt and rejected requests", () => {
+  const body = source.slice(source.indexOf("function osEventTone("), source.indexOf("function osEventTarget("));
+  const { osEventKind, osEventResult } = new Function(body + "\nreturn { osEventKind, osEventResult };")();
+  for (const [action, label] of [["observed", "MCP 활동 관측"], ["blocked", "MCP 종료 요청 수락"], ["block_failed", "MCP 차단 요청 실패"]]) {
+    assert.equal(osEventKind({ kind: "mcp-intercepted", details: { action } }), label);
+    assert.doesNotMatch(translate(label), HANGUL);
+    assert.doesNotMatch(translate(osEventResult(action)), HANGUL);
+  }
+  assert.equal(osEventKind({ kind: "kill-attempt", details: { method: "restart" } }), "감시 재시작");
 });

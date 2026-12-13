@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -214,6 +216,59 @@ class EventBuffer:
         meta.pop("drop_uid", None)
         meta.pop("drop_reason", None)
         self._save_meta(meta)
+
+
+class WatchOutbox:
+    """One durable producer and one sender per managed PC sensor."""
+
+    def __init__(self, path, send, report_error):
+        self.buffer = EventBuffer(path)
+        self.send = send
+        self._report = report_error
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.wake.set()  # Deliver unsent records even if no new observations arrive.
+
+    def report_error(self, reason):
+        try:
+            self._report(reason)
+        except OSError:
+            pass  # Log storage may fail along with the queue.
+
+    def put(self, event):
+        try:
+            with self.lock:
+                self.buffer.enqueue([event])
+        except (OSError, ValueError, BufferFull) as exc:
+            self.report_error(type(exc).__name__)
+        finally:
+            self.wake.set()
+
+    def drain(self):
+        while True:
+            with self.lock:
+                if not self.buffer.path.exists():
+                    return
+                batch = [row["event"] for row in self.buffer.pending()[:100]]
+            if not batch:
+                return
+            # No file lock while the appliance is unreachable. A duplicate
+            # after a lost acknowledgement also counts as received.
+            reply = self.send(batch)
+            if not isinstance(reply, dict) or type(reply.get("received")) is not int or reply["received"] != len(batch):
+                raise ValueError("incomplete OS event acknowledgement")
+            with self.lock:
+                self.buffer.acknowledge(batch)
+
+    def run(self):
+        while self.wake.wait():
+            self.wake.clear()
+            try:
+                self.drain()
+            except Exception as exc:
+                self.report_error(type(exc).__name__)
+                time.sleep(10)
+                self.wake.set()
 
 
 def flush(buffer: EventBuffer, send, *, batch_size: int = 100) -> int:

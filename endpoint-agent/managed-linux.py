@@ -338,8 +338,15 @@ def kernel_watch_alive(uid, wait=10):
     for attempt in range(wait + 1):
         try:
             state = json.loads(Path(f"/run/mint-kwatch-{uid}.state").read_text())
-            if state.get("ready") and b"kernel_watch.py" in Path(f"/proc/{int(state['pid'])}/cmdline").read_bytes():
-                return True
+            if isinstance(state, dict) and state.get("ready"):
+                pid = int(state["pid"])
+                if b"kernel_watch.py" in Path(f"/proc/{pid}/cmdline").read_bytes():
+                    if "sensor_pid" not in state:  # Rolling upgrade from a controller without child status.
+                        return True
+                    child = Path(f"/proc/{int(state['sensor_pid'])}")
+                    status = dict(line.split(":", 1) for line in (child / "status").read_text().splitlines() if ":" in line)
+                    if int(status["PPid"]) == pid and (child / "exe").resolve(strict=True) == KWATCH:
+                        return True
         except (OSError, ValueError, KeyError, TypeError):
             pass
         if attempt < wait:
