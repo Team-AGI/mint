@@ -13,6 +13,8 @@ MCP 도입부터 폐기까지의 보안 정책 90개를 OPA/Rego 판정 코드�
 
 ## 게이트웨이와의 관계
 
+배포 게이트웨이의 정책을 수정하거나 교체하는 방법은 [조직별 실행 정책](ORGANIZATION.md)에 있습니다.
+
 이 패키지는 MINT 게이트웨이의 실행 판정 경로에 연결되어 있지 않습니다.
 
 - 게이트웨이는 `deploy/compose.yaml`의 `opa` 서비스에 `full_stack_lab/opa/`를 마운트하고, `mcp.authz` 패키지의 `decision` 규칙(`/v1/data/mcp/authz/decision`)에 질의합니다.

@@ -275,14 +275,16 @@ async def self_test(opa_url):
         # The normal public read of the PAC15 replay corpus, kept beside this module: the corpus is not shipped.
         baseline = json.loads((Path(__file__).with_name("self_test_baseline.json")).read_text(encoding="utf-8"))
         async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
+            organization_policy = os.getenv("MINT_ORGANIZATION_POLICY") == "1"
             for case in self_test_cases(baseline):
                 response = await client.post(opa_url, json={"input": case["input"]})
                 response.raise_for_status()
                 actual = response.json().get("result")
+                expected = {} if organization_policy else case["expected"]
                 passed = (POLICY_RESULT.is_valid(actual)
-                          and all(actual.get(k) == v for k, v in case["expected"].items()))
+                          and all(actual.get(k) == v for k, v in expected.items()))
                 alert = None
-                if passed and case["name"] != "normal":
+                if passed and not organization_policy and case["name"] != "normal":
                     origin_id = str(uuid.uuid4())
                     if case["name"] == "new-tool":
                         alert = await catalog_alerts("synthetic", [{"type": "tool-set-drift", "added": ["synthetic-tool"]}], origin_id, True)
@@ -291,7 +293,7 @@ async def self_test(opa_url):
                         if kind:
                             alert = await emit_alert(kind, "self-test", origin_id, {"policy_hash": digest, "case": case["name"]}, True)
                     passed = bool(alert and alert["synthetic"])
-                results.append({"case": case["name"], "synthetic": True, "expected": case["expected"],
+                results.append({"case": case["name"], "synthetic": True, "expected": expected,
                                 "actual": actual, "alert_id": alert["id"] if alert else None, "passed": passed})
         after = await release.policy_info(opa_url)
         if info != after:

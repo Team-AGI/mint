@@ -53,6 +53,14 @@ def build_info() -> dict:
 # Compare all PAC/routing modules and policy data. Reviewed capability scopes have a
 # separate hash because they are enforced by the Gateway adapter, not OPA data documents.
 POLICY_DATA_FILES = ('data.json', 'policy_ledger.json', 'residency.json')
+POLICY_MODULE_FILES = ('policy.rego', 'pac15.rego', 'decision.rego')
+
+
+def policy_module_files(root: Path) -> tuple[str, ...]:
+    present = {path.name for path in root.glob("*.rego")}
+    return tuple(name for name in POLICY_MODULE_FILES if name in present) + tuple(
+        sorted(present.difference(POLICY_MODULE_FILES))
+    )
 
 
 def _canonical(value) -> str:
@@ -89,9 +97,10 @@ async def _query_opa(opa_url: str, modules: tuple[str, ...], document_keys: tupl
     result = {'loaded_sha256': None, 'loaded_data_sha256': None}
     response = await client.get(base + '/v1/policies', timeout=3)
     response.raise_for_status()
-    rules = {p['id'].rsplit('/', 1)[-1]: p['raw'] for p in response.json()['result']
-             if p['id'].rsplit('/', 1)[-1] in modules}
-    if set(rules) == set(modules):
+    rows = [(p['id'].rsplit('/', 1)[-1], p['raw']) for p in response.json()['result']]
+    policy_rows = [(name, raw) for name, raw in rows if name != 'opa-log-mask.rego']
+    rules = dict(policy_rows)
+    if len(policy_rows) == len(modules) and set(rules) == set(modules):
         result['loaded_sha256'] = _canonical({name: hashlib.sha256(rules[name].encode()).hexdigest() for name in modules})
     loaded = {}
     for key in document_keys:
@@ -109,12 +118,13 @@ async def policy_info(opa_url: str, *, cached: bool = False) -> dict:
     # policy and must see the change at once, and must not trust (mtime, size) to detect edits.
     read = _cached if cached else (lambda path, loader: loader(path))
     root = Path('/policy')
-    modules = ('policy.rego', 'pac15.rego', 'decision.rego')
+    modules = policy_module_files(root)
     expected = _canonical({name: read(root / name, lambda p: hashlib.sha256(p.read_bytes()).hexdigest())
                            for name in modules})
     documents: dict = {}
     for name in POLICY_DATA_FILES:
-        documents.update(read(root / name, lambda p: json.loads(p.read_text(encoding='utf-8'))))
+        if (root / name).is_file():
+            documents.update(read(root / name, lambda p: json.loads(p.read_text(encoding='utf-8'))))
     result = {'expected_sha256': expected, 'loaded_sha256': None,
               'expected_data_sha256': _canonical(documents), 'loaded_data_sha256': None,
               'rules_match': False, 'data_match': False, 'matches': False}

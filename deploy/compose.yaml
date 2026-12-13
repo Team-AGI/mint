@@ -28,6 +28,7 @@ x-gateway-env: &gateway-env
   DB_ADMIN_POOL_MAX: ${DB_ADMIN_POOL_MAX:-3}
   DB_ADMIN_STATEMENT_TIMEOUT_MS: ${DB_ADMIN_STATEMENT_TIMEOUT_MS:-10000}
   OPA_URL: http://opa:8181/v1/data/mcp/authz/decision
+  MINT_ORGANIZATION_POLICY: ${MINT_POLICY_DIR:+1}
   MCP_FIELD_MODE: "1"
   REGISTRY_DIR: /registry-field
   REGISTRY_RUNTIME_DIR: /registry-runtime
@@ -105,12 +106,12 @@ services:
     restart: unless-stopped
     command: [run, --server, --addr=0.0.0.0:8181, --set=decision_logs.console=true, --log-level=info, /policy, /opa-log-mask.rego]
     healthcheck:
-      test: ["CMD", "/opa", "eval", "1"]
+      test: ["CMD", "/opa", "eval", "--fail", "--format=discard", 'http.send({"method":"get","url":"http://127.0.0.1:8181/health","timeout":"1s"}).status_code == 200']
       interval: 3s
       timeout: 3s
       retries: 20
     volumes:
-      - ../full_stack_lab/opa:/policy:ro
+      - ${MINT_POLICY_DIR:-../full_stack_lab/opa}:/policy:ro
       - ./opa-log-mask.rego:/opa-log-mask.rego:ro
     networks: [policy]
 
@@ -150,7 +151,7 @@ services:
       presidio-anonymizer: {condition: service_healthy}
       jaeger: {condition: service_started}
     volumes:
-      - ../full_stack_lab/opa:/policy:ro
+      - ${MINT_POLICY_DIR:-../full_stack_lab/opa}:/policy:ro
       - ../full_stack_lab/registry/field:/registry-field:ro
       - ../endpoint-agent:/endpoint-kit:ro
       - intake_reports:/intake-reports:ro

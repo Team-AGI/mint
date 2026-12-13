@@ -1,0 +1,16 @@
+{
+  "policy_set": {
+    "id": "ORG-POLICY",
+    "name": "조직 실행 정책",
+    "version": "1"
+  },
+  "policy_ledger": {
+    "ORG-DEFAULT-001": {
+      "name": "조직 실행 정책의 기본 차단",
+      "version": "1",
+      "status": "운영",
+      "priority": 10,
+      "environments": ["dev", "stage", "prod"]
+    }
+  }
+}

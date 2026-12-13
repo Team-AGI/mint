@@ -32,6 +32,7 @@ from referencing import Registry
 from . import classify, connections, consent, db, dispatch, disposal, endpoint_plane, local_jobs, ops_response, pac, poisoning, privacy, registry, retention, risk_tier, secret_scan, supplier_assurance, upstream, user_credentials, user_suspend
 from .destination import DestinationBlocked, _endpoint_host, registration_endpoint, transport_secure
 from .outcomes import outcome_axes
+from .release import POLICY_DATA_FILES, POLICY_MODULE_FILES, policy_module_files
 from . import audit_minimize, baseline, call_replay, file_scope, flow_fingerprint, high_impact, output_contract, requester_acl, residency, selective, self_confirm, tool_sunset, transfer_controls, volume
 from . import exceptions as policy_exceptions
 from .contract import (  # re-exported: older callers import these from core
@@ -49,7 +50,7 @@ GATEWAY_ENVIRONMENT = os.getenv("GATEWAY_ENVIRONMENT", "prod")
 REPORT_DIR = Path(os.getenv("REPORT_DIR", "/reports"))
 POLICY_PATH = Path(os.getenv("POLICY_PATH", "/policy/policy.rego"))
 # What OPA serves from /policy, including the integrated PAC pack and its decision contract.
-POLICY_BUNDLE = ("policy.rego", "pac15.rego", "decision.rego", "data.json", "policy_ledger.json", "residency.json")
+POLICY_BUNDLE = POLICY_MODULE_FILES + POLICY_DATA_FILES
 APPROVAL_TTL_MINUTES = 10
 # How long an approved call stays usable. 0 = one use, valid for APPROVAL_ONE_USE_MINUTES.
 APPROVAL_WINDOWS = (0, 10, 30)
@@ -566,7 +567,8 @@ async def bootstrap() -> None:
     from . import tunable_settings  # imports core
     await tunable_settings.load()
     if POLICY_PATH.exists():
-        files = [path for path in (POLICY_PATH.parent / name for name in POLICY_BUNDLE) if path.exists()]
+        names = policy_module_files(POLICY_PATH.parent) + POLICY_DATA_FILES
+        files = [path for path in (POLICY_PATH.parent / name for name in names) if path.exists()]
         bundle = hashlib.sha256()
         for path in files:
             bundle.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")

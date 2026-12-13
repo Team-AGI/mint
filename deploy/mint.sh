@@ -25,6 +25,7 @@ usage() {
 ./mint.sh uninstall [--yes] [--no-backup]     서버에서 제거(백업 → 컨테이너·볼륨·이미지·cron 삭제, 저장소·백업은 남김)
 ./mint.sh heal                               재부팅 뒤 포트를 못 연 앞단 복구(up이 cron에 1분 주기로 등록)
 ./mint.sh compose <인자…>                    같은 설정으로 docker compose 실행
+./policy.sh check | apply [--mode default|overlay|replace] [--source 디렉터리]
 EOF
 }
 
@@ -46,6 +47,11 @@ env_set() {
 # 판본은 저장소 최상위 VERSION 하나에서 온다. 이미지 태그와 /api/health의 build.revision이 같은 값을 보인다.
 load_env() {
   [[ -f .env ]] || die ".env가 없습니다. ./mint.sh install을 먼저 실행하세요."
+  if [[ ! -v MINT_POLICY_DIR && -f policy-runtime/active ]]; then
+    local selected; read -r selected < policy-runtime/active
+    [[ "$selected" =~ ^[a-f0-9]{64}$ && -d "policy-runtime/$selected" ]] || die "조직 정책 적용본을 찾을 수 없습니다."
+    export MINT_POLICY_DIR="$DEPLOY_DIR/policy-runtime/$selected"
+  fi
   MINT_VERSION="$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
   [[ "$MINT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "VERSION 형식이 잘못됐습니다: $MINT_VERSION"
   local commit; commit="$(git -C "$REPO_DIR" rev-parse --short=12 HEAD 2>/dev/null || true)"
@@ -354,12 +360,19 @@ backup() {
   # 폐기 목록·내부 Git은 DB와 같은 시점이어야 하므로 쓰는 서비스를 잠시 멈추고 묶는다.
   dc stop gateway agent-service corp-git >/dev/null
   # 묶기에 실패해도 멈춘 서비스는 다시 켠 뒤에 멈춘다.
-  local v failed=0; for v in "${VOLUMES[@]}"; do volume_tar save "$v" "$dir" || failed=1; done
+  local v f failed=0; for v in "${VOLUMES[@]}"; do volume_tar save "$v" "$dir" || failed=1; done
   dc start corp-git gateway agent-service >/dev/null
   [[ $failed == 0 ]] || die "볼륨 백업에 실패했습니다: $dir"
   (umask 077; cp .env "$dir/env"; printf '%s\n' "$MCP_BUILD_REVISION" > "$dir/VERSION")
+  if [[ -n "${MINT_POLICY_DIR:-}" ]]; then
+    mkdir -p "$dir/opa-policy"
+    cp -- "$MINT_POLICY_DIR"/*.rego "$dir/opa-policy/"
+    for f in data.json policy_ledger.json residency.json; do
+      [[ ! -f "$MINT_POLICY_DIR/$f" ]] || cp -- "$MINT_POLICY_DIR/$f" "$dir/opa-policy/"
+    done
+  fi
   # LiteLLM 매핑·CA는 함께 둔다. 관리 키는 비밀 저장소가 정본이라 복구 뒤 rotate-key로 다시 넣는다.
-  local f; for f in bindings.json ca.pem; do [[ ! -f "litellm/$f" ]] || cp "litellm/$f" "$dir/litellm-$f"; done
+  for f in bindings.json ca.pem; do [[ ! -f "litellm/$f" ]] || cp "litellm/$f" "$dir/litellm-$f"; done
   echo "완료. env 파일에 서명·암호화 키가 있습니다 — 백업 디렉터리를 서버 밖 안전한 곳에 보관하세요."
 }
 
@@ -376,6 +389,10 @@ restore() {
     done
   else
     (umask 077; cp "$dir/env" .env)
+  fi
+  if [[ -d "$dir/opa-policy" ]]; then
+    python3 "$DEPLOY_DIR/policy_source.py" restore --mode replace --source "$dir/opa-policy"
+    unset MINT_POLICY_DIR
   fi
   load_env
   prepare_dirs

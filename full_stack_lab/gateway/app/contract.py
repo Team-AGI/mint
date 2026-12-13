@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -15,29 +16,9 @@ from jsonschema import Draft202012Validator
 
 # OPA is a trust boundary too. Only policy fields may enter the execution event;
 # a malformed result must never become Allow through monitor mode.
-POLICY_RESULT = Draft202012Validator({
-    "type": "object", "additionalProperties": False,
-    "required": ["decision", "policy_id", "reason", "restrictions"],
-    "properties": {
-        "decision": {"enum": ["Allow", "Alert", "Restrict", "Approval", "Block"]},
-        "policy_id": {"type": "string", "minLength": 1},
-        "reason": {"type": "string", "minLength": 1},
-        "restrictions": {
-            "type": "object", "additionalProperties": False,
-            "properties": {"max_chars": {"type": "integer", "minimum": 0, "maximum": 100000},
-                           "journal_bcc": {"type": "string", "pattern": "^[^@\\s]+@[^@\\s]+$"}},
-        },
-        **{key: {"type": "string"} for key in (
-            "policy_name", "policy_version", "policy_status", "policy_set_version", "environment")},
-        **{key: {"type": "array", "items": {"type": "string"}} for key in (
-            "risk_ids", "control_ids", "requirement_ids", "obligations")},
-        "priority": {"type": ["integer", "null"]},
-        "conditions": {"type": "object"},
-        "exception": {"type": ["object", "null"], "required": ["id"],
-                      "properties": {"id": {"type": "string", "minLength": 1}}},
-        "conflicts": {"type": "array", "items": {"type": "object"}},
-    },
-})
+POLICY_RESULT = Draft202012Validator(json.loads(
+    Path(__file__).with_name("policy_result_schema.json").read_text(encoding="utf-8")
+))
 
 
 def canonical_hash(value: Any) -> str:
