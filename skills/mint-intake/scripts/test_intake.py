@@ -111,6 +111,27 @@ class StandaloneIntakeTest(IntakeTest, unittest.TestCase):
         self.assertEqual(intake.target_name("https://github.com/example/repo/tree/main/src/doc"),
                          "github.com/example/repo/src/doc")
 
+    def test_current_approved_revision_is_success_without_a_new_request(self):
+        self.cli = fake_cli(self.root, self.list_args, "이미 최신 승인 판을 쓰고 있습니다.")
+        address = "https://github.com/example/repo"
+        code, reply, error = self.submit(address=address)
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(reply, {"name": "github.com/example/repo",
+                                 "state": "최신 승인 판 사용 중", "next": "mint servers"})
+        self.assertEqual(self.calls(), [
+            self.list_args,
+            ["request", "github.com/example/repo", "--source=" + address, "--purpose=" + self.purpose],
+        ])
+
+    def test_revision_review_is_distinct_from_an_unknown_success_message(self):
+        address = "https://github.com/example/repo"
+        self.cli = fake_cli(self.root, self.list_args, "이미 승인된 서버입니다. 새 판 검토를 관리자에게 요청했습니다.")
+        self.assertEqual(self.submit(address=address)[1]["state"], "새 판 검토 안내")
+        self.cli = fake_cli(self.root, self.list_args, "처리 결과를 알 수 없습니다.")
+        code, reply, error = self.submit(address=address)
+        self.assertEqual((code, reply), (1, None))
+        self.assertIn("상태를 조회", error)
+
     def test_existing_request_and_status_are_reads(self):
         row = {"name": "docs.example.com/mcp", "status": "VALIDATION_QUEUED"}
         document = {"requests": [row], "applications": [row]}

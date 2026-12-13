@@ -156,8 +156,11 @@ def submit_request(prefix, name, address, purpose):
         return {"name": name, "state": "기존 신청"}
     if result.startswith("요청함"):
         return {"name": name, "state": "접수"}
-    if result and urlsplit(address).hostname in ("github.com", "www.github.com") and "새 판" in result:
-        return {"name": name, "state": "새 판 검토 안내", "next": "mint requests"}
+    if urlsplit(address).hostname in ("github.com", "www.github.com"):
+        if result == "이미 최신 승인 판을 쓰고 있습니다.":
+            return {"name": name, "state": "최신 승인 판 사용 중", "next": "mint servers"}
+        if "새 판" in result:
+            return {"name": name, "state": "새 판 검토 안내", "next": "mint requests"}
     raise ValueError(UNCONFIRMED)
 
 
