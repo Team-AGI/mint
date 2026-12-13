@@ -7,7 +7,7 @@ import { mergeRows, harnessLabel, DECISIONS, EVIDENCE,
 import { scanSummary, intakeLights, shadowGroups, shadowPcs, seriesRows, impactRows, serverOrder, daysLeft, blockRate, caseDone, caseDue, reportState, endpointCards, endpointRows, filterEndpoints, userCards, topBlocked, peopleStats, userRows } from "./screens.mjs";
 import * as charts from "./charts.mjs";
 import * as motion from "./motion.mjs";
-import { inboxRoute, inboxActions, loadInbox, alertCallsHref } from "./inbox.mjs";
+import { inboxRoute, inboxActions, loadInbox, alertCallsHref, waitText } from "./inbox.mjs";
 import { myRoute } from "./my.mjs";
 import { purposePhrase, koStamp, koInput, koClock, koPeriod, parseKoStamp, baseline, remaining, executionView, nextStep, hostRows, mixParts, alertShort } from "./dash.mjs";
 
@@ -263,7 +263,10 @@ const INTAKE_STATUS = {
 
 const chip = (tone, label) => html`<span class="chip ${tone}">${label}</span>`;
 const sameSite = (u) => { try { const x = new URL(u, location.href); return x.hostname === location.hostname ? x.pathname + x.search + x.hash : u; } catch { return u; } };
-const decisionChip = (d) => chip(...(DECISION[d] || ["", d]));
+const decisionChip = (d) => {
+  const [tone, label] = DECISION[d] || ["", d];
+  return html`<span class="chip verdict ${tone}"><span>판정</span> ${label}</span>`;
+};
 const gradeChip = (g, prefix = "") => (g ? chip(g, `${prefix}${GRADE[g]}`) : chip("outline", "미판정"));
 const REL_STATUS = { ACTIVE: ["outline", "이용 중"], TERMINATED: ["block", "종료"], TERMINATING: ["alert", "종료 중"], SUSPENDED: ["alert", "중지"] };
 const bool = (v, label) => (v ? chip("allow", label) : chip("block", label));
@@ -475,12 +478,13 @@ let routeSeq = 0;
 let current = { page: "", arg: "", query: new URLSearchParams() };
 const badges = { inbox: 0, intake: 0, termination: 0, coverage: 0, consent: 0 };
 
-function userMenu() {
+function userMenu(inNav = false) {
   const items = [
-    viewer.admin && viewer.pages.includes("my") && html`<a href="#/my" data-i18n-ctx="nav">${icon("my")}<span>내 MCP</span>${badges.consent ? html`<span class="count">${badges.consent}</span>` : ""}</a>`,
-    viewer.kit && html`<a href="#" data-i18n-ctx="nav" data-act="pc-kit">${icon("plug")}<span>PC 연결 설정</span></a>`,
-    viewer.git_url && html`<a href="${sameSite(viewer.git_url)}" data-i18n-ctx="nav" target="_blank" rel="noopener">${icon("git")}<span>승인된 MCP 저장소</span><span class="ext" aria-hidden="true">↗</span></a>`,
+    viewer.admin && viewer.pages.includes("my") && html`<a href="#/my" data-i18n-ctx="nav" title="내 MCP" aria-label="내 MCP">${icon("my")}<span>내 MCP</span>${badges.consent ? html`<span class="count">${badges.consent}</span>` : ""}</a>`,
+    viewer.kit && html`<a href="#" data-i18n-ctx="nav" data-act="pc-kit" title="PC 연결 설정" aria-label="PC 연결 설정">${icon("plug")}<span>PC 연결 설정</span></a>`,
+    viewer.git_url && html`<a href="${sameSite(viewer.git_url)}" data-i18n-ctx="nav" target="_blank" rel="noopener" title="승인된 MCP 저장소" aria-label="승인된 MCP 저장소">${icon("git")}<span>승인된 MCP 저장소</span><span class="ext" aria-hidden="true">↗</span></a>`,
   ].filter(Boolean);
+  if (inNav) return html`<div class="mobile-account"><div class="group">${viewer.name} · ${viewer.role_label}</div>${items}</div>`;
   if (!items.length) return html`${viewer.name} · ${viewer.role_label}`;
   return html`<details class="row-menu user-menu"><summary class="btn ghost">${viewer.name} · ${viewer.role_label}</summary>
     <div class="menu" role="menu">${items}</div></details>`;
@@ -494,13 +498,14 @@ function renderNav(active) {
   }
   $("#nav").innerHTML = String(html`${[...groups].map(([group, pages]) => html`${pages.length === 1 && pages[0].label === group ? "" : html`<div class="group" data-i18n-ctx="group">${group}</div>`}${pages.map((p) => html`
     <a href="#/${p.id}" data-i18n-ctx="nav" title="${p.label}" aria-label="${p.label}" ${active === p.id ? raw('aria-current="page"') : ""}>${icon(p.id)}<span>${p.label}</span>
-      ${p.count ? html`<span class="count">${p.count}</span>` : ""}</a>`)}`)}`);
+      ${p.count ? html`<span class="count">${p.count}</span>` : ""}</a>`)}`)}${userMenu(true)}`);
   const identity = $("#app-identity");
   if (identity) identity.innerHTML = String(userMenu());
 }
 
 function setNavCollapsed(closed) {
   document.documentElement.classList.toggle("nav-collapsed", closed);
+  $("#view").inert = !closed && matchMedia("(max-width: 900px)").matches;
   const button = document.querySelector('[data-act="sidebar"]');
   button.setAttribute("aria-expanded", String(!closed));
   button.setAttribute("aria-label", closed ? "메뉴 펼치기" : "메뉴 접기");
@@ -691,6 +696,8 @@ async function route() {
     const out = await ROUTES[id](at.arg, at.query.get("t") || "", at.query);
     if (seq !== routeSeq) return;
     view.innerHTML = String(out.html ?? out) + String(out.dock ?? "");
+    const activeTab = $(".tabs [aria-selected=true]", view);
+    if (activeTab) activeTab.parentElement.scrollLeft = activeTab.offsetLeft - activeTab.parentElement.offsetLeft;
     applyWidths(view);
     mountPageBasis(view, id, at.query.get("t") || "");
     if (id === "intake") intakeRendered = String(out.html);
@@ -2483,15 +2490,14 @@ async function showEndpoint(id) {
 
 function intakeStatus(form, message, field = null) {
   const status = form.querySelector("[data-intake-status]");
-  status.textContent = message;
   status.setAttribute("role", field ? "alert" : "status");
+  status.textContent = field ? "" : message;
   if (field) {
     const input = form.elements.namedItem(field);
     input?.setAttribute?.("aria-invalid", "true");
     const error = form.querySelector(`[data-field-error="${field}"]`);
     if (error) error.textContent = message;
-    const details = error?.closest("details");
-    if (details) details.open = true;
+    else status.textContent = message;
   }
 }
 const GITHUB_REPO = /^https?:\/\/(?:www\.)?github\.com(?:\/|$)/i;
@@ -2527,18 +2533,33 @@ async function refreshIntake() {
   intakeRefreshing = true;
   const seq = routeSeq;
   try {
-    const out = await ROUTES.intake("", parseHash().query.get("t") || "");
-    if (seq !== routeSeq || parseHash().page !== "intake") return;
+    const { query } = parseHash();
+    const out = await ROUTES.intake("", query.get("t") || "", query);
+    if (seq !== routeSeq || parseHash().page !== "intake" || String(query) !== String(parseHash().query)) return;
     const markup = String(out.html);
     if (markup === intakeRendered) return;
     const next = document.createElement("div");
     next.innerHTML = markup;
     const view = $("#view");
+    const focused = document.activeElement;
+    const row = focused.closest("#p-panel-review tr[data-href], #p-panel-list tr[data-href]");
+    const panel = row?.closest("[role=tabpanel]");
+    const filters = next.querySelector(".intake-filters");
+    if (filters) {
+      const link = focused.closest(".intake-filters a");
+      view.querySelector(".intake-filters")?.replaceWith(filters);
+      if (link) (filters.querySelector(`a[href="${CSS.escape(link.getAttribute("href"))}"]`) || filters.querySelector("a"))?.focus({ preventScroll: true });
+    }
     for (const key of ["review", "list", "approved"]) {
       patchIntakePanel(view, next, key);
       const oldCount = view.querySelector(`#p-tab-${key} .n`);
       const newCount = next.querySelector(`#p-tab-${key} .n`);
       if (oldCount && newCount) oldCount.replaceWith(newCount);
+    }
+    if (row) {
+      const updated = view.querySelector(`#${panel.id} tr[data-href="${CSS.escape(row.dataset.href)}"]`);
+      const target = focused === row ? updated : updated?.querySelector("a");
+      (target || view.querySelector(`#${panel.getAttribute("aria-labelledby")}`))?.focus({ preventScroll: true });
     }
     intakeRendered = markup;
   } finally { intakeRefreshing = false; }
@@ -2626,19 +2647,18 @@ function showAvailableMcp(server) {
 
 function intakeNewBody(query, catalog) {
   const pre = { name: query.get("name") || "", purpose: query.get("purpose") || "", source: query.get("source") || "", asked: query.get("asked") || "" };
-  const fromRepo = GITHUB_REPO.test(pre.source.trim());
-  const opt = (value, label, on) => html`<option value="${value}" ${on ? raw("selected") : ""}>${label}</option>`;
-  return html`<div class="stack">
-          ${panel("새 신청", html`<form class="stack form" data-form="intake"><div data-intake-status role="status" aria-live="polite"></div>
-          <label>MCP 주소 또는 GitHub 저장소 주소<input name="source_url" aria-invalid="false" aria-describedby="intake-source_url-error" type="url" required maxlength="500" placeholder="https://…/mcp" value="${pre.source}" /><span id="intake-source_url-error" data-field-error="source_url" role="alert"></span></label>
-          <label>사용 목적<textarea name="purpose" aria-invalid="false" aria-describedby="intake-purpose-error" required minlength="10" maxlength="1000" placeholder="예: 공개 라이브러리 문서를 찾아 코드 작성에 참고">${pre.purpose}</textarea><span id="intake-purpose-error" data-field-error="purpose" role="alert"></span></label>
-          ${pre.asked ? html`<input type="hidden" name="endpoint_request_id" value="${pre.asked}" />` : ""}
-          <details class="intake-options"><summary>추가 설정 <span class="small muted">· 데이터 등급 <span data-intake-data-class>${DATA_CLASS.nonimportant}</span></span></summary><div class="grid c2">
-            <label>서비스 이름<input name="display_name" aria-invalid="false" aria-describedby="intake-display_name-error" minlength="2" maxlength="80" placeholder="주소에서 자동 생성" value="${pre.name}" /><span id="intake-display_name-error" data-field-error="display_name" role="alert"></span></label>
-            <label>데이터 등급<select name="data_class">${Object.entries(DATA_CLASS).map(([value, label]) => opt(value, label, value === "nonimportant"))}</select></label>
-            <label data-intake-transport ${fromRepo ? "" : raw("hidden")}>연결 방식<select name="requested_transport" ${fromRepo ? "" : raw("disabled")}>${Object.entries(TRANSPORT).map(([value, label]) => opt(value, label, value === "stdio"))}</select></label>
-          </div></details>
-          <div class="row-actions"><button class="btn primary" type="submit">신청</button></div></form>`)}
+  return html`<div class="stack intake-entry">
+    ${panel("새 신청", html`<form class="stack form" data-form="intake">
+      <p class="intake-guide">신청하면 MINT가 자동으로 검사하고 관리자에게 심사를 요청합니다.</p>
+      <label for="intake-address">MCP 주소 또는 GitHub 저장소 주소</label>
+      <input id="intake-address" name="source_url" aria-invalid="false" aria-describedby="intake-source_url-error" type="url" required maxlength="500" autocapitalize="none" spellcheck="false" placeholder="https://…/mcp" value="${pre.source}" />
+      <span id="intake-source_url-error" data-field-error="source_url" role="alert"></span>
+      <label for="intake-purpose">사용 목적 <span class="muted small">10~1,000자</span></label>
+      <textarea id="intake-purpose" name="purpose" aria-invalid="false" aria-describedby="intake-purpose-error" required minlength="10" maxlength="1000" placeholder="${t("예: 공개 라이브러리 문서를 찾아 코드 작성에 참고")}">${pre.purpose}</textarea>
+      <span id="intake-purpose-error" data-field-error="purpose" role="alert"></span>
+      ${pre.name.trim().length >= 2 && pre.name.length <= 80 ? html`<input type="hidden" name="display_name" value="${pre.name}" />` : ""}
+      ${pre.asked ? html`<input type="hidden" name="endpoint_request_id" value="${pre.asked}" />` : ""}
+      <div class="row-actions"><button class="btn primary" type="submit">신청</button><div data-intake-status role="status"></div></div></form>`)}
           <details class="panel"><summary>기존 신청 검색</summary><div class="filters"><input class="grow" type="search" data-catalog-search
             aria-label="MCP 이름 또는 저장소 검색" placeholder="MCP 이름 또는 저장소" /></div>
             <div id="catalog-results" aria-live="polite">${catalogResults(catalog || { requests: [], registry: [] })}</div></details></div>`;
@@ -2653,7 +2673,8 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
     viewer.admin ? gw("registry").catch(() => null) : Promise.resolve(null),
     viewer.admin ? gw("provisional/settings").catch(() => null) : Promise.resolve(null)]);
   const waiting = requests.filter((r) => ["HOLD", "VALIDATED", "REMOTE_REVIEWED"].includes(r.status));
-  const waited = (r) => Math.max(0, Math.floor((Date.now() - Date.parse(r.created_at)) / 86400000));
+  const rank = (r) => ({ very_high: 0, high: 1, medium: 2, low: 3 })[r.risk?.tier] ?? 4;
+  waiting.sort((a, b) => rank(a) - rank(b) || Date.parse(a.created_at) - Date.parse(b.created_at));
   const graceIds = new Set(Object.values(reg?.registrations || {}).filter((x) => x?.risk_review?.state === "grace").map((x) => String(x.intake_id)));
   const isHigh = (r) => ["high", "very_high"].includes(r.risk?.tier);
   const filters = {
@@ -2672,18 +2693,19 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
     shownChip("reassess") ? ["reassess", "재평가 필요", countOf("reassess"), "#/intake?t=list&f=reassess"] : null, shownChip("checking") ? ["checking", "검사 중", countOf("checking"), "#/intake?t=list&f=checking"] : null,
     shownChip("rejected") ? ["rejected", "거부됨", countOf("rejected"), "#/intake?t=list&f=rejected"] : null,
     asked.requests.length ? ["endpoint", "엔드포인트 요청", asked.requests.length, "#/overview?t=todo&f=endpoint"] : null], activeChip) : "";
-  const intakeHead = html`${intakeChips}${provisionalLine}`;
+  const intakeHead = viewer.admin ? html`<div class="intake-filters">${intakeChips}${provisionalLine}</div>` : "";
   return {
     html: page({
       head: head(viewer.admin ? "도입 심사" : "도입 신청"),
       kpis: intakeHead,
       active: tabOrder.includes(tab) ? tab : tabOrder[0],
       tabs: [
-        ...(viewer.admin ? [{ key: "review", label: "심사 대기", hot: waiting.length > 0, body: panel("심사 대기", shownWaiting.length ? html`<table class="data"><thead><tr><th>서버</th><th>신청자</th><th>종류</th><th>검사 결과</th><th class="num">대기</th><th></th></tr></thead><tbody>
+        ...(viewer.admin ? [{ key: "review", label: "심사 대기", hot: waiting.length > 0, body: panel("심사 대기", shownWaiting.length ? html`<table class="data intake-review"><thead><tr><th>서버</th><th>신청자</th><th>사용 목적</th><th>검사 결과</th><th class="num">대기</th><th></th></tr></thead><tbody>
           ${shownWaiting.map((r) => html`<tr class="clickable" tabindex="0" data-act="goto" data-href="#/intake/${r.id}"><td><b>${r.display_name}</b>${isHigh(r) ? chip(...RISK_TIER[r.risk.tier]) : ""}${r.risk?.status === "ok" && r.risk.required > 1 ? html`<span class="sub">승인 ${r.risk.approvals}/${r.risk.required}</span>` : ""}</td>
-            <td>${r.submitter_name || r.submitted_by || "—"}</td><td class="small nowrap">${r.intake_kind === "remote-endpoint" ? "원격" : "소스"}</td><td>${intakeLightsView(r)}</td>
-            <td class="num">${waited(r)}일</td>
-            <td class="num"><a class="btn sm" href="#/intake/${r.id}">심사</a></td></tr>`)}</tbody></table>` : html`<div class="idle-state"><p class="empty" role="status">${f ? "조건에 맞는 신청 없음" : "심사 대기 없음"}</p>${requests.length ? html`<a class="btn sm" href="#/intake?t=list">전체 신청 ${requests.length}건 보기</a>` : ""}</div>`, { flush: true }) }] : []),
+            <td>${r.submitter_name || r.submitted_by || "—"}<span class="sub">${r.intake_kind === "remote-endpoint" ? "원격" : "소스"}</span></td>
+            <td class="small">${short(r.purpose || "—", 72)}</td><td>${intakeLightsView(r)}</td>
+            <td class="num nowrap" title="${when(r.created_at)}">${waitText(Date.now() - Date.parse(r.created_at))}</td>
+            <td class="num"><a class="btn sm" href="#/intake/${r.id}">심사</a></td></tr>`)}</tbody></table>` : html`<div class="idle-state"><p class="empty" role="status">${f ? "조건에 맞는 신청 없음" : "처리할 신청이 없습니다."}</p><a class="btn sm" href="#/overview?t=todo&f=review">사후 검토 열기</a>${requests.length ? html`<a class="btn sm" href="#/intake?t=list">전체 신청 ${requests.length}건 보기</a>` : ""}</div>`, { flush: true }) }] : []),
         { key: "list", label: viewer.admin ? "전체 신청" : "내 신청", n: requests.length, body: html`<div class="stack">
           ${panel("신청", html`<table class="data"><thead><tr><th>서버</th><th>상태</th><th>종료 조건</th><th>위험 등급</th><th>신청</th>${viewer.admin ? html`<th></th>` : ""}</tr></thead><tbody>
           ${shown.map((r) => html`<tr ${viewer.admin ? raw(`class="clickable" tabindex="0" data-act="goto" data-href="#/intake/${r.id}"`) : ""}><td><b>${r.display_name}</b>
@@ -2691,7 +2713,7 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
               ${r.endpoint_reapproval_required ? chip("alert", "엔드포인트 실행으로 재승인 필요") : ""}</td>
             <td>${chip(...intakeStatusChip(r))}${basisMini(INTAKE_BASIS[r.status])}
               ${r.provisional?.open && r.provisional.deferred?.length ? html`<span class="sub">정식 승인 뒤 열리는 도구 ${r.provisional.deferred.length}개</span>` : ""}
-              ${r.status === "HOLD" && r.review_note ? html`<span class="sub">${short(r.review_note, 90)}</span>` : ""}</td>
+              ${viewer.admin && r.status === "HOLD" && r.review_note ? html`<span class="sub">${short(r.review_note, 90)}</span>` : ""}</td>
             <td class="small">${exitConclusionChip(r)}</td>
             <td class="small">${riskCell(r)}</td>
             <td class="small nowrap">${when(r.created_at)}</td>
@@ -2704,7 +2726,7 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
     }),
     charts: {},
     after: () => {
-      if (tab === "new") $('[data-form="intake"] [name="display_name"]')?.focus();
+      if (tab === "new") $('[data-form="intake"] [name="source_url"]')?.focus();
       intakeTimer = setInterval(() => {
         if (!document.hidden && parseHash().page === "intake" && parseHash().query.get("t") !== "new"
           && !$("#drawer").classList.contains("open") && !$("#dialog").open && !document.activeElement?.closest?.('[data-list-search="available-mcp"]'))
@@ -2827,6 +2849,7 @@ function intakeProposalView(out) {
   const submitted = r.evidence?.intake_contract;
   const localRun = out.local_execution || p.local_execution || r.local_execution || r.evidence?.local_execution;
   return html`<div class="stack">
+    ${p.blockers.map((b) => html`<div class="note warn" role="alert">${b.message}</div>`)}
     ${submitted?.catalog_hash && p.catalog && submitted.catalog_hash !== p.catalog.catalog_hash ? html`<div class="note warn">신청 후 도구 계약이 바뀌었습니다. 범위 탭에서 신청 당시 도구와 현재 승인 범위를 확인할 수 있습니다.</div>` : ""}
     ${out.local_env_warnings?.length ? html`<div class="note warn"><p>환경 변수 ${out.local_env_warnings.join(", ")}에 비밀 값으로 보이는 내용이 있습니다.</p><p>승인하면 신청 기록과 직원 PC의 실행 명세에 평문으로 남습니다. 서비스가 허용하면 값을 넣지 않고 서비스 자체 인증을 쓰십시오.</p></div>` : ""}
     <details class="intake-options"><summary>출처·계약 정보</summary>
@@ -2877,7 +2900,7 @@ function intakeDock(out, id, formal = false) {
     ${pending ? html`<span class="small muted">${pending.approvers.length} / ${need} · ${scope.valid_days}일 · ${AUDIENCE[scope.audience || "all"]}${scope.audience_users?.length ? ` · ${scope.audience_users.join(", ")}` : ""}${scope.audience_departments?.length ? ` · ${scope.audience_departments.join(", ")}` : ""}</span>`
       : p.blockers.length ? "" : html`<span class="small muted" data-intake-approval-scope>${AUDIENCE.all} · ${VALIDITY["90"]}</span>`}
     <button class="btn" type="button" data-act="intake-reject" data-id="${id}">거부</button>
-    <button class="btn" type="button" data-act="intake-confirm" data-id="${id}" ${p.blockers.length ? raw("disabled") : ""}>${formal ? "정식 승인" : "승인"}</button></div>`;
+    <button class="btn primary" type="button" data-act="intake-confirm" data-id="${id}" ${p.blockers.length ? raw("disabled") : ""}>${formal ? "정식 승인" : "승인"}</button></div>`;
 }
 
 const APPROVABLE = ["HOLD", "VALIDATED", "REMOTE_REVIEWED", "APPROVED"];
@@ -2940,7 +2963,7 @@ async function intakeDetail(id, tab) {
     { key: "summary", label: "요약", body: html`<div class="stack">${intakeCard ? html`<a class="intake-card-line" href="#/intake/${encodeURIComponent(id)}?t=policies">${chip(...CARD_LEVEL[intakeCard.level])}<span>${`도입 점검 ${intakeCard.total}개 · 충족 ${intakeCard.counts.pass} · 확인 필요 ${intakeCard.counts.watch} · 미충족 ${intakeCard.counts.fail}`}</span><b>${intakeCard.score ?? "—"}점</b></a>` : ""}${r.provisional?.open ? panel("선허용", html`<p>${r.provisional.kind === "source" ? "정식 승인하면 기한이 90일로 바뀌고, 승인 취소하면 바로 닫힙니다."
         : "정식 승인하면 사용 대상과 기한을 새로 정하고, 회수하면 바로 닫힙니다."}</p>
       ${kv([r.provisional.kind === "source" ? ["열린 범위", "소스 승인(신청자)"] : ["먼저 열린 도구", r.provisional.tools.join(", ")], ...(r.provisional.deferred?.length ? [["정식 승인 뒤 열리는 도구", r.provisional.deferred.join(", ")]] : []),
-        ["열린 근거", r.provisional.basis === "preapproval" ? "사전 승인 목록" : r.provisional.kind === "source" ? "High 이상 발견 없음 · 패키지 평판 높음" : "공급자 평판 높음 · 도구 설명 검사 통과"], ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? panel("신청 정보", intakeProposalView(out)) : ""}${previewError ? html`<div class="note warn">${previewError}</div>` : ""}${evidence.managed_source_pending ? panel("PC 연결", evidence.managed_source_error ? html`<div class="note warn">PC에 연결하지 못했습니다: ${evidence.managed_source_error}</div>` : html`<p>PC에 등록하는 중</p>`) : ""}
+        ["열린 근거", r.provisional.basis === "preapproval" ? "사전 승인 목록" : r.provisional.kind === "source" ? "High 이상 발견 없음 · 패키지 평판 높음" : "공급자 평판 높음 · 도구 설명 검사 통과"], ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? panel("신청 정보", intakeProposalView(out)) : ""}${previewError ? html`<div class="note warn" role="alert">${previewError}</div>` : ""}${evidence.managed_source_pending ? panel("PC 연결", evidence.managed_source_error ? html`<div class="note warn">PC에 연결하지 못했습니다: ${evidence.managed_source_error}</div>` : html`<p>PC에 등록하는 중</p>`) : ""}
     ${reviewable && sourceRelease && r.status === "VALIDATED" && !sourceApproved && !sourceRunnable(r) ? html`<div class="note warn">실행 진입 파일을 찾지 못해 MCP 서버로 등록되지 않습니다. 승인하면 신청자가 소스를 내려받을 수만 있습니다.</div>` : ""}
     ${downloadable ? panel("소스 받기", html`${evidence.managed_source ? "" : html`<p>실행 진입 파일을 찾지 못해 MCP 서버로 등록하지 않았습니다.</p>`}<p>신청자는 CLIMINT의 <code>mint sources</code>에서 받을 수 있습니다.</p>`) : ""}
     ${by.summary?.body || (out ? "" : by.contract.body)}</div>` },
@@ -4184,6 +4207,7 @@ const ACTIONS = {
     const closed = !document.documentElement.classList.contains("nav-collapsed");
     setNavCollapsed(closed);
     if (!matchMedia("(max-width: 900px)").matches) localStorage.setItem(NAV_KEY, String(closed));
+    else if (!closed) $("#nav a")?.focus();
     charts.redrawAll();
   },
   theme() {
@@ -4217,7 +4241,7 @@ const ACTIONS = {
     charts.mountVisible(scope);
     if (current.page === "my" && key !== "new" && !el.closest(".drawer")) refreshMy().catch(() => {});
     if (key === "new" && ["intake", "my"].includes(current.page)) {
-      scope.querySelector('[data-form="intake"] [name="display_name"]')?.focus();
+      if (!el.matches(":focus-visible")) scope.querySelector("#intake-address")?.focus();
       const input = scope.querySelector("[data-catalog-search]");
       const query = input.value.trim();
       const data = await api(`/api/mcp-catalog/search?q=${encodeURIComponent(query)}`).catch(() => null);
@@ -5336,19 +5360,20 @@ const FORMS = {
     if (form.dataset.submitting === "true") return;
     const fd = new FormData(form);
     const target = String(fd.get("source_url") || "").trim();
-    if (!target) { intakeStatus(form, "주소 입력 필요", "source_url"); return; }
+    if (!target) { intakeStatus(form, "주소 입력 필요", "source_url"); form.elements.source_url.focus(); return; }
     const repository = GITHUB_REPO.test(target);
     const address = repository ? "repository_url" : "endpoint_url";
     if (!/[가-힣A-Za-z]/.test(String(fd.get("purpose") || "").replace(/https?:\/\/\S+/gi, ""))) {
       intakeStatus(form, "사용 목적에 이 MCP로 할 업무를 적어 주세요. 주소만으로는 심사할 수 없습니다.", "purpose");
+      form.elements.purpose.focus();
       return;
     }
     const body = { intake_kind: repository ? "repository" : "remote-endpoint", [address]: target, purpose: String(fd.get("purpose")).trim() };
-    for (const key of ["display_name", "requested_transport", "data_class", "endpoint_request_id"]) {
+    for (const key of ["display_name", "endpoint_request_id"]) {
       const value = String(fd.get(key) || "").trim();
       if (value) body[key] = value;
     }
-    if (!repository) intakeStatus(form, "도구 조회 중");
+    intakeStatus(form, repository ? "신청 접수 중…" : "도구 조회 중");
     form.dataset.submitting = "true";
     try {
       const r = await api("/api/mcp-requests", { method: "POST", body });
@@ -5361,6 +5386,7 @@ const FORMS = {
         const field = issue.loc?.map((name) => name === address ? "source_url" : name).find((name) => form.elements.namedItem(String(name)));
         if (field) intakeStatus(form, "입력 확인 필요", String(field));
       }
+      form.querySelector('[aria-invalid="true"]:not([type="hidden"])')?.focus();
     } finally { form.dataset.submitting = "false"; }
   },
 };
@@ -5411,6 +5437,7 @@ async function refreshMy() {
 ROUTES.my = async (arg, tab, query) => {
   const out = await myRoute(myContext(), tab, query);
   return { ...out, after: () => {
+    if (tab === "new") $("#intake-address")?.focus();
     myParts.clear();
     patchMy(String(out.html), false);
     clearInterval(myTimer);
@@ -5425,6 +5452,10 @@ ROUTES.my = async (arg, tab, query) => {
 Object.assign(ACTIONS, inboxActions(inboxContext()));
 
 document.addEventListener("click", (event) => {
+  if (event.target.closest("#nav a") && matchMedia("(max-width: 900px)").matches) {
+    setNavCollapsed(true);
+    document.querySelector('[data-act="sidebar"]').focus();
+  }
   for (const open of document.querySelectorAll("details.row-menu[open]")) {
     if (!open.contains(event.target) || event.target.closest(".menu button, .menu a")) open.open = false;
   }
@@ -5485,9 +5516,6 @@ document.addEventListener("change", (event) => {
       subject.hidden = Boolean(event.target.value);
       subject.querySelector("input").disabled = subject.hidden;
     }
-  }
-  if (event.target.matches('[data-form="intake"] [name="data_class"]')) {
-    $("[data-intake-data-class]", event.target.form).textContent = t(DATA_CLASS[event.target.value]);
   }
   if (event.target.matches("[data-registry-export]")) {
     const select = event.target, format = select.value;
@@ -5554,7 +5582,10 @@ document.addEventListener("change", (event) => {
   }
 });
 document.addEventListener("invalid", (event) => {
-  if (event.target.form?.dataset.form === "intake") intakeStatus(event.target.form, "입력 확인 필요", event.target.name);
+  const field = event.target;
+  if (field.form?.dataset.form === "intake") {
+    intakeStatus(field.form, field.name === "source_url" ? "전체 주소를 입력하십시오." : "사용 목적을 10자 이상 입력하십시오.", field.name);
+  }
 }, true);
 document.addEventListener("input", (event) => {
   const intake = event.target.form;
@@ -5562,11 +5593,8 @@ document.addEventListener("input", (event) => {
     event.target.setAttribute("aria-invalid", "false");
     const error = intake.querySelector(`[data-field-error="${event.target.name}"]`);
     if (error) error.textContent = "";
-    if (event.target.name === "source_url") {
-      const transport = intake.querySelector("[data-intake-transport]");
-      transport.hidden = intake.elements.requested_transport.disabled = !GITHUB_REPO.test(event.target.value.trim());
-      intakeStatus(intake, "");
-    }
+    if (event.target.name === "source_url" && intake.elements.display_name) intake.elements.display_name.remove();
+    if (intake.dataset.submitting !== "true") intakeStatus(intake, "");
   }
   if (event.target.matches("[data-feed-search]")) {
     const input = event.target;
@@ -5625,6 +5653,18 @@ document.addEventListener("input", (event) => {
 });
 document.addEventListener("keydown", (event) => {
   if ($("#dialog").open) return;
+  if (event.key === "Escape" && !$("#drawer").open && matchMedia("(max-width: 900px)").matches && !document.documentElement.classList.contains("nav-collapsed")) {
+    setNavCollapsed(true);
+    $('[data-act="sidebar"]').focus();
+    return;
+  }
+  if (!event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey && ["j", "k", "J", "K"].includes(event.key)) {
+    const row = event.target.closest(".intake-review tr[data-href]");
+    if (row && event.target.matches("tr, a")) {
+      event.preventDefault();
+      (event.key.toLowerCase() === "j" ? row.nextElementSibling : row.previousElementSibling)?.focus();
+    }
+  }
   if ($("#drawer").open && event.key === "Escape") { event.preventDefault(); closeDrawer(); }
   if (["Enter", " "].includes(event.key) && !event.isComposing && event.target.matches("tr[data-act]")) { event.preventDefault(); event.target.click(); }
   if (event.target.matches('[role="tab"]') && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {

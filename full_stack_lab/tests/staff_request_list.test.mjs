@@ -25,3 +25,16 @@ test("a formal approval keeps the plain approved chip", async () => {
   const out = (await myRoute(make({ ...base, provisional: { open: false, valid_until: "2026-12-03", tools: [], deferred: [] } }), "mine", new URLSearchParams())).html;
   assert.match(out, /\[allow:승인\]/);
 });
+
+test("employee guidance distinguishes preparation, PC errors and rejection without exposing review notes", async () => {
+  const request = async (overrides) => (await myRoute(make({ ...base, id: 8, ...overrides }), "mine", new URLSearchParams())).html;
+  const preparing = await request({ evidence: { managed_source_pending: true } });
+  assert.match(preparing, /사용 준비 중입니다/);
+  assert.doesNotMatch(preparing, /사용 가능/);
+  const failed = await request({ evidence: { managed_source_error: "internal detail" } });
+  assert.match(failed, /PC에 연결하지 못했습니다/);
+  assert.doesNotMatch(failed, /internal detail/);
+  const rejected = await request({ status: "REJECTED", review_note: "private note" });
+  assert.match(rejected, /재검토가 필요하면/);
+  assert.doesNotMatch(rejected, /private note/);
+});

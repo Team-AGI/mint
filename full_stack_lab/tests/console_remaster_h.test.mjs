@@ -94,3 +94,18 @@ test("the sidebar separates the people and endpoint icons and uses the glossary 
   assert.doesNotMatch(source, /<th>호스트<\/th>/);
   assert.doesNotMatch(source, /사람·기기/);
 });
+
+test("the shared request form only asks for the URL and purpose and keeps the endpoint reference", () => {
+  const render = new Function("t", `
+    ${source.slice(source.indexOf("class Raw "), source.indexOf("const short ="))}
+    const panel = (_, body) => body, catalogResults = () => "";
+    ${source.slice(source.indexOf("function intakeNewBody("), source.indexOf("ROUTES.intake ="))}
+    return intakeNewBody;`)(translate);
+  const markup = String(render(new URLSearchParams({ asked: "request-7", source: "https://example.org", purpose: "</textarea>" })));
+  const form = markup.split("</form>")[0];
+  assert.deepEqual([...form.matchAll(/name="([^"]+)"/g)].map((m) => m[1]), ["source_url", "purpose", "endpoint_request_id"]);
+  assert.match(form, /type="hidden" name="endpoint_request_id" value="request-7"/);
+  assert.match(form, /&lt;\/textarea&gt;/);
+  assert.match(form, /placeholder="E.g. look up/);
+  assert.doesNotMatch(translate("신청하면 MINT가 자동으로 검사하고 관리자에게 심사를 요청합니다."), HANGUL);
+});

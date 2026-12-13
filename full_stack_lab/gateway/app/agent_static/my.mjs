@@ -29,14 +29,17 @@ const CONSENT = { granted: ["allow", "동의함"], pending: ["alert", "동의 �
 const STAGE = { check: ["approval", "검사 중"], review: ["approval", "관리자 심사 대기"], action: ["alert", "직원 조치 필요"],
   provisional: ["alert", "선허용"], approved: ["allow", "승인"], rejected: ["block", "거부"], retired: ["block", "폐기"], withdrawn: ["block", "회수"] };
 function requestStage(c, r, servers, rows) {
-  if (["VALIDATION_QUEUED", "VALIDATING"].includes(r.status)) return ["check", "할 일 없음"];
-  if (["HOLD", "VALIDATED", "REMOTE_REVIEWED"].includes(r.status)) return ["review", "할 일 없음"];
+  if (["VALIDATION_QUEUED", "VALIDATING"].includes(r.status)) return ["check", "검사가 끝나면 관리자에게 전달됩니다."];
+  if (["HOLD", "VALIDATED", "REMOTE_REVIEWED"].includes(r.status)) return ["review", "관리자가 검사 결과를 검토 중입니다."];
   if (r.status === "FAILED") return ["action", "주소 확인 후 새 신청"];
-  if (r.status !== "APPROVED") return ["rejected", "필요하면 새 신청"];
+  if (r.status !== "APPROVED") return ["rejected", "재검토가 필요하면 관리자에게 문의하십시오."];
   if (["RETIRED", "TERMINATING"].includes(r.registered_lifecycle)) return ["retired", "사용 종료 · 필요하면 새 신청"];
   if (r.evidence?.deregistered) return ["withdrawn", r.evidence.provisional ? "선허용 회수 · 필요하면 새 신청"
     : "등록 해제 · 필요하면 새 신청"];
   const server = servers.find((s) => String(s.intake_id) === String(r.id));
+  if (!server && r.evidence?.managed_source_error) return ["approved", "PC에 연결하지 못했습니다. 관리자에게 문의하십시오."];
+  if (!server && r.evidence?.managed_source_pending) return ["approved", "사용 준비 중입니다."];
+  if (!server && r.intake_kind === "repository" && !r.registered_server_id) return ["approved", "내려받기 전용"];
   if (!server) return ["approved", "사용 대상·기한 확인 필요"];
   if (["pending", "denied", "revoked"].includes(consentState(server, rows))) return ["action",
     c.html`본인 동의 필요 <a class="btn sm" href="#/my?t=consent&server=${encodeURIComponent(server.server_id)}">동의 검토</a>`];
@@ -85,8 +88,8 @@ export async function myRoute(c, tab, query) {
     { key: "confirm", label: "확인 요청", n: confirm.n || null, hot: confirm.n > 0, body: confirm.body },
     { key: "mine", label: "전체 신청", n: requests.length, body: c.panel("내 신청", requests.length ? c.html`<table class="data"><thead><tr><th>서비스</th><th>상태</th><th>다음 단계</th><th>신청</th></tr></thead><tbody>
       ${requests.map((r) => { const [stage, next] = requestStage(c, r, servers, rows); return c.html`<tr><td><b>${r.display_name}</b></td><td class="nowrap">${c.chip(...STAGE[stage])}</td>
-        <td class="small">${next}${["HOLD", "FAILED", "REJECTED"].includes(r.status) && r.review_note ? c.html`<span class="sub">${c.short(r.review_note, 90)}</span>` : ""}</td>
-        <td class="small nowrap">${c.when(r.created_at)}</td></tr>`; })}</tbody></table>` : c.empty("신청 없음"), { flush: true }) },
+        <td class="small">${next}</td>
+        <td class="small nowrap">${c.when(r.created_at)}</td></tr>`; })}</tbody></table>` : c.html`<div class="idle-state">${c.empty("신청 없음")}<a class="btn sm" href="#/my?t=new">새 신청</a></div>`, { flush: true }) },
     { key: "new", label: "새 신청", body: c.intakeNewBody(query, catalog) },
   ];
   const cards = c.html`<div class="kpis kpis-4 compact">${deviceCard(c)}
