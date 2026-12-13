@@ -146,13 +146,17 @@ function Get-EndpointApprovedKit {
     return $approval
 }
 
-function Remove-EndpointCompilerTemp([string]$Path) {
+function Remove-EndpointCompilerTemp([string]$Path, [switch]$Upgrade) {
     if (-not $Path) { return }
     $Path = [IO.Path]::GetFullPath($Path)
-    if ((Split-Path $Path) -ne (Get-EndpointInstallerPaths).state -or (Split-Path $Path -Leaf) -notmatch '^temp-[a-f0-9]{32}$') {
+    $parent = if ($Upgrade) {
+        Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'MCPGatewayManaged'
+    } else { (Get-EndpointInstallerPaths).state }
+    if ((Split-Path $Path) -ne $parent -or (Split-Path $Path -Leaf) -notmatch '^temp-[a-f0-9]{32}$') {
         throw '설치 임시 경로 제거 거부'
     }
     if (Test-Path -LiteralPath $Path) {
+        if ($Upgrade) { Assert-EndpointTree $Path }
         Assert-EndpointProtectedPath $Path
         Remove-Item -LiteralPath $Path -Recurse -Force
     }

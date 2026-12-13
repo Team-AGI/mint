@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 $administrator = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $approval = $null
 $compilerTemp = $null
+$upgradeStage = $null
 
 function Assert-EndpointBootstrapSeed([string]$CodeRoot, [string]$StateRoot) {
     $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
@@ -175,8 +176,17 @@ try {
     $codeFiles = @('local-runner.py', 'stdio_source.py', 'stdio_windows.py', 'pip.zip', 'agent.py', 'managed-windows.py', 'os-observer-windows.py', 'offline_buffer.py', 'windows_status.py', 'kit_screen.py', 'kit_access.py', 'mcp_relay.py', 'windows_watch.py', 'install.py',
         'runtime-check.py', 'setup.ps1', 'tray.ps1', 'windows-common.ps1', 'windows-worker.ps1', 'windows-trust.ps1')
     if ($managed) {
-        # Registration and removal work even if the old runtime is missing; nothing installed is touched here.
+        # A running managed installation also monitors the employee who
+        # launches its updater. Stage only the verified kit in a private
+        # directory in the existing protected product tree during upgrade.
         $stageRoot = Join-Path $compilerTemp 'kit'
+        if (Test-Path -LiteralPath (Join-Path $root '.endpoint-kit') -PathType Leaf) {
+            Assert-EndpointProtectedPath $root
+            Assert-EndpointProtectedPath (Join-Path $root '.endpoint-kit')
+            $stageRoot = Join-Path $root ('temp-' + [Guid]::NewGuid().ToString('N'))
+            if (Test-Path -LiteralPath $stageRoot) { throw 'Upgrade directory already exists' }
+            $upgradeStage = $stageRoot
+        }
         New-EndpointProtectedDirectory $stageRoot
         $stagePython = Install-EndpointRuntime $PSScriptRoot $stageRoot
         foreach ($name in $codeFiles) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $stageRoot $name) }
@@ -195,6 +205,8 @@ try {
                 Assert-EndpointProtectedPath $request.settings
             }
             Invoke-EndpointPython $stagePython @((Join-Path $stageRoot 'managed-windows.py'), 'rollback', '--user', $request.user) | Out-Null
+            Remove-EndpointCompilerTemp $upgradeStage -Upgrade
+            $upgradeStage = $null
         } else {
             $settings = Get-Content -LiteralPath $request.settings -Raw -Encoding UTF8 | ConvertFrom-Json
             Stop-EndpointTask ("MCPGatewayEndpoint-" + $settings.endpoint_id)
@@ -249,6 +261,8 @@ try {
             '--enrollment', $request.enrollment, '--registration', $registration)
         if ($isolated) { $enrollArguments += '--isolated-account' }
         Invoke-EndpointPython $stagePython $enrollArguments | Out-Null
+        Remove-EndpointCompilerTemp $upgradeStage -Upgrade
+        $upgradeStage = $null
     }
     Set-EndpointResult 15 '설치 위치 확인'
     New-Item -ItemType Directory -Path $root -Force | Out-Null
@@ -395,6 +409,7 @@ try {
         }
         if (-not (Get-ChildItem -LiteralPath $request.private_directory -Force)) { Remove-Item -LiteralPath $request.private_directory }
     }
+    if ($upgradeStage) { Remove-EndpointCompilerTemp $upgradeStage -Upgrade }
     if ($compilerTemp) {
         Remove-EndpointCompilerTemp $compilerTemp
     }
