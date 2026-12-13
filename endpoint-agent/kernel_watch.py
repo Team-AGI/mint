@@ -306,6 +306,7 @@ class Watch:
         self.sensor = None
         self.lock = threading.Lock()
         self.attached: set[str] = set()
+        self.send_guard = False
 
     def start(self):
         homes = sorted({str(Path(p)) for p in glob.glob("/home/*/.")} | set(self.args.home))
@@ -325,8 +326,10 @@ class Watch:
         if not ready.get("ready"):
             raise RuntimeError("커널 감시를 시작하지 못했습니다(eBPF·BTF 미지원 또는 권한 부족)")
         self.attached = set(ready.get("ssl", []))
+        # Without the BPF LSM send guard a plain socket write is stopped only after the kernel sent it.
+        self.send_guard = bool(ready.get("send_guard"))
         self.say({"kernel_watch": "ready", "mode": self.args.mode, "lsm_guard": bool(ready.get("lsm")),
-                  "tls_libraries": len(self.attached), "uprobes": ready.get("uprobes", 0)})
+                  "send_guard": self.send_guard, "tls_libraries": len(self.attached), "uprobes": ready.get("uprobes", 0)})
         threading.Thread(target=self.rescan, args=(homes,), daemon=True).start()
         if self.args.exempt_unit:
             threading.Thread(target=self.exempt_units, daemon=True).start()
@@ -414,6 +417,8 @@ class Watch:
                    "target": found.get("target", "")[:160], "server_name": found.get("name", ""),
                    "process": self.procs.describe(event["t"]) or event["c"], "parent": parent[:160],
                    "action": action, "policy_id": POLICY, "uid": int(event["u"])}
+        if found.get("delivery"):
+            details["delivery"] = found["delivery"]
         self.report(details, event)
 
     def handle(self, event: dict):
@@ -427,10 +432,15 @@ class Watch:
                 self.sni.clear()
             return
         if kind == K_SIGNAL:
-            self.report({"transport": "signal", "method": "kill", "tool": "", "target": str(event["cn"]),
-                         "server_name": "", "process": self.procs.describe(tgid) or event["c"], "parent": "",
-                         "action": "attempted", "policy_id": "", "uid": int(event["u"]), "signal": int(event["len"])},
-                        event, kind="kill-attempt")
+            # off=1: the kernel refused the kill() (permission check or the LSM guard); otherwise a signal was raised.
+            refused = event["off"] == 1
+            details = {"transport": "signal", "method": "kill", "tool": "", "target": str(event["cn"]),
+                       "server_name": "", "process": self.procs.describe(tgid) or event["c"], "parent": "",
+                       "action": "blocked" if refused else "attempted", "policy_id": "", "uid": int(event["u"]),
+                       "signal": int(event["len"])}
+            if refused:
+                details["result"] = f"errno {-int(event['fd'])}"
+            self.report(details, event, kind="kill-attempt")
             return
         key = (event["tid"], kind, event["cn"], event["fd"], event["len"])
         chunk = base64.b64decode(event["d"])
@@ -500,6 +510,8 @@ class Watch:
             return
         if self.enforce:
             accepted = self.block(tgid, target)
+            if kind == K_WRITE and event["ft"] == F_SOCK and not self.send_guard:
+                found["delivery"] = "sent_before_stop"
             self.record(event, found, "blocked" if accepted else "block_failed")
         else:
             self.record(event, found, "observed")

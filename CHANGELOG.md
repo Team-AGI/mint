@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+### 수정
+
+- **평문 HTTP·파이프 MCP의 전송 전 차단(Linux)** — 평문 소켓 쓰기를 멈추는 신호는 시스템 호출이 끝난 뒤에 걸려, 첫 요청(예: 바로 보낸 `tools/call`)이 이미 서버에 도착했습니다. 멈춘 쓰기는 BPF LSM(`file_permission`·`socket_sendmsg`)이 그 시도를 보내지 않고 되돌리며, 허용 판정 뒤 재개될 때 같은 시스템 호출이 다시 실행돼 나갑니다. BPF LSM이 없는 커널에서는 기록에 `delivery: sent_before_stop`을 남깁니다.
+- **writev로 보내는 요청 감시(Linux)** — 첫 조각만 보던 것을 앞 네 조각까지 봅니다. Node는 HTTP 머리와 본문을 writev 한 번으로 보내 평문 HTTP MCP가 감지되지 않았습니다.
+- **감시 프로세스 신호 보호(Linux)** — root가 SIGUSR1처럼 처리기 없으면 종료되는 신호로 감시를 끝낼 수 있었습니다. 존재 확인·SIGCHLD·SIGCONT·SIGURG·SIGWINCH 외 모든 신호를 거부합니다.
+- **거부된 종료 시도 기록(Linux)** — 일반 사용자의 kill(커널 권한 검사)과 root의 kill(LSM)이 거부되면 기기 관측 `kill-attempt`(조치 차단, 신호 번호, 오류 번호)로 남깁니다.
+- **스크립트 폴더 검사(Windows)** — MCP 코드를 import한 모듈에 둔 스크립트를 놓쳤습니다. python·node·bun·deno가 실행하는 스크립트와 같은 폴더, 그 아래 패키지 폴더의 소스 파일(최대 64개, 약 1MB)도 판정에 넣습니다.
+- **프로세스 시작 즉시 판정(Windows)** — 0.25초 주기 조회로는 짧게 끝나는 프로세스가 요청을 마쳤습니다. 커널 ETW 프로세스 시작 이벤트(Microsoft-Windows-Kernel-Process, 10ms 단위 전달)를 받아 직원 계정의 인터프리터를 바로 일시정지하고 판정한 뒤 종료하거나 재개합니다. 주기 조회는 그대로 남습니다.
+- **curl·wget 본문 파일(Windows)** — 명령줄 앞 8개 인자만 파일로 읽어, 뒤쪽 `--data-binary @파일`·`-d@파일`·`--post-file=`을 놓쳤습니다.
+- **전송 방식 표기(Windows)** — `Accept: text/event-stream`만으로 Streamable HTTP 요청을 SSE로 표기하던 것을 고쳤습니다.
+
 ## [1.2.0] — 2026-12-13
 
 - 직원은 주소와 사용 목적으로 신청하고, 심사자는 검사 결과와 처리 상태를 같은 흐름에서 봅니다. 작은 화면의 메뉴와 한영 안내를 정리했습니다.

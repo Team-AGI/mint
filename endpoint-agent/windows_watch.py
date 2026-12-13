@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """MCP watch for the managed Windows kit, in user mode: no driver, so nothing to sign.
 
-The SYSTEM service runs Watch in a thread. Every quarter second it lists the processes (one NtQuerySystemInformation
-call) and, for each new process of the enrolled account, reads its command line and, for an interpreter, the files
-that command line names. A process that runs an MCP server or client (stdio, SSE, Streamable HTTP, or a model API
-request carrying remote MCP servers) is reported with the OS response to the termination request. It judges what a process runs, not what it sends: a
-user-mode service sees neither another process's pipes nor its TLS plaintext, so code with no MCP marker in its name,
-command line or named files (fed on stdin, imported from another module, fetched at run time) is not seen.
+The SYSTEM service runs Watch in a thread. The kernel's process start events (ETW, Microsoft-Windows-Kernel-Process)
+arrive within milliseconds: an interpreter of the enrolled account is suspended at once and judged before it can send.
+Every quarter second the watch also lists the processes (one NtQuerySystemInformation call) and judges any new one it
+has not seen, which covers a lost event or a failed ETW session. For each process it reads the command line and, for
+an interpreter, the files that command line names and the source files beside the script (MCP code often sits in a
+module the script imports). A process that runs an MCP server or client (stdio, SSE, Streamable HTTP, or a model API
+request carrying remote MCP servers) is reported with the OS response to the termination request. It judges what a
+process runs, not what it sends: a user-mode service sees neither another process's pipes nor its TLS plaintext, so
+code with no MCP marker in its name, command line, named files or script folder (fed on stdin, imported from another
+folder, fetched at run time) is not seen.
 The service's own descendants (the approved local servers it starts) and the kit's own scripts are exempt.
 """
 from __future__ import annotations
@@ -16,6 +20,7 @@ import binascii
 import ntpath
 import os
 import platform
+import uuid
 from urllib.parse import urlsplit
 import re
 import struct
@@ -34,7 +39,8 @@ CLIENT = re.compile(r"""mcp_servers|type\\?["']?\s*[:=]\s*\\?["']mcp\\?["']|mcp-
                     r"""|streamablehttp_client|\bsse_client\b|\bstdio_client\b|StdioServerTransport"""
                     r"""|StreamableHTTP\w*Transport|SSE\w*Transport|\bMcpServer\b""", re.I)
 LLM = re.compile(r"""mcp_servers|type\\?["']?\s*[:=]\s*\\?["']mcp\\?["']|mcp-client-20\d\d""", re.I)
-SSE = re.compile(r"""transport\s*=\s*["']sse|\bsse_client\b|SSE\w*Transport|--sse\b|text/event-stream""", re.I)
+# Streamable HTTP clients also accept text/event-stream, so that header alone does not make a request SSE.
+SSE = re.compile(r"""transport\s*=\s*["']sse|\bsse_client\b|SSE\w*Transport|--sse\b""", re.I)
 HTTP = re.compile(r"""streamable|transport\s*=\s*["']http""", re.I)
 # Installing the SDK runs no server: `npm install @modelcontextprotocol/sdk`, `pip install mcp`, `uv add mcp`.
 INSTALL = re.compile(r"""(?:^|[\s\\/"'])(?:npm(?:-cli\.js)?|pnpm(?:\.c?js)?|yarn(?:\.c?js)?|pip3?|uv|poetry)["']?\s+"""
@@ -44,6 +50,34 @@ TAKES_VALUE = {"-w", "-x", "-r", "--require", "--import", "--loader", "-windowst
 RUNS_CODE = {"-c", "-m", "-e", "--eval", "-p", "--print", "-command", "-encodedcommand", "-ec", "-enc"}
 ENCODED = {"-encodedcommand", "-enc", "-ec", "-e"}  # PowerShell
 URL = re.compile(r"https?://[^\s\"'<>]+")
+# Interpreters whose script may import its MCP code from a file beside it.
+SCRIPT_RUNNERS = {"python", "pythonw", "py", "pyw", "node", "bun", "deno"}
+SOURCES = (".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")
+PACKAGE_DIRS = {"src", "lib", "app", "tools", "utils", "core", "agent", "agents", "client", "clients", "server", "servers"}
+SIBLING_FILES, SIBLING_CHARS = 64, 1 << 20
+
+
+def stem_of(path):
+    return re.sub(r"[\d.]+$", "", ntpath.splitext(ntpath.basename(path))[0].lower())
+
+
+def project_sources(folder):
+    """Source files beside a script, and in a package folder below it (one level): what `import tools` reaches."""
+    found, packages = [], []
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                name = entry.name.lower()
+                if entry.is_file() and name.endswith(SOURCES):
+                    found.append(entry.path)
+                elif entry.is_dir() and (name in PACKAGE_DIRS or os.path.isfile(os.path.join(entry.path, "__init__.py"))):
+                    packages.append(entry.path)
+        for package in sorted(packages)[:16]:
+            with os.scandir(package) as entries:
+                found += [entry.path for entry in entries if entry.is_file() and entry.name.lower().endswith(SOURCES)]
+    except OSError:
+        pass
+    return sorted(found)[:SIBLING_FILES]
 
 
 def words_of(command):
@@ -84,12 +118,12 @@ def read_text(path):
         return None
 
 
-def verdict(command, image, cwd, markers, harness, programs, read=read_text):
+def verdict(command, image, cwd, markers, harness, programs, read=read_text, listing=project_sources):
     """What an MCP process runs, or None. `markers` is agent.PROCESS_MARKERS, `harness` agent.harness_process."""
     words = words_of(command)
     if not words or harness(command):
         return None  # a harness's command line carries the employee's prompt; the servers it starts are checked
-    stem = re.sub(r"[\d.]+$", "", ntpath.splitext(ntpath.basename(image or words[0]))[0].lower())
+    stem = stem_of(image or words[0])
     if stem not in INTERPRETERS:
         return {"transport": "stdio", "target": image or words[0], "evidence": stem} if NAME.search(stem) else None
     script = script_of(words)
@@ -105,18 +139,40 @@ def verdict(command, image, cwd, markers, harness, programs, read=read_text):
                     texts.append(base64.b64decode(value, validate=True).decode("utf-16-le", "replace"))
                 except (binascii.Error, ValueError):
                     pass
-    for word in words[1:9]:
-        name = word.lstrip("@")
+    named = [word.lstrip("@") for word in words[1:9]]
+    if stem in ("curl", "wget"):
+        # A request body read from a file may come after any number of options: -d @f, --data-binary @f, -d@f,
+        # --json @f, --post-file=f, --body-file=f.
+        for word in words[9:64]:
+            if word.startswith("@"):
+                named.append(word[1:])
+        for word in words[1:64]:
+            if word.startswith("-") and "@" in word:
+                named.append(word.split("@", 1)[1])
+            elif word.lower().startswith(("--post-file=", "--body-file=")):
+                named.append(word.split("=", 1)[1])
+    for name in named:
         if name and not name.startswith("-") and "://" not in name and (cwd or ntpath.isabs(name)):
             text = read(ntpath.join(cwd or "", name))
             if text:
                 texts.append(text)
+    if stem in SCRIPT_RUNNERS and script:
+        folder = ntpath.dirname(ntpath.join(cwd or "", script))
+        budget = SIBLING_CHARS
+        if folder and not folder.startswith("\\\\"):
+            for path in listing(folder):
+                text = read(path)
+                if text:
+                    texts.append(text[:budget])
+                    budget -= len(text)
+                    if budget <= 0:
+                        break
     text = "\n".join(texts)
     hit = markers.search(text) or CLIENT.search(text)
     if not hit:
         return None
     transport = ("llm-api" if LLM.search(text) else "sse" if SSE.search(text)
-                 else "streamable-http" if stem in ("curl", "wget") or HTTP.search(text) else "stdio")
+                 else "streamable-http" if stem in ("curl", "wget") or HTTP.search(text) or URL.search(text) else "stdio")
     url = URL.search(command)
     return {"transport": transport, "target": url.group(0) if url else (script or words[0]), "evidence": hit.group(0)[:80]}
 
@@ -156,8 +212,86 @@ if os.name == "nt":
     advapi.OpenProcessToken.argtypes = [W.HANDLE, W.DWORD, C.POINTER(W.HANDLE)]
     advapi.GetTokenInformation.argtypes = [W.HANDLE, C.c_int, C.c_void_p, W.DWORD, C.POINTER(W.DWORD)]
     advapi.ConvertSidToStringSidW.argtypes = [C.c_void_p, C.c_void_p]
+    ntdll.NtSuspendProcess.argtypes = ntdll.NtResumeProcess.argtypes = [W.HANDLE]
+    ntdll.NtSuspendProcess.restype = ntdll.NtResumeProcess.restype = C.c_long
+    kernel.GetProcessTimes.argtypes = [W.HANDLE] + [C.POINTER(C.c_uint64)] * 4
 
-QUERY, VM_READ, TERMINATE = 0x1000, 0x10, 0x1
+    # ETW real-time session (evntrace.h, x64 layouts).
+    class GUID(C.Structure):
+        _fields_ = [("Data1", W.DWORD), ("Data2", W.WORD), ("Data3", W.WORD), ("Data4", C.c_ubyte * 8)]
+
+    class WNODE_HEADER(C.Structure):
+        _fields_ = [("BufferSize", W.ULONG), ("ProviderId", W.ULONG), ("HistoricalContext", C.c_uint64),
+                    ("TimeStamp", C.c_int64), ("Guid", GUID), ("ClientContext", W.ULONG), ("Flags", W.ULONG)]
+
+    class EVENT_TRACE_PROPERTIES(C.Structure):
+        _fields_ = [("Wnode", WNODE_HEADER)] + [(n, W.ULONG) for n in (
+            "BufferSize", "MinimumBuffers", "MaximumBuffers", "MaximumFileSize", "LogFileMode", "FlushTimer",
+            "EnableFlags", "AgeLimit", "NumberOfBuffers", "FreeBuffers", "EventsLost", "BuffersWritten",
+            "LogBuffersLost", "RealTimeBuffersLost")] + [
+            ("LoggerThreadId", W.HANDLE), ("LogFileNameOffset", W.ULONG), ("LoggerNameOffset", W.ULONG)]
+
+    class EVENT_TRACE_HEADER(C.Structure):
+        _fields_ = [("Size", W.USHORT), ("FieldTypeFlags", W.USHORT), ("Version", W.ULONG), ("ThreadId", W.ULONG),
+                    ("ProcessId", W.ULONG), ("TimeStamp", C.c_int64), ("Guid", GUID), ("ProcessorTime", C.c_uint64)]
+
+    class EVENT_TRACE(C.Structure):
+        _fields_ = [("Header", EVENT_TRACE_HEADER), ("InstanceId", W.ULONG), ("ParentInstanceId", W.ULONG),
+                    ("ParentGuid", GUID), ("MofData", C.c_void_p), ("MofLength", W.ULONG), ("ClientContext", W.ULONG)]
+
+    class SYSTEMTIME(C.Structure):
+        _fields_ = [(n, W.WORD) for n in ("Year", "Month", "DayOfWeek", "Day", "Hour", "Minute", "Second", "Ms")]
+
+    class TIME_ZONE_INFORMATION(C.Structure):
+        _fields_ = [("Bias", W.LONG), ("StandardName", W.WCHAR * 32), ("StandardDate", SYSTEMTIME),
+                    ("StandardBias", W.LONG), ("DaylightName", W.WCHAR * 32), ("DaylightDate", SYSTEMTIME),
+                    ("DaylightBias", W.LONG)]
+
+    class TRACE_LOGFILE_HEADER(C.Structure):
+        _fields_ = [("BufferSize", W.ULONG), ("Version", W.ULONG), ("ProviderVersion", W.ULONG),
+                    ("NumberOfProcessors", W.ULONG), ("EndTime", C.c_int64), ("TimerResolution", W.ULONG),
+                    ("MaximumFileSize", W.ULONG), ("LogFileMode", W.ULONG), ("BuffersWritten", W.ULONG),
+                    ("LogInstanceGuid", GUID), ("LoggerName", C.c_void_p), ("LogFileName", C.c_void_p),
+                    ("TimeZone", TIME_ZONE_INFORMATION), ("BootTime", C.c_int64), ("PerfFreq", C.c_int64),
+                    ("StartTime", C.c_int64), ("ReservedFlags", W.ULONG), ("BuffersLost", W.ULONG)]
+
+    class EVENT_DESCRIPTOR(C.Structure):
+        _fields_ = [("Id", W.USHORT), ("Version", C.c_ubyte), ("Channel", C.c_ubyte), ("Level", C.c_ubyte),
+                    ("Opcode", C.c_ubyte), ("Task", W.USHORT), ("Keyword", C.c_uint64)]
+
+    class EVENT_HEADER(C.Structure):
+        _fields_ = [("Size", W.USHORT), ("HeaderType", W.USHORT), ("Flags", W.USHORT), ("EventProperty", W.USHORT),
+                    ("ThreadId", W.ULONG), ("ProcessId", W.ULONG), ("TimeStamp", C.c_int64), ("ProviderId", GUID),
+                    ("EventDescriptor", EVENT_DESCRIPTOR), ("ProcessorTime", C.c_uint64), ("ActivityId", GUID)]
+
+    class EVENT_RECORD(C.Structure):
+        _fields_ = [("EventHeader", EVENT_HEADER), ("ProcessorIndex", W.USHORT), ("LoggerId", W.USHORT),
+                    ("ExtendedDataCount", W.USHORT), ("UserDataLength", W.USHORT), ("ExtendedData", C.c_void_p),
+                    ("UserData", C.c_void_p), ("UserContext", C.c_void_p)]
+
+    EVENT_RECORD_CALLBACK = C.WINFUNCTYPE(None, C.POINTER(EVENT_RECORD))
+    BUFFER_CALLBACK = C.WINFUNCTYPE(W.ULONG, C.c_void_p)
+
+    class EVENT_TRACE_LOGFILEW(C.Structure):
+        _fields_ = [("LogFileName", W.LPWSTR), ("LoggerName", W.LPWSTR), ("CurrentTime", C.c_int64),
+                    ("BuffersRead", W.ULONG), ("ProcessTraceMode", W.ULONG), ("CurrentEvent", EVENT_TRACE),
+                    ("LogfileHeader", TRACE_LOGFILE_HEADER), ("BufferCallback", BUFFER_CALLBACK),
+                    ("BufferSize", W.ULONG), ("Filled", W.ULONG), ("EventsLost", W.ULONG),
+                    ("EventRecordCallback", EVENT_RECORD_CALLBACK), ("IsKernelTrace", W.ULONG), ("Context", C.c_void_p)]
+
+    advapi.StartTraceW.argtypes = [C.POINTER(C.c_uint64), W.LPCWSTR, C.c_void_p]
+    advapi.StartTraceW.restype = W.ULONG
+    advapi.ControlTraceW.argtypes = [C.c_uint64, W.LPCWSTR, C.c_void_p, W.ULONG]
+    advapi.ControlTraceW.restype = W.ULONG
+    advapi.EnableTraceEx2.argtypes = [C.c_uint64, C.POINTER(GUID), W.ULONG, C.c_ubyte, C.c_uint64, C.c_uint64,
+                                      W.ULONG, C.c_void_p]
+    advapi.EnableTraceEx2.restype = W.ULONG
+    advapi.OpenTraceW.argtypes = [C.POINTER(EVENT_TRACE_LOGFILEW)]
+    advapi.OpenTraceW.restype = C.c_uint64
+    advapi.ProcessTrace.argtypes = [C.POINTER(C.c_uint64), W.ULONG, C.c_void_p, C.c_void_p]
+    advapi.ProcessTrace.restype = W.ULONG
+
+QUERY, VM_READ, TERMINATE, SUSPEND = 0x1000, 0x10, 0x1, 0x800
 
 
 def process_ids():
@@ -275,27 +409,95 @@ def current_directory(handle):
     return text.decode("utf-16-le", "replace") if text else None
 
 
-def examine(pid, sid, decide, block):
+def judge(handle, sid, decide, block):
     """Judge and end a process through one handle, so a reused PID is never the one ended."""
+    if owner(handle) != sid:
+        return None
+    command = command_line(handle)
+    image = image_path(handle)
+    found = decide(command, image, current_directory(handle))
+    if found:
+        # Store the executable only. Command arguments may contain credentials.
+        found["process"] = ntpath.basename(image)
+        found["action"] = "observed"
+        if block:
+            found["action"] = "blocked" if kernel.TerminateProcess(handle, 1) else "block_failed"
+    return found
+
+
+def examine(pid, sid, decide, block):
     handle = (kernel.OpenProcess(QUERY | VM_READ | TERMINATE, False, pid) or kernel.OpenProcess(QUERY | VM_READ, False, pid)
               or kernel.OpenProcess(QUERY, False, pid))
     if not handle:
         return None
     try:
-        if owner(handle) != sid:
-            return None
-        command = command_line(handle)
-        image = image_path(handle)
-        found = decide(command, image, current_directory(handle))
-        if found:
-            # Store the executable only. Command arguments may contain credentials.
-            found["process"] = ntpath.basename(image)
-            found["action"] = "observed"
-            if block:
-                found["action"] = "blocked" if kernel.TerminateProcess(handle, 1) else "block_failed"
-        return found
+        return judge(handle, sid, decide, block)
     finally:
         kernel.CloseHandle(handle)
+
+
+def created_at(handle):
+    """Creation time in the units of SYSTEM_PROCESS_INFORMATION.CreateTime, so both paths share `seen`."""
+    times = [C.c_uint64() for _ in range(4)]
+    return times[0].value if kernel.GetProcessTimes(handle, *[C.byref(t) for t in times]) else 0
+
+
+class Starts(threading.Thread):
+    """Process start events from the kernel (ETW provider Microsoft-Windows-Kernel-Process) in a real-time session
+    flushed every 10 ms. Event 1 (ProcessStart) begins with the process ID."""
+    SESSION = "MINT-MCP-Watch"
+    PROVIDER = "22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716"
+
+    def __init__(self, on_start):
+        super().__init__(daemon=True)
+        self.on_start, self.error = on_start, None
+        self.callback = EVENT_RECORD_CALLBACK(self.event)  # kept: ETW calls it for the life of the session
+
+    @classmethod
+    def properties(cls):
+        size = C.sizeof(EVENT_TRACE_PROPERTIES) + 2 * (len(cls.SESSION) + 1) + 2048
+        buffer = C.create_string_buffer(size)
+        props = EVENT_TRACE_PROPERTIES.from_buffer(buffer)
+        props.Wnode.BufferSize = size
+        props.Wnode.Flags = 0x00020000  # WNODE_FLAG_TRACED_GUID
+        props.Wnode.ClientContext = 1  # QPC time stamps
+        props.LogFileMode = 0x00000100 | 0x00000010  # real time, FlushTimer in milliseconds
+        props.FlushTimer, props.BufferSize, props.MinimumBuffers, props.MaximumBuffers = 10, 4, 4, 32
+        props.LoggerNameOffset = C.sizeof(EVENT_TRACE_PROPERTIES)
+        return buffer
+
+    def event(self, record):
+        try:
+            item = record.contents
+            if item.EventHeader.EventDescriptor.Id == 1 and item.UserDataLength >= 4 and item.UserData:
+                self.on_start(C.c_uint32.from_address(item.UserData).value)
+        except Exception:  # an exception must not cross into the ETW thread
+            pass
+
+    def run(self):
+        try:
+            session = C.c_uint64()
+            status = advapi.StartTraceW(C.byref(session), self.SESSION, self.properties())
+            if status == 183:  # ERROR_ALREADY_EXISTS: left by an earlier service process
+                advapi.ControlTraceW(0, self.SESSION, self.properties(), 1)  # EVENT_TRACE_CONTROL_STOP
+                status = advapi.StartTraceW(C.byref(session), self.SESSION, self.properties())
+            if status:
+                raise OSError(f"StartTrace {status}")
+            provider = GUID.from_buffer_copy(uuid.UUID(self.PROVIDER).bytes_le)
+            status = advapi.EnableTraceEx2(session, C.byref(provider), 1, 4, 0x10, 0, 0, None)  # WINEVENT_KEYWORD_PROCESS
+            if status:
+                raise OSError(f"EnableTraceEx2 {status}")
+            log = EVENT_TRACE_LOGFILEW()
+            log.LoggerName = self.SESSION
+            log.ProcessTraceMode = 0x00000100 | 0x10000000  # real time, EVENT_RECORD callback
+            log.EventRecordCallback = self.callback
+            trace = advapi.OpenTraceW(C.byref(log))
+            if trace == 0xFFFFFFFFFFFFFFFF:
+                raise OSError("OpenTrace")
+            advapi.ProcessTrace(C.byref(C.c_uint64(trace)), 1, None, None)
+            self.error = "session ended"
+        except Exception as exc:  # the quarter-second scan still covers every process
+            self.error = str(exc)[:200]
 
 
 class Watch:
@@ -304,6 +506,7 @@ class Watch:
         self.root = os.getpid() if root is None else root
         self.seen, self.recorded = set(), {}
         self.beat, self.full, self.pids = 0.0, 0.0, None
+        self.lock, self.starts = threading.Lock(), None
 
     def alive(self):
         return self.beat > 0 and time.monotonic() - self.beat < 5
@@ -319,17 +522,51 @@ class Watch:
             self.beat = time.monotonic()
             return
         table = processes()
-        self.seen &= {(pid, row[1]) for pid, row in table.items()}
-        for pid, (ppid, created, _) in table.items():
-            if (pid, created) in self.seen:
-                continue
-            if pid > 4 and not descends(pid, table, self.root):
-                found = examine(pid, self.sid, self.decide, self.block)
-                if found:
-                    self.record(pid, created, found, table.get(ppid, (0, 0, ""))[2])
-            self.seen.add((pid, created))
+        with self.lock:
+            self.seen &= {(pid, row[1]) for pid, row in table.items()}
+            for pid, (ppid, created, _) in table.items():
+                if (pid, created) in self.seen:
+                    continue
+                if pid > 4 and not descends(pid, table, self.root):
+                    found = examine(pid, self.sid, self.decide, self.block)
+                    if found:
+                        self.record(pid, created, found, table.get(ppid, (0, 0, ""))[2])
+                self.seen.add((pid, created))
         self.pids, self.full = pids, time.monotonic()
         self.beat = self.full
+
+    def on_start(self, pid):
+        """A process the kernel has just started: an interpreter (or *-mcp program) of the enrolled account is
+        suspended before it can send anything, judged, then ended or resumed. Any failure resumes it."""
+        handle = kernel.OpenProcess(QUERY | VM_READ | TERMINATE | SUSPEND, False, pid)
+        if not handle:
+            return
+        suspended = False
+        try:
+            stem = stem_of(image_path(handle))
+            if (stem not in INTERPRETERS and not NAME.search(stem)) or owner(handle) != self.sid:
+                return
+            suspended = ntdll.NtSuspendProcess(handle) == 0
+            created = created_at(handle)
+            with self.lock:
+                if (pid, created) in self.seen:
+                    return
+                table = processes()
+                if pid in table and descends(pid, table, self.root):
+                    self.seen.add((pid, created))
+                    return
+                found = judge(handle, self.sid, self.decide, self.block)
+                self.seen.add((pid, created))
+                if found:
+                    if found["action"] == "blocked":
+                        suspended = False
+                    self.record(pid, created, found, table.get(table.get(pid, (0,))[0], (0, 0, ""))[2])
+        except Exception:
+            pass
+        finally:
+            if suspended:
+                ntdll.NtResumeProcess(handle)
+            kernel.CloseHandle(handle)
 
     def record(self, pid, created, found, parent):
         target = found["target"]
@@ -353,6 +590,9 @@ class Watch:
                    "denial_class": "blocked_attempt" if found["action"] == "blocked" else "unknown"}])
 
     def run(self):
+        if os.name == "nt" and self.starts is None:
+            self.starts = Starts(self.on_start)
+            self.starts.start()
         while True:
             try:
                 self.scan()
@@ -371,7 +611,23 @@ def self_check():
              r"C:\w\evil.py": "from mcp.client.streamable_http import streamablehttp_client\n"}
 
     def judge(command, image="", cwd=r"C:\w", harness=lambda c: False):
-        return verdict(command, image, cwd, markers, harness, programs, read=files.get)
+        return verdict(command, image, cwd, markers, harness, programs, read=files.get, listing=lambda folder: [])
+    # A script whose MCP code sits in a module beside it; curl reads only the files it names.
+    tree = {r"C:\p\main.py": "from agent import main\nmain()\n", r"C:\p\agent.py": "from mcp import ClientSession\n",
+            r"C:\q\main.py": "print(1)\n", r"C:\q\notes.py": "x = 1\n",
+            r"C:\r\call.py": "urlopen('http://h/mcp', b'{\"method\": \"tools/call\"}', {'accept': 'text/event-stream'})\n"}
+
+    def judge_tree(command, cwd):
+        return verdict(command, "", cwd, markers, lambda c: False, programs, read=tree.get,
+                       listing=lambda folder: sorted(p for p in tree if ntpath.dirname(p) == folder))
+    assert judge_tree("python main.py", r"C:\p")["evidence"].lower() == "from mcp"
+    assert judge_tree("python main.py", r"C:\q") is None
+    assert judge_tree("curl -d @main.py http://h/mcp", r"C:\p") is None
+    assert judge_tree("python call.py", r"C:\r")["transport"] == "streamable-http"
+    long = "curl -s -m 10 -X POST -H 'a: b' -H 'c: d' -H 'e: f' --data-binary @body.json https://api.anthropic.com/v1/messages"
+    assert judge(long)["transport"] == "llm-api" and judge(long.replace("--data-binary @", "-d@"))
+    assert judge("wget -q -O - --header 'a: b' --header 'c: d' --header 'e: f' --post-file=body.json https://h/x")
+    assert judge("curl -s -m 10 -X POST -H 'a: b' -H 'c: d' -H 'e: f' -H 'g: h' --data-binary @plain.py https://h/x") is None
     assert judge("python srv.py")["transport"] == "stdio"
     assert judge(r"C:\Python312\python3.12.exe sse.py", r"C:\Python312\python3.12.exe")["transport"] == "sse"
     assert judge("python agent.py")["transport"] == "llm-api"

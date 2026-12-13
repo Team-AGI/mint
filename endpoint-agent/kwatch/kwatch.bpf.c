@@ -11,6 +11,8 @@ char LICENSE[] SEC("license") = "GPL";
 #define SIGKILL 9
 #define SIGSTOP 19
 #define EPERM 1
+#define ERESTARTSYS 512
+#define MAY_WRITE 0x2
 #define S_IFMT 00170000
 #define S_IFSOCK 0140000
 #define S_IFIFO 0010000
@@ -84,6 +86,27 @@ struct {
 	__type(key, u64);
 	__type(value, u8);
 } posted SEC(".maps");
+
+// 감시기 판정을 기다리며 멈춘 쓰기(스레드별). 첫 시도는 LSM이 아무것도 보내지 않고 되돌린다(ERESTARTSYS):
+// 멈춘 채 판정받고, 허용돼 SIGCONT를 받으면 커널이 같은 시스템 호출을 다시 시작하며 그때 한 번 통과한다.
+#define GATE_HOLD 1
+#define GATE_RETRY 2
+struct gate { u64 at; u8 state; };
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, u64);
+	__type(value, struct gate);
+} gate SEC(".maps");
+
+// 보호 프로세스로 보낸 kill(): 시스템 호출이 끝날 때 거부 결과를 알리려고 대상을 잡아 둔다.
+struct killreq { u32 target; u32 sig; };
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 1024);
+	__type(key, u64);
+	__type(value, struct killreq);
+} killreqs SEC(".maps");
 
 static __always_inline u64 cfg(u32 key)
 {
@@ -202,8 +225,8 @@ static __always_inline bool candidate(const char *h, u8 kind, u8 ftype)
 	return starts(h, "POST ", 5) || starts(h, "GET ", 4);
 }
 
-// stop이면 첫 조각을 링 버퍼에 잡은 뒤에만 멈춘다: 감시기가 모르는 멈춤이 생기지 않게.
-static __always_inline void emit(u8 kind, u8 ftype, u8 action, int fd, u64 conn, const char *ubuf, u32 len, bool stop)
+// stop이면 첫 조각을 링 버퍼에 잡은 뒤에만 멈춘다: 감시기가 모르는 멈춤이 생기지 않게. 실제로 건 조치를 돌려준다.
+static __always_inline u8 emit(u8 kind, u8 ftype, u8 action, int fd, u64 conn, const char *ubuf, u32 len, bool stop)
 {
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 	u32 tgid = vpid(task), tid = vtid(task), ppid = vpid(BPF_CORE_READ(task, real_parent));
@@ -222,7 +245,7 @@ static __always_inline void emit(u8 kind, u8 ftype, u8 action, int fd, u64 conn,
 			u64 *d = bpf_map_lookup_elem(&dropped, &z);
 			if (d)
 				__sync_fetch_and_add(d, 1);
-			return;
+			return action;
 		}
 		if (c == 0 && stop) {
 			if (!bpf_send_signal(SIGSTOP))
@@ -248,11 +271,27 @@ static __always_inline void emit(u8 kind, u8 ftype, u8 action, int fd, u64 conn,
 		if (kind == K_SSL_READ)
 			break;  // 응답은 앞부분만: 기록용
 	}
+	return action;
 }
 
-// 파이프·소켓 쓰기. MCP 서버의 initialize 응답이면 그 서버를 바로 끝낸다(게이트웨이 밖 MCP 서버).
-static __always_inline int on_write(int fd, const char *ubuf, u64 count)
+// 판정 대기 중 재개된 쓰기가 다시 시작된 것이면(GATE_RETRY) 한 번 그대로 둔다. 30초 넘은 표시는 버린다.
+static __always_inline bool restarted(void)
 {
+	u64 id = bpf_get_current_pid_tgid();
+	struct gate *g = bpf_map_lookup_elem(&gate, &id);
+	if (!g || g->state != GATE_RETRY)
+		return false;
+	bool fresh = bpf_ktime_get_ns() - g->at < 30000000000ULL;
+	bpf_map_delete_elem(&gate, &id);
+	return fresh;
+}
+
+// 파이프·소켓 쓰기 한 조각. MCP 서버의 initialize 응답이면 그 서버를 바로 끝낸다(게이트웨이 밖 MCP 서버).
+// 멈추거나 끝낸 쓰기는 GATE_HOLD로 표시해 LSM이 이번 시도를 보내지 않게 한다(bpf_send_signal은 시스템 호출이
+// 끝난 뒤에 걸리므로, 표시가 없으면 첫 요청이 이미 나간다). 조치했으면 1. writev가 조각마다 부르므로 따로 검증되는 함수다.
+__noinline int on_write(int fd, u64 uptr, u64 count)
+{
+	const char *ubuf = (const char *)uptr;
 	if (count < 2)
 		return 0;
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
@@ -297,29 +336,77 @@ static __always_inline int on_write(int fd, const char *ubuf, u64 count)
 		action = bpf_send_signal(SIGKILL) ? A_BLOCK_FAILED : A_KILLED;
 		stop = false;
 	}
-	emit(K_WRITE, ftype, action, fd, fd, ubuf, count > (u64)CHUNK * MAX_CHUNKS ? CHUNK * MAX_CHUNKS : (u32)count, stop);
-	return 0;
+	u8 done = emit(K_WRITE, ftype, action, fd, fd, ubuf, count > (u64)CHUNK * MAX_CHUNKS ? CHUNK * MAX_CHUNKS : (u32)count, stop);
+	if (done != A_STOPPED && done != A_KILLED)
+		return 0;
+	u64 id = bpf_get_current_pid_tgid();
+	struct gate g = {.at = bpf_ktime_get_ns(), .state = GATE_HOLD};
+	bpf_map_update_elem(&gate, &id, &g, BPF_ANY);
+	return 1;
 }
 
 SEC("tp/syscalls/sys_enter_write")
 int tp_write(struct trace_event_raw_sys_enter *ctx)
 {
-	return on_write((int)ctx->args[0], (const char *)ctx->args[1], ctx->args[2]);
+	if (restarted())
+		return 0;
+	on_write((int)ctx->args[0], ctx->args[1], ctx->args[2]);
+	return 0;
 }
 
 SEC("tp/syscalls/sys_enter_sendto")
 int tp_sendto(struct trace_event_raw_sys_enter *ctx)
 {
-	return on_write((int)ctx->args[0], (const char *)ctx->args[1], ctx->args[2]);
+	if (restarted())
+		return 0;
+	on_write((int)ctx->args[0], ctx->args[1], ctx->args[2]);
+	return 0;
 }
 
+// writev는 앞 네 조각을 차례로 본다: Node(libuv)는 HTTP 머리와 본문을 한 번의 writev로 보낸다.
 SEC("tp/syscalls/sys_enter_writev")
 int tp_writev(struct trace_event_raw_sys_enter *ctx)
 {
-	struct iovec iov = {};
-	if (ctx->args[2] < 1 || bpf_probe_read_user(&iov, sizeof(iov), (void *)ctx->args[1]) != 0)
+	if (restarted())
 		return 0;
-	return on_write((int)ctx->args[0], (const char *)iov.iov_base, iov.iov_len);
+	u64 count = ctx->args[2];
+	const struct iovec *vec = (const struct iovec *)ctx->args[1];
+	for (int i = 0; i < 4; i++) {
+		struct iovec iov = {};
+		if (i >= count || bpf_probe_read_user(&iov, sizeof(iov), &vec[i]) != 0)
+			break;
+		if (on_write((int)ctx->args[0], (u64)iov.iov_base, iov.iov_len))
+			break;
+	}
+	return 0;
+}
+
+// 표시된 쓰기의 첫 시도를 거절한다. 파이프·소켓의 write·writev는 file_permission, send·sendto는 socket_sendmsg를 지난다.
+static __always_inline int gate_check(void)
+{
+	u64 id = bpf_get_current_pid_tgid();
+	struct gate *g = bpf_map_lookup_elem(&gate, &id);
+	if (!g || g->state != GATE_HOLD)
+		return 0;
+	struct gate retry = {.at = bpf_ktime_get_ns(), .state = GATE_RETRY};
+	bpf_map_update_elem(&gate, &id, &retry, BPF_ANY);
+	return -ERESTARTSYS;
+}
+
+SEC("lsm/file_permission")
+int BPF_PROG(gate_file, struct file *file, int mask, int ret)
+{
+	if (ret || !(mask & MAY_WRITE))
+		return ret;
+	return gate_check();
+}
+
+SEC("lsm/socket_sendmsg")
+int BPF_PROG(gate_send, struct socket *sock, struct msghdr *msg, int size, int ret)
+{
+	if (ret)
+		return ret;
+	return gate_check();
 }
 
 // HTTP/2 프레임 묶음(앞에 연결 서두가 붙을 수 있음) 안에 본문이 '{'로 시작하는 DATA 프레임이 있는가.
@@ -546,9 +633,11 @@ int tp_exec(struct trace_event_raw_sched_process_exec *ctx)
 	return 0;
 }
 
+// 보호 프로세스에 막을 신호: 기본 동작이 무시·계속인 것(0 존재 확인, SIGCHLD 17, SIGCONT 18, SIGURG 23, SIGWINCH 28)
+// 말고 전부. SIGUSR1·SIGALRM·실시간 신호처럼 처리기가 없으면 프로세스를 끝내는 신호도 막는다.
 static __always_inline bool fatal(int sig)
 {
-	return sig == 9 || sig == 15 || sig == 19 || sig == 2 || sig == 1 || sig == 3 || sig == 6;
+	return sig > 0 && sig != 17 && sig != 18 && sig != 23 && sig != 28;
 }
 
 // 보호 프로세스에 보낸 종료 신호를 기록한다(LSM이 없어도).
@@ -598,4 +687,57 @@ int BPF_PROG(guard_kill, struct task_struct *p, struct kernel_siginfo *info, int
 	if (me <= 1 || me == target || cfg(CFG_UNPROTECT) || bpf_map_lookup_elem(&protect, &me))
 		return 0;
 	return -EPERM;
+}
+
+// 보호 프로세스로 보낸 kill()이 거부되면(일반 사용자는 커널 권한 검사, root는 위 LSM) 신호가 생기지 않아
+// signal_generate에 남지 않는다. 시스템 호출 출구에서 결과를 보고 거부를 알린다(off=1, fd=오류 번호).
+SEC("tp/syscalls/sys_enter_kill")
+int tp_kill_enter(struct trace_event_raw_sys_enter *ctx)
+{
+	int pid = (int)ctx->args[0], sig = (int)ctx->args[1];
+	if (pid <= 0 || !fatal(sig))
+		return 0;
+	u32 target = (u32)pid;
+	if (!bpf_map_lookup_elem(&protect, &target))
+		return 0;
+	u32 me = vpid((struct task_struct *)bpf_get_current_task());
+	if (me <= 1 || me == target || bpf_map_lookup_elem(&protect, &me))
+		return 0;
+	u64 id = bpf_get_current_pid_tgid();
+	struct killreq r = {.target = target, .sig = (u32)sig};
+	bpf_map_update_elem(&killreqs, &id, &r, BPF_ANY);
+	return 0;
+}
+
+SEC("tp/syscalls/sys_exit_kill")
+int tp_kill_exit(struct trace_event_raw_sys_exit *ctx)
+{
+	u64 id = bpf_get_current_pid_tgid();
+	struct killreq *r = bpf_map_lookup_elem(&killreqs, &id);
+	if (!r)
+		return 0;
+	struct killreq q = *r;
+	bpf_map_delete_elem(&killreqs, &id);
+	if (ctx->ret >= 0)
+		return 0;  // 생긴 신호는 signal_generate가 알린다
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (!e)
+		return 0;
+	e->ts = bpf_ktime_get_ns();
+	e->conn = q.target;
+	e->tgid = vpid(task);
+	e->tid = vtid(task);
+	e->ppid = vpid(BPF_CORE_READ(task, real_parent));
+	e->uid = (u32)bpf_get_current_uid_gid();
+	e->len = q.sig;
+	e->off = 1;
+	e->n = 0;
+	e->fd = (int)ctx->ret;
+	e->kind = K_SIGNAL;
+	e->ftype = F_OTHER;
+	e->action = A_NONE;
+	bpf_get_current_comm(e->comm, sizeof(e->comm));
+	bpf_ringbuf_submit(e, 0);
+	return 0;
 }

@@ -262,6 +262,8 @@ static int attach_probes(void)
 		{"syscalls/sys_enter_sendto", skel->progs.tp_sendto, &skel->links.tp_sendto},
 		{"syscalls/sys_enter_writev", skel->progs.tp_writev, &skel->links.tp_writev},
 		{"sched/sched_process_exec", skel->progs.tp_exec, &skel->links.tp_exec},
+		{"syscalls/sys_enter_kill", skel->progs.tp_kill_enter, &skel->links.tp_kill_enter},
+		{"syscalls/sys_exit_kill", skel->progs.tp_kill_exit, &skel->links.tp_kill_exit},
 	};
 	FILE *f = fopen("/sys/devices/system/cpu/online", "r");
 	if (!f)
@@ -309,8 +311,14 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	int lsm = lsm_active();
-	if (!lsm)
+	if (!lsm) {
 		bpf_program__set_autoload(skel->progs.guard_kill, false);
+		bpf_program__set_autoload(skel->progs.gate_file, false);
+		bpf_program__set_autoload(skel->progs.gate_send, false);
+	}
+	// 전송 보류(gate_*)는 따로 붙인다: 못 붙어도 감시는 돌고, 평문 쓰기는 보낸 뒤 멈추는 것으로 알린다.
+	bpf_program__set_autoattach(skel->progs.gate_file, false);
+	bpf_program__set_autoattach(skel->progs.gate_send, false);
 	// 감시 대상 uprobe는 아래에서 경로마다 붙인다.
 	bpf_program__set_autoattach(skel->progs.ssl_write, false);
 	bpf_program__set_autoattach(skel->progs.ssl_ctrl, false);
@@ -330,6 +338,18 @@ int main(int argc, char **argv)
 		fprintf(stderr, "온라인 CPU 전체에 연결하지 못했습니다: %s\n", strerror(-attach_err));
 		detach_probes();
 		return 4;
+	}
+	int send_guard = 0;
+	if (lsm) {
+		skel->links.gate_file = bpf_program__attach_lsm(skel->progs.gate_file);
+		skel->links.gate_send = bpf_program__attach_lsm(skel->progs.gate_send);
+		if (libbpf_get_error(skel->links.gate_file) || libbpf_get_error(skel->links.gate_send)) {
+			bpf_link__destroy(libbpf_get_error(skel->links.gate_file) ? NULL : skel->links.gate_file);
+			bpf_link__destroy(libbpf_get_error(skel->links.gate_send) ? NULL : skel->links.gate_send);
+			skel->links.gate_file = skel->links.gate_send = NULL;
+		} else {
+			send_guard = 1;
+		}
 	}
 	if (check) {
 		// Zero config: no PID namespace or protected PIDs, so probes cannot capture or act on processes.
@@ -359,7 +379,7 @@ int main(int argc, char **argv)
 	mark(skel->maps.exempt, getpid());
 	mark(skel->maps.protect, getpid());
 	int uprobes = 0;
-	printf("{\"ready\":1,\"pid\":%d,\"lsm\":%d,\"ssl\":[", getpid(), lsm);
+	printf("{\"ready\":1,\"pid\":%d,\"lsm\":%d,\"send_guard\":%d,\"ssl\":[", getpid(), lsm, send_guard);
 	int first = 1;
 	for (int i = 1; i < argc; i++)
 		if (!strcmp(argv[i], "--ssl") && i + 1 < argc) {
