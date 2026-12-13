@@ -1,0 +1,4 @@
+interface:
+  display_name: "단독형 MINT 도입 신청"
+  short_description: "직원 PC에서 주소와 목적으로 MCP를 신청하고 검토 진행을 확인합니다"
+  default_prompt: "$mint-intake로 주소와 사용 목적을 받아 MCP 도입을 신청해 줘."
