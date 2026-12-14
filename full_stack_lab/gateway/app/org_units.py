@@ -38,7 +38,7 @@ async def migrate_departments(actor: str = "install", extra_names: list[str] | N
                UNION SELECT department FROM account_invitations
                 WHERE NULLIF(btrim(department), '') IS NOT NULL AND org_unit_id IS NULL
                   AND consumed_at IS NULL AND revoked_at IS NULL""")).fetchall()}
-        for name in sorted(n for n in names if len(n) >= 2):
+        for name in sorted(n for n in names if 2 <= len(n) <= 80):
             row = await (await connection.execute(
                 "SELECT id FROM org_units WHERE lower(name)=lower(%s) AND status='active'", (name,))).fetchone()
             if not row:
@@ -128,8 +128,10 @@ async def retire(org_id: str, actor: str) -> dict:
                       (SELECT count(*) FROM server_org_audiences WHERE org_unit_id=%s::uuid) AS approvals,
                       (SELECT count(*) FROM org_server_suspensions WHERE org_unit_id=%s::uuid AND resumed_at IS NULL) AS stops,
                       (SELECT count(*) FROM mcp_intake_requests WHERE registered_server_id IS NULL
-                          AND evidence->'one_click_pending'->'scope'->'audience_org_ids' ? %s) AS pending""",
-            (org_id, org_id, org_id, org_id, org_id))).fetchone()
+                          AND status NOT IN ('REJECTED','WITHDRAWN','FAILED')
+                          AND (evidence->'one_click_pending'->'scope'->'audience_org_ids' ? %s
+                               OR (status='APPROVED' AND evidence->'audience_org_ids' ? %s))) AS pending""",
+            (org_id, org_id, org_id, org_id, org_id, org_id))).fetchone()
         blocking = [label for key, label in (("members", "구성원"), ("invitations", "사용 전 초대"), ("approvals", "조직 지정 승인"),
                                              ("stops", "이용 제한"), ("pending", "승인 진행 중인 도입 신청")) if refs[key]]
         if blocking:

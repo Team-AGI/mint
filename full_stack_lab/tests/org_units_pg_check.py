@@ -156,10 +156,11 @@ async def main() -> int:
                   jobs={str(k): dict(v) for k, v in jobs.items()})
         await db.execute("UPDATE local_jobs SET stopped_at=now(), state='expired' WHERE id = ANY(%s)", ([lost, kept, waiting],))
 
-        # 5d. What a move ends is recorded with it and taken back when processed, by the permissions then.
+        # 5d. What a move ends is recorded with it and taken back when processed, by the permissions then
+        # (an approval obtained before the move).
         await db.execute(
-            """INSERT INTO approvals(id,request_fingerprint,request_payload,status,requested_by,expires_at)
-               VALUES (gen_random_uuid(),'f',%s::jsonb,'APPROVED',%s,now()+interval '10 minutes')""",
+            """INSERT INTO approvals(id,request_fingerprint,request_payload,status,requested_by,expires_at,created_at)
+               VALUES (gen_random_uuid(),'f',%s::jsonb,'APPROVED',%s,now()+interval '10 minutes',now()-interval '1 hour')""",
             (f'{{"server_id": "{server}"}}', f"d-{tag}"))
         pending = await db.fetch_one("SELECT count(*) AS n FROM org_revocations WHERE token=%s AND done_at IS NULL", (f"d-{tag}",))
         with patch("app.mcp_sessions.terminate", AsyncMock(return_value=0)):
@@ -174,6 +175,15 @@ async def main() -> int:
         with patch("app.mcp_sessions.terminate", AsyncMock(return_value=0)):
             back = [d for d in await core.process_org_revocations() if d["token"] == f"d-{tag}"]
         CHECKS.ok("되돌아온 이동은 다시 얻은 권한을 회수하지 않음", back and all(server not in d["servers"] for d in back), back=back)
+        again = await core.process_org_revocations()
+        CHECKS.ok("처리한 회수 작업은 다시 처리하지 않음", not [d for d in again if d["token"] == f"d-{tag}"])
+        # Another member's local work survives a colleague's move (the control hash no longer carries the people).
+        before_hash = local_jobs.control_generation(server)
+        await org_units.move([b], sales_id, "lab-admin")
+        await core.refresh_department_audiences()
+        CHECKS.ok("동료 이동이 서버 실행 통제 해시를 바꾸지 않음", local_jobs.control_generation(server) == before_hash)
+        await org_units.move([b], ops_id, "lab-admin")
+        await core.refresh_department_audiences()
         await core.refresh_department_audiences()
 
         # 5e. A rename that policy rules depend on is refused.

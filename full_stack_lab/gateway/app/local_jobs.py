@@ -318,8 +318,9 @@ def server_of(endpoint: str | None) -> str | None:
 
 # Renewal moves only the deadline of an approval; it is not a change of what the job may do.
 RENEWAL_FIELDS = ('valid_until', 'approval_days')
-# Who is stopped and how units are named change no job's control: each job's own person is checked in authorized().
-PEOPLE_FIELDS = ('withheld_principals', 'allowed_departments')
+# Who else may use the server, who is stopped and how units are named change no job's control: each job's own
+# person is judged in authorized() (audience, unit, stops) at admission, start and every lease renewal.
+PEOPLE_FIELDS = ('allowed_principals', 'allowed_org_ids', 'withheld_principals', 'allowed_departments')
 
 
 def control_generation(server_id: str) -> str:
@@ -545,6 +546,12 @@ async def authorized(connection, device, server, digest, method, *, generation=N
             or row['stopped'] or row['disposed'] or row['policy_hash']!=device['policy_hash']
             or row['device_epoch']!=device['device_epoch'] or row['owner_token']!=device['owner_token']
             or row['local_uid']!=device['local_uid'] or (generation is not None and row['policy_generation']!=generation)):
+        return None
+    from . import registry
+    spec = registry.server(server) or {}
+    # The owner's own place in the audience, now (a unit audience was judged from the database above).
+    if (row['observed'] and spec.get('intake_id') and not spec.get('allowed_org_ids')
+            and not registry.permits(registry.allowed_principals(server), row['owner_token'])):
         return None
     if row['observed']:
         return row if row['lifecycle']=='OPERATING' and row['server_status'] in ('READY','DRIFT') else None

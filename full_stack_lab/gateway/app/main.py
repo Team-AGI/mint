@@ -477,7 +477,8 @@ async def org_membership_changed(request: MembershipChanged, user: dict = Depend
     sessions catch up now instead of at the next periodic refresh."""
     refreshed = await core.refresh_department_audiences()
     revoked = await core.process_org_revocations()
-    return {"refreshed": refreshed, "revoked": [r for r in revoked if r["servers"]]}
+    asked = {m.token for m in request.moved}
+    return {"refreshed": refreshed, "revoked": [r for r in revoked if r["servers"] and (not asked or r["token"] in asked)]}
 
 
 class UserSuspendAllRequest(StrictModel):

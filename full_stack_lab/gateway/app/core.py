@@ -1423,62 +1423,96 @@ async def refresh_department_audiences(server_ids: list[str] | None = None) -> l
     legacy = sorted({n for spec in doc["servers"].values() if not spec.get("allowed_org_ids")
                      for n in spec.get("allowed_departments") or []})
     await org_units.migrate_departments(extra_names=legacy)
-    withheld = await org_units.withheld_by_server()
     async with REGISTER_LOCK:
+        # Read under the lock: a refresh that started earlier never writes an older stop list over a newer one.
+        withheld = await org_units.withheld_by_server()
         doc = registry.runtime()
         for server_id, spec in doc["servers"].items():
             if server_ids is not None and server_id not in server_ids:
                 continue
             before = (spec.get("allowed_principals"), spec.get("allowed_org_ids"), spec.get("allowed_departments"),
                       spec.get("withheld_principals"))
+            if withheld.get(server_id):
+                spec["withheld_principals"] = withheld[server_id]
+            else:
+                spec.pop("withheld_principals", None)
             if spec.get("allowed_org_ids") or spec.get("allowed_departments"):
-                ids = spec.get("allowed_org_ids") or [u["id"] for u in await org_units.by_names(spec.get("allowed_departments") or [])]
+                if spec.get("allowed_org_ids"):
+                    ids = spec["allowed_org_ids"]
+                else:
+                    named = await org_units.by_names(spec.get("allowed_departments") or [])
+                    if len(named) < len({" ".join(n.split()).lower() for n in spec.get("allowed_departments") or []}):
+                        # An earlier approval names a department that could not become a unit: keep it as it was.
+                        logging.getLogger(__name__).warning("unit approval of %s kept by name: unresolved department", server_id)
+                        if before[3] != spec.get("withheld_principals"):
+                            changed.append(server_id)
+                        continue
+                    ids = [u["id"] for u in named]
                 units = await org_units.by_ids(ids)
                 active = [u["id"] for u in units if u["status"] == "active"]
                 spec.update(allowed_org_ids=sorted(u["id"] for u in units),
                             allowed_departments=sorted(u["name"] for u in units),
                             allowed_principals=await org_units.members_of(active))
                 await _write_org_audience(server_id, spec["allowed_org_ids"])
-            if withheld.get(server_id):
-                spec["withheld_principals"] = withheld[server_id]
-            else:
-                spec.pop("withheld_principals", None)
             if before != (spec.get("allowed_principals"), spec.get("allowed_org_ids"), spec.get("allowed_departments"),
                           spec.get("withheld_principals")):
                 changed.append(server_id)
         if changed:
             registry.save_runtime(doc)
             await registry.sync()
+        if server_ids is None:
+            # Relations left by a registration that was not saved, or by a server since taken out, are dropped.
+            await db.execute("DELETE FROM server_org_audiences WHERE NOT (server_id = ANY(%s::text[]))",
+                             ([sid for sid, spec in doc["servers"].items() if spec.get("allowed_org_ids")],))
     return changed
 
 
 async def process_org_revocations(limit: int = 200) -> list[dict]:
-    """Work through recorded unit moves: for each person, end the MCP sessions and call approvals they hold on
-    servers they may not use now (database: other units' approvals, stops). Decided at processing time, so a retry
-    or a move back takes back only what is lost then. Running local work was ended by the move itself."""
-    from . import mcp_sessions, org_units
+    """Work through recorded unit moves, one at a time under the person's own lock (the lock a move and a dispatch
+    take): end the MCP sessions and call approvals they held, from before the move, on servers they may not use
+    now (database: other units' approvals, stops). Something they gained after the move (a move back) is not
+    touched. A failure leaves that move for the next pass and does not hold up the others. Running local work was
+    ended by the move itself."""
     done = []
-    for row in await db.fetch_all("SELECT id, token FROM org_revocations WHERE done_at IS NULL ORDER BY id LIMIT %s", (limit,)):
-        denied = sorted(await org_units.denied_servers(row["token"]))
-        open_sessions = [r["server_id"] for r in await db.fetch_all(
-            """SELECT DISTINCT server_id FROM mcp_client_sessions
-                WHERE principal=%s AND terminated_at IS NULL AND server_id = ANY(%s::text[])""", (row["token"], denied))]
-        sessions = 0
-        for server_id in open_sessions:
-            sessions += await mcp_sessions.terminate(reason="org-moved", principal=row["token"], server_id=server_id)
-        async with db.transaction() as connection:
-            approvals = await (await connection.execute(
-                """UPDATE approvals SET status = CASE WHEN status='PENDING' THEN 'EXPIRED' ELSE status END,
-                          revoked_at = CASE WHEN status='APPROVED' THEN now() ELSE revoked_at END
-                    WHERE requested_by=%s AND status IN ('PENDING','APPROVED') AND revoked_at IS NULL
-                      AND request_payload->>'server_id' = ANY(%s::text[]) RETURNING request_payload->>'server_id' AS server_id""",
-                (row["token"], denied))).fetchall()
-            servers = sorted(set(open_sessions) | {a["server_id"] for a in approvals})
-            result = {"servers": servers, "sessions": sessions, "approvals": len(approvals)}
-            await connection.execute("UPDATE org_revocations SET done_at=now(), result=%s WHERE id=%s",
-                                     (Jsonb(result), row["id"]))
-        done.append({"token": row["token"], **result})
+    for row in await db.fetch_all("SELECT id FROM org_revocations WHERE done_at IS NULL ORDER BY id LIMIT %s", (limit,)):
+        try:
+            result = await _process_org_revocation(row["id"])
+        except Exception:  # retried on the next pass
+            logging.getLogger(__name__).warning("organisation move revocation %s failed", row["id"], exc_info=True)
+            continue
+        if result:
+            done.append(result)
     return done
+
+
+async def _process_org_revocation(revocation_id: int) -> dict | None:
+    from . import org_units
+    async with db.transaction() as connection:
+        row = await (await connection.execute(
+            "SELECT id, token, created_at FROM org_revocations WHERE id=%s AND done_at IS NULL FOR UPDATE SKIP LOCKED",
+            (revocation_id,))).fetchone()
+        if not row:
+            return None  # done, or being done by another pass
+        await connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (row["token"],))
+        denied = sorted(await org_units.denied_servers(row["token"], connection=connection))
+        ended = await (await connection.execute(
+            """UPDATE mcp_client_sessions SET terminated_at=now(), termination_reason='org-moved'
+                WHERE principal=%s AND terminated_at IS NULL AND server_id = ANY(%s::text[]) AND created_at <= %s
+                RETURNING server_id""", (row["token"], denied, row["created_at"]))).fetchall()
+        for server_id in sorted({e["server_id"] for e in ended}):
+            await connection.execute(
+                """INSERT INTO mcp_session_events(reason,principal,server_id,sessions_closed) VALUES ('org-moved',%s,%s,%s)""",
+                (row["token"], server_id, sum(1 for e in ended if e["server_id"] == server_id)))
+        approvals = await (await connection.execute(
+            """UPDATE approvals SET status = CASE WHEN status='PENDING' THEN 'EXPIRED' ELSE status END,
+                      revoked_at = CASE WHEN status='APPROVED' THEN now() ELSE revoked_at END
+                WHERE requested_by=%s AND status IN ('PENDING','APPROVED') AND revoked_at IS NULL AND created_at <= %s
+                  AND request_payload->>'server_id' = ANY(%s::text[]) RETURNING request_payload->>'server_id' AS server_id""",
+            (row["token"], row["created_at"], denied))).fetchall()
+        result = {"servers": sorted({e["server_id"] for e in ended} | {a["server_id"] for a in approvals}),
+                  "sessions": len(ended), "approvals": len(approvals)}
+        await connection.execute("UPDATE org_revocations SET done_at=now(), result=%s WHERE id=%s", (Jsonb(result), row["id"]))
+    return {"token": row["token"], **result}
 
 
 async def update_server_audience(server_id: str, audience: str, users: list[str], actor: str,
@@ -1816,9 +1850,12 @@ async def catalog_watch() -> None:
             pass
         try:
             await refresh_department_audiences()
-            await process_org_revocations()
         except Exception:
             logging.getLogger(__name__).warning("organisation audience refresh failed", exc_info=True)
+        try:
+            await process_org_revocations()
+        except Exception:
+            logging.getLogger(__name__).warning("organisation move revocations failed", exc_info=True)
         try:
             from . import scorecard
             await scorecard.record_daily()
@@ -2460,6 +2497,9 @@ async def _call_upstream(server_id: str, tool: str, arguments: dict, approval_id
                 elif not failure:
                     final_input = dict(dispatch_state["policy_input"])
                     final_input["now"] = datetime.now(UTC).isoformat()
+                    # Rules on the person's unit are judged on their unit at dispatch, not at the first check.
+                    final_input["principal"] = {**(final_input.get("principal") or {}), "department": person.get("department"),
+                                                "org_unit_id": str(person["org_unit_id"]) if person.get("org_unit_id") else None}
                     live = next(row for row in registered if row["name"] == tool)
                     # The description and schema were just matched above; the build id this connection
                     # happened to report is not part of the reviewed contract.
@@ -3226,6 +3266,8 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
             "principal": {
                 "role": role, "synthetic": bool(principal["synthetic"]),
                 "department": principal.get("department"),
+                # The unit as of this call, kept with the decision record.
+                "org_unit_id": str(principal["org_unit_id"]) if principal.get("org_unit_id") else None,
                 "shadow_endpoints": await endpoint_plane.shadow_count_for(user_token),
                 "shadow_listeners": await endpoint_plane.shadow_listener_count_for(user_token),
             },

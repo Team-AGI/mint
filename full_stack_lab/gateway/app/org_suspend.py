@@ -17,8 +17,9 @@ TARGET = "org-server-suspension"
 async def suspend(org_id: str, server_id: str, actor: str, reason: str, batch: str | None = None) -> dict:
     async with db.transaction() as connection:
         await connection.execute("SELECT pg_advisory_xact_lock(1431523923, hashtext(%s))", (f"org-server:{org_id}:{server_id}",))
+        # The unit row first: a move into the unit share-locks it, so it waits for this stop and then meets it.
         unit = await (await connection.execute(
-            "SELECT id, name FROM org_units WHERE id=%s::uuid AND status='active'", (org_id,))).fetchone()
+            "SELECT id, name FROM org_units WHERE id=%s::uuid AND status='active' FOR UPDATE", (org_id,))).fetchone()
         if not unit:
             raise LookupError("활성 조직이 아닙니다.")
         if not await (await connection.execute("SELECT 1 FROM mcp_servers WHERE id=%s", (server_id,))).fetchone():

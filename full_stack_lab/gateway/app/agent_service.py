@@ -76,7 +76,8 @@ async def bootstrap_field_accounts() -> None:
     # initial password was never signed in to. One that was turned back on, or changed, stays as it is.
     retired = await db.fetch_all(
         """UPDATE principals p SET status='deleted', status_changed_by='install', status_changed_at=now()
-            WHERE token = ANY(%s) AND status='disabled' AND user_id = token AND email = token AND display_name = token
+            WHERE token = ANY(%s) AND status='disabled' AND status_changed_by IS NULL
+              AND user_id = token AND email = token AND display_name = token
               AND role = 'admin' AND password_hash = crypt(token, password_hash)
               AND NOT EXISTS (SELECT 1 FROM approval_events e WHERE e.actor = p.token OR e.applicant = p.token OR e.target_id = p.user_id)
               AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.user_token = p.token)
@@ -84,6 +85,7 @@ async def bootstrap_field_accounts() -> None:
               AND NOT EXISTS (SELECT 1 FROM account_invitations i WHERE i.issued_by = p.token)
               AND NOT EXISTS (SELECT 1 FROM mcp_intake_requests r WHERE r.submitted_by = p.token)
               AND NOT EXISTS (SELECT 1 FROM endpoint_agents a WHERE a.owner_token = p.token)
+              AND NOT EXISTS (SELECT 1 FROM signup_requests s WHERE s.reviewed_by = p.token)
           RETURNING user_id""",
         (["admin1", "admin2", "admin3"],))
     for row in retired:
@@ -235,6 +237,13 @@ async def request_signup(request: Signup, http_request: Request):
         raise HTTPException(409, DELETED_USERNAME if existing["status"] == "deleted" else "이미 사용 중인 아이디입니다.")
     if request.invitation_token:
         async with db.transaction() as connection:
+            digest = hashlib.sha256(request.invitation_token.encode()).hexdigest()
+            # The unit row before the invitation row: the order a rename takes them in.
+            target = await (await connection.execute(
+                "SELECT org_unit_id FROM account_invitations WHERE token_sha256=%s AND username=%s", (digest, username))).fetchone()
+            if target and target["org_unit_id"] and not await (await connection.execute(
+                    "SELECT 1 FROM org_units WHERE id=%s AND status='active' FOR SHARE", (target["org_unit_id"],))).fetchone():
+                raise HTTPException(409, "초대한 조직이 없어졌습니다. 관리자에게 새 초대를 요청하세요.")
             invitation = await (await connection.execute(
                 """UPDATE account_invitations SET consumed_at=now()
                    WHERE token_sha256=%s AND username=%s AND consumed_at IS NULL AND revoked_at IS NULL
@@ -243,9 +252,8 @@ async def request_signup(request: Signup, http_request: Request):
             if not invitation:
                 raise HTTPException(409, "초대가 만료·회수·사용되었거나 지정한 아이디와 다릅니다.")
             admin = invitation["role"] == "admin"
-            if invitation["org_unit_id"] and not await (await connection.execute(
-                    "SELECT 1 FROM org_units WHERE id=%s AND status='active' FOR SHARE", (invitation["org_unit_id"],))).fetchone():
-                raise HTTPException(409, "초대한 조직이 없어졌습니다. 관리자에게 새 초대를 요청하세요.")
+            if (target and target["org_unit_id"]) != invitation["org_unit_id"]:
+                raise HTTPException(409, "초대가 바뀌었습니다. 관리자에게 새 초대를 요청하세요.")
             if not admin and not invitation["org_unit_id"] and not invitation["department"]:
                 raise HTTPException(409, "조직이 지정되지 않은 초대입니다. 관리자에게 새 초대를 요청하세요.")
             if admin and len(request.password) < 12:
@@ -850,15 +858,18 @@ async def invite_accounts(request: AccountInvitations, http_request: Request,
     issued = []
     expires = datetime.now(UTC) + timedelta(hours=48)
     async with db.transaction() as connection:
+        # The unit row before any invitation row (a rename locks the unit, then its invitations); its name as of now.
+        if unit:
+            unit = await (await connection.execute(
+                "SELECT id::text AS id, name FROM org_units WHERE id=%s::uuid AND status='active' FOR SHARE", (unit["id"],))).fetchone()
+            if not unit:
+                raise HTTPException(409, "활성 조직이 아닙니다.")
         for name in sorted(names):
             await connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("invite|" + name,))
             if await (await connection.execute("SELECT 1 FROM principals WHERE lower(email)=%s", (name,))).fetchone():
                 raise HTTPException(409, f"이미 등록된 아이디입니다: {name}")
             await connection.execute("UPDATE account_invitations SET revoked_at=now() WHERE username=%s AND consumed_at IS NULL AND revoked_at IS NULL", (name,))
             secret = secrets.token_urlsafe(32)
-            if unit and not await (await connection.execute(
-                    "SELECT 1 FROM org_units WHERE id=%s::uuid AND status='active' FOR SHARE", (unit["id"],))).fetchone():
-                raise HTTPException(409, "활성 조직이 아닙니다.")
             await connection.execute(
                 """INSERT INTO account_invitations(id,username,department,org_unit_id,role,token_sha256,issued_by,expires_at)
                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
@@ -2497,7 +2508,12 @@ async def approved_mcp_rows(user: dict, server_id: str | None = None) -> list[di
               AND r.evidence->'source_approval'->>'commit_sha'=r.commit_sha
               AND r.provenance->'verification'->>'match'='true'
               AND r.provenance->'verification'->>'sha256'=r.evidence->'source_approval'->>'artifact_sha256'
-              AND (r.submitted_by=p.token OR (%s AND p.role='admin'))
+              AND ((%s AND p.role='admin')
+                   OR CASE WHEN jsonb_array_length(COALESCE(r.evidence->'audience_org_ids','[]'::jsonb)) > 0
+                           THEN r.evidence->'audience_org_ids' ? p.org_unit_id::text
+                           WHEN r.evidence ? 'audience_principals'
+                           THEN r.evidence->'audience_principals' ? p.token OR r.evidence->'audience_principals' ? '*'
+                           ELSE r.submitted_by=p.token END)
               AND (NOT ((r.evidence->'source_approval') ? 'risk_acceptance_id') OR EXISTS (
                     SELECT 1 FROM accepted_risks a WHERE a.intake_id=r.id AND a.commit_sha=r.commit_sha
                       AND a.id::text=r.evidence->'source_approval'->>'risk_acceptance_id'
@@ -2505,7 +2521,7 @@ async def approved_mcp_rows(user: dict, server_id: str | None = None) -> list[di
             ORDER BY r.display_name, r.id""", (user["principal"], "admin" in user["roles"]))
     for row in sources:
         sid = intake_proposal.server_id({**row, "id": row["intake_id"]})
-        if server_id is not None and sid != server_id:
+        if server_id is not None and sid != server_id or sid in denied:
             continue
         until = row["grant"].get("expires_at")
         if until and datetime.fromisoformat(until) > datetime.now(UTC):
@@ -2917,14 +2933,15 @@ async def managed_source_plan(row: dict, decision: dict) -> dict:
             "risk_assessment": risk, "managed_risk_input": risk_input}
     # An administrator applies for the organisation: with no audience chosen it is every employee, as a remote
     # approval is by default. An employee's own request stays theirs until an administrator widens it.
-    if (not (row.get("evidence") or {}).get("audience_principals")
+    chosen = row.get("evidence") or {}
+    if ("audience_principals" not in chosen and not chosen.get("audience_org_ids")
             and await db.fetch_one("SELECT 1 FROM principals WHERE token=%s AND role='admin'", (row["submitted_by"],))):
         plan["audience_principals"] = [registry.ALL_PRINCIPALS]
     return plan
 
 
 async def publish_source_approval(row: dict, actor: str, *, days: int = SOURCE_APPROVAL_DAYS,
-                                  provisional_marker: dict | None = None) -> None:
+                                  provisional_marker: dict | None = None, audience: dict | None = None) -> None:
     request_id = row["id"]
     evidence = row.get("evidence") or {}
     previous = evidence.get("source_approval") or {}
@@ -2958,12 +2975,14 @@ async def publish_source_approval(row: dict, actor: str, *, days: int = SOURCE_A
     if acceptance:
         decision["risk_acceptance_id"] = acceptance["id"]
     record["verification"] = {**(record.get("verification") or {}), **checked, "by": actor, "at": now.isoformat()}
-    plan = await managed_source_plan({**row, "provenance": record}, decision)
+    plan = await managed_source_plan({**row, "provenance": record,
+                                      "evidence": {**evidence, **(audience or {})}}, decision)
     updated = await review.transition(
         """UPDATE mcp_intake_requests SET status='APPROVED', evidence=%s, provenance=%s, internal_repo_url=%s,
                   reviewed_by=%s, reviewed_at=%s, updated_at=now()
            WHERE id=%s AND status='VALIDATED' AND commit_sha=%s AND evidence=%s AND provenance=%s RETURNING id""",
-        (Jsonb({**evidence, **plan, "source_approval": decision,
+        (Jsonb({**{k: v for k, v in evidence.items() if not (audience and k in ("audience_org_ids", "audience_departments"))},
+                **(audience or {}), **plan, "source_approval": decision,
                 **({"provisional": {**provisional_marker, "valid_until": decision["expires_at"]}} if provisional_marker else {})}),
          Jsonb(record), internal_url, decision["actor"], approved_at,
          request_id, row["commit_sha"], Jsonb(evidence), Jsonb(row.get("provenance") or {})),
@@ -3091,18 +3110,15 @@ async def approve_intake_source(request_id: UUID, user: dict = Depends(admin_cal
                                                                     org_ids=body.audience_org_ids),
                       **({"audience_org_ids": sorted(u["id"] for u in units),
                           "audience_departments": [u["name"] for u in units]} if units else {})}
-            await db.execute(
-                """UPDATE mcp_intake_requests
-                      SET evidence = (COALESCE(evidence,'{}'::jsonb) - 'audience_org_ids' - 'audience_departments') || %s, updated_at=now()
-                    WHERE id=%s""", (Jsonb(chosen), request_id))
-            row = await approval_row(request_id, user)
+        else:
+            chosen = None
         if (row["intake_kind"] == "repository" and row["status"] == "APPROVED"
                 and (provisional_state(row) or {}).get("open") and (row.get("evidence") or {}).get("source_approval")):
             await formalize_provisional_source(row, user["principal"])
             return {"message": "정식 승인했습니다. 선허용을 정식 승인으로 바꿨습니다."}
         if row["intake_kind"] != "repository" or row["status"] != "VALIDATED" or not row.get("commit_sha"):
             raise HTTPException(409, "저장소 검사가 끝난 신청만 승인할 수 있습니다.")
-        await publish_source_approval(row, user["principal"])
+        await publish_source_approval(row, user["principal"], audience=chosen)
     return {"message": "승인했습니다. 신청자가 CLIMINT에서 소스를 받을 수 있습니다."}
 
 

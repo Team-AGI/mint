@@ -4920,7 +4920,9 @@ const ACTIONS = {
       fields: field.text("reason", "사유", 'required minlength="4" maxlength="500"', "조직 이용 중지") });
     if (!fd) return;
     const r = await gw("org-suspensions", { method: "POST", body: { org_id: box.dataset.orgDetail, server_ids: ids, reason: fd.get("reason").trim() } });
-    toast(`중지 ${r.suspended.length}건 · 건너뜀 ${r.skipped.length}건 · 실패 ${r.failed.length}건`, r.failed.length > 0);
+    const unclosed = r.suspended.reduce((n, x) => n + (x.sessions_unclosed || []).length, 0);
+    toast(`중지 ${r.suspended.length}건 · 건너뜀 ${r.skipped.length}건 · 실패 ${r.failed.length}건${unclosed ? ` · 세션 종료 대기 ${unclosed}건` : ""}`,
+      r.failed.length > 0 || unclosed > 0);
     await reload(); showOrg(box.dataset.orgDetail, "servers");
   },
   async "org-resume"(el) {
@@ -4929,7 +4931,11 @@ const ACTIONS = {
     if (!fd) return;
     const servers = (el.dataset.servers || el.dataset.server || "").split(",").filter(Boolean);
     if (!servers.length) return;
-    const r = await gw("org-suspensions/resume", { method: "POST", body: { org_id: el.dataset.org, server_ids: servers, note: fd.get("note").trim() } });
+    const r = { resumed: [], failed: [] };
+    for (let i = 0; i < servers.length; i += 100) {
+      const part = await gw("org-suspensions/resume", { method: "POST", body: { org_id: el.dataset.org, server_ids: servers.slice(i, i + 100), note: fd.get("note").trim() } });
+      r.resumed.push(...part.resumed); r.failed.push(...part.failed);
+    }
     toast(`재개 ${r.resumed.length}건 · 실패 ${r.failed.length}건`, r.failed.length > 0);
     await reload(); if (el.closest("[data-org-detail]")) showOrg(el.dataset.org, "servers");
   },
