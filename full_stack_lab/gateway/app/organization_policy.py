@@ -19,6 +19,7 @@ def behaviors() -> dict:
 
 # Runtime rules the team catalogue does not list under any policy, mapped to the policy each one carries out.
 RULE_BASIS = {
+    "P-SUSPEND-002": ["POL-O-19"],
     "P-X-APPROVAL-001": ["POL-I-10", "POL-E-20"], "P-X-RESTRICT-001": ["POL-E-07", "POL-E-08"], "P-IMPORTANT-ALERT-001": ["POL-E-17"],
     "P-CONTROL-INPUT-001": ["POL-E-02"], "P-CONTROL-DEFAULT-001": ["POL-E-01"], "P-CONTROL-LEDGER-001": ["POL-E-02"],
     "P-INPUT-001": ["POL-E-03"], "P-MONITOR-001": ["POL-E-25"], "MCP-UPSTREAM-001": ["POL-E-27", "POL-E-24"],
@@ -52,7 +53,9 @@ EVENT_BASIS = {
     "runtime-rollback-request-refused": ["POL-O-10"], "runtime-failed": ["POL-E-27"], "runtime-stopped": ["POL-O-19"],
     "runtime-egress": ["POL-E-07", "POL-E-14"], "runtime-image-scan": ["POL-O-07"], "solo-mode": ["POL-R-03"],
     "ledger-retention": ["POL-D-08", "POL-E-25"], "audit-annotate": ["POL-E-26"], "addon-result": ["POL-E-25"], "litellm-sync": ["POL-E-25"],
-    "user-server-suspend": ["POL-O-19"], "user-server-resume": ["POL-O-19"], "account-restore": ["POL-R-15"], "account-status": ["POL-R-15"],
+    "user-server-suspend": ["POL-O-19"], "user-server-resume": ["POL-O-19"],
+    "org-server-suspend": ["POL-O-19"], "org-server-resume": ["POL-O-19"],
+    "org-unit-create": ["POL-R-15"], "org-unit-rename": ["POL-R-15"], "org-unit-retire": ["POL-R-15"], "account-org": ["POL-R-15", "POL-E-01"], "account-restore": ["POL-R-15"], "account-status": ["POL-R-15"],
     "server-audience": ["POL-R-15", "POL-E-01"], "account-kit-mode": ["POL-E-06"],
     "upstream-credential-connect": ["POL-R-13", "POL-R-14"], "upstream-credential-disconnect": ["POL-R-13", "POL-D-03"],
     "call-request": ["POL-I-10", "POL-E-20"], "call-explanation-view": ["POL-E-20"], "call-approve": ["POL-E-20", "POL-E-21"],
@@ -125,7 +128,6 @@ async def tunables() -> list[dict]:
         alert_delivery,
         consent,
         core,
-        endpoint_plane,
         registry,
         self_confirm,
         volume,
@@ -147,13 +149,12 @@ async def tunables() -> list[dict]:
         principals = registry.allowed_principals(server_id)
         if principals is not None and registry.ALL_PRINCIPALS not in principals and spec.get("intake_id"):
             departments = spec.get("allowed_departments") or []
-            audience.append((server_id, "", f"부서 {', '.join(departments)}" if departments
+            audience.append((server_id, "", f"조직 {', '.join(departments)}" if departments
                              else "신청자 또는 지정 직원" if principals else "지정 직원 없음"))
     try:
         mode = await core.enforcement_mode()
-        activation = (await endpoint_plane.endpoint_settings()).get("auto_activate", False)
-    except Exception:  # noqa: BLE001 - a failed lookup blanks these two values only
-        mode, activation = None, None
+    except Exception:  # noqa: BLE001 - report unavailable enforcement state
+        mode = None
     windows = " · ".join("1회" if w == 0 else f"{w}분" for w in core.APPROVAL_WINDOWS)
     current = {
         "call_limit": f"{core.RATE_LIMIT_CALLS}회 / {core.RATE_LIMIT_WINDOW_SECONDS}초",
@@ -170,7 +171,7 @@ async def tunables() -> list[dict]:
         "intake_valid_days": "90일 (1~365일)",
         "consent_days": f"{consent.CONSENT_DAYS}일",
         "enforcement": {"enforce": "집행", "monitor": "관찰"}.get(mode),
-        "endpoint_activation": None if activation is None else ("자동" if activation else "관리자 확인 후"),
+        "endpoint_activation": "관리자 확인 후",
         "alert_escalate": f"{alert_delivery.ESCALATE_SECONDS // 60}분",
     }
     overrides = {"window_documents": window, "tool_scope": scope, "audience": audience}

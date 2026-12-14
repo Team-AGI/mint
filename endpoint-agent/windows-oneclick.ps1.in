@@ -118,13 +118,11 @@ try {
     $enrollment = Join-Path $private 'enrollment.json'
     [IO.File]::WriteAllBytes($enrollment, $files['enrollment.json'])
     $requestPath = Join-Path $private 'request.json'
-    # The signed-in employee's own account; a kit downloaded with the advanced option asks for the companion.
-    $isolated = ([Text.Encoding]::UTF8.GetString($files['enrollment.json']) | ConvertFrom-Json).isolated -eq $true
     # The kit carries no enrollment token, so without this sign-in every one-click install would stop in the worker.
     $token = Read-EndpointKitLogin $manifest.gateway_url ([Text.Encoding]::UTF8.GetString($files['root.crt'])) ([Text.Encoding]::UTF8.GetString($files['root.sha256']).Trim())
     if (-not $token) { exit 1 }
     $request = @{ action='install'; mode='managed'; user=$Context.user; requester_sid=$Context.sid;
-        isolated_account=$isolated; enrollment=$enrollment; kit_enrollment_token=$token }
+        enrollment=$enrollment; kit_enrollment_token=$token }
     [IO.File]::WriteAllText($requestPath, ($request | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
     $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $arguments = '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File "' + (Join-Path $paths.code 'windows-worker.ps1') +

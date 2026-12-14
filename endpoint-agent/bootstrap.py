@@ -2,14 +2,10 @@
 """One elevation, one connected endpoint: everything between "run the file" and "type claude".
 
 The employee runs install.sh from the kit, confirms the sudo prompt once and answers nothing else.
-Simple mode (the default) leaves the employee's own account and harnesses as they are and adds
-the managed settings, the header helper and the reporting service; the Gateway activates the PC when
-its install checks pass (if the organization allows it) and still decides every call. --isolated (or a
-kit downloaded with 「고급: 격리 계정」) is the earlier install: required packages, the approved harness
-binaries, a separate managed account for an administrator, AppArmor/nftables confinement, and an
-administrator's activation. The install ends by measuring a model answer, the tool count and one
-approved server's initialize. An existing install is replaced after enrollment and policy retrieval, so the same file is also the
-repair, the reinstall and the switch between modes.
+New Linux installs use the employee's existing account and harnesses. An existing
+managed account is serviced in place only when its original credentials are present.
+The gateway requires administrator activation of new devices. Enrollment and policy
+retrieval precede replacement of any working install.
 """
 from __future__ import annotations
 
@@ -152,10 +148,10 @@ def install_packages(manager: str, names: list[str], env: dict) -> bool:
                check=False, quiet=True, env=env).returncode == 0
 
 
-def ensure_packages(isolated: bool = True) -> None:
+def ensure_packages(isolated: bool = False) -> None:
     """필수 구성요소와 컨테이너 엔진을 설치 한 번에 갖춘다. 없는 도구만 한 번에 조회·설치하고(패키지 관리자 갱신도 한 번),
     엔진은 못 받아도 설치를 멈추지 않는다: 원격 MCP는 엔진 없이 쓰고, 로컬 MCP만 엔진 설치 뒤 쓸 수 있다.
-    간편 모드는 컴파일러·방화벽·AppArmor 도구가 필요 없고, curl·openssl도 없으면 시도만 한다."""
+    신규 설치는 컴파일러·방화벽·AppArmor 도구가 필요 없고, curl·openssl도 없으면 시도만 한다."""
     wanted = REQUIRED if isolated else OPTIONAL
     missing = [tool for tool in wanted if not shutil.which(tool)]
     if missing or not has_engine():
@@ -307,23 +303,27 @@ def place_harnesses(employee: str) -> dict[str, dict]:
 
 # -- the managed account ------------------------------------------------------------
 
-def managed_account(employee: str) -> tuple[str, bool]:
-    """The employee's own account when it is an ordinary one; otherwise a created companion.
-
-    An administrator account cannot be confined by a profile it can edit, so the harnesses run as
-    a separate ordinary account — the same split Windows uses for contained agent connectors.
-    """
-    if not groups_of(employee) & PRIVILEGED:
+def installation_account(employee):
+    """Only renew a legacy account from its protected local registration."""
+    candidates = [name for name in (employee, companion_of(employee)) if installed(name)]
+    if not candidates:
         return employee, False
-    name = ("managed-" + employee)[:31]
+    if len(candidates) != 1:
+        raise Failed("이전 설치가 여러 개입니다. 기존 등록을 유지합니다.")
+    name = candidates[0]
     try:
-        pwd.getpwnam(name)
-    except KeyError:
-        step(f"관리 계정 만들기: {name}")
-        run("useradd", "--create-home", "--shell", "/bin/bash", "--comment", "MCP managed harness account", name)
-    if groups_of(name) & PRIVILEGED:
-        raise Failed(f"{name} 계정에 관리 권한이 있어 통제를 설치할 수 없습니다")
-    return name, True
+        config = json.loads((STATE / name / "config.json").read_text())
+        account = pwd.getpwnam(name)
+    except (OSError, ValueError, KeyError):
+        raise Failed("기존 설치 정보를 확인할 수 없습니다. 기존 등록을 유지합니다.") from None
+    if not isinstance(config, dict) or config.get("mode", "isolated") not in ("simple", "isolated"):
+        raise Failed("기존 설치 정보를 확인할 수 없습니다.")
+    legacy = config.get("mode", "isolated") == "isolated"
+    if (config.get("username") != name or config.get("uid") != account.pw_uid
+            or (name != employee and (not legacy or config.get("owner_uid") != pwd.getpwnam(employee).pw_uid))
+            or (legacy and groups_of(name) & PRIVILEGED)):
+        raise Failed("기존 설치 계정이 일치하지 않습니다. 기존 등록을 유지합니다.")
+    return name, legacy
 
 
 MARK = b"#!/bin/bash\n# mcpgw"
@@ -554,7 +554,7 @@ def failure_reason(output: str) -> str:
 
 
 def install_managed(account: str, placed: dict[str, dict], enrollment: Path, owner_uid: int | None = None,
-                    mode: str = "isolated", *, prepared=None) -> dict:
+                    mode: str = "simple", *, prepared=None) -> dict:
     step(f"관리형 연결 설치: {account}")
     if mode == "isolated":
         close_sessions(account)  # simple mode leaves the employee's own sessions running
@@ -786,8 +786,6 @@ def main() -> int:
     parser.add_argument("--user", help="설치 대상 직원 계정(기본: 설치를 실행한 계정)")
     parser.add_argument("--enrollment", type=Path, default=HERE / "enrollment.json")
     parser.add_argument("--remove", action="store_true", help="이 PC의 연결만 제거")
-    parser.add_argument("--isolated", action="store_true",
-                        help="고급: 별도 관리 계정·AppArmor·UID 방화벽으로 하네스를 격리(관리자 활성화)")
     parser.add_argument("--skip-login", action="store_true", help="하네스 모델 로그인을 건너뜀")
     args = parser.parse_args()
     if args.self_check:
@@ -838,10 +836,10 @@ def main() -> int:
             if not sys.stdout.isatty():
                 print(json.dumps({"removed": employee}, ensure_ascii=False))
             return 0
-        isolated = args.isolated or bundle.get("isolated") is True
-        SCREEN = managed.Screen("내 PC 연결 · " + ("격리 계정" if isolated else "간편 모드"))
+        account, legacy = installation_account(employee)
+        SCREEN = managed.Screen("내 PC 연결")
         try:
-            return connect(managed, employee, isolated, args, started)
+            return connect(managed, employee, account, legacy, args, started)
         except BaseException:
             SCREEN.close_step("✗")
             raise
@@ -862,7 +860,8 @@ def main() -> int:
         return 1
 
 
-def connect(managed, employee: str, isolated: bool, args, started: float) -> int:
+def connect(managed, employee: str, account: str, isolated: bool, args, started: float) -> int:
+    companion = account != employee
     mode = "isolated" if isolated else "simple"
     try:
         managed.legacy_linux_preflight(mode)
@@ -883,10 +882,6 @@ def connect(managed, employee: str, isolated: bool, args, started: float) -> int
         credentials.append(bundle["enrollment_token"])
     step("구성요소 확인")
     ensure_packages(isolated)
-    if isolated:
-        account, companion = managed_account(employee)
-    else:
-        account, companion = employee, False
     try:
         prepared = managed.enroll(bundle, account, pwd.getpwnam(account).pw_uid, mode)
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
@@ -895,16 +890,12 @@ def connect(managed, employee: str, isolated: bool, args, started: float) -> int
                      + " · 기존 설치는 유지됩니다.") from None
     credentials.append(prepared[0]["device_key"])
     managed.diagnostic("prepared", None)
-    legacy = legacy_companion(employee)
-    for previous in (employee, companion_of(employee)):
-        if installed(previous):
-            rollback(previous)
+    if installed(account):
+        rollback(account)
     if isolated:
         step("승인 하네스 배치")
         placed = place_harnesses(employee)
     else:
-        remove_shims(companion_of(employee))
-        remove_companion(employee, legacy)
         step("하네스 찾기")
         placed = {name: {"path": path} for name, path in find_clients(employee).items()}
     try:
@@ -938,8 +929,6 @@ def connect(managed, employee: str, isolated: bool, args, started: float) -> int
                   harnesses=({name: item.get("digests", {}) for name, item in placed.items()} if isolated
                              else {name: item["path"] for name, item in placed.items()}),
                   checks=dict(cells), install_seconds=installing, total_seconds=round(time.monotonic() - started))
-    if isolated and companion:
-        say(f"격리 계정 {account}에서 실행됩니다. 평소 계정({employee})에서 {' 또는 '.join(placed)}를 실행하세요.")
     say("로컬 MCP 준비(폴더 만들기·이미지 받기): 백그라운드 진행" if result["state"] == "active"
         else "로컬 MCP 준비(폴더 만들기·이미지 받기): 활성화 뒤 백그라운드 진행")
     say("연결 상태: mint (실시간 화면) · mint --check (연결 확인)")

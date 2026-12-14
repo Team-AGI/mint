@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from psycopg.errors import ObjectNotInPrerequisiteState
 from psycopg.types.json import Jsonb
 
-from . import addon, cache, connections, credential_inventory, connectors, core, db, decommission, dispatch, disposal, endpoint_plane, local_jobs, ops_response, privacy, secret_scan, upstream, user_suspend
+from . import addon, cache, connections, credential_inventory, connectors, core, db, decommission, dispatch, disposal, endpoint_plane, local_jobs, mcp_sessions, ops_response, org_suspend, privacy, secret_scan, upstream, user_suspend
 from .core import (
     OPA_URL,
     approve_request,
@@ -410,19 +410,75 @@ async def suspensions(_: dict = Depends(admin_caller)) -> dict:
 @app.post("/api/suspensions")
 async def suspend_use(request: SuspendRequest, user: dict = Depends(admin_caller)) -> dict:
     try:
-        return await user_suspend.suspend(request.user_token, request.server_id, user["principal"], request.reason)
+        result = await user_suspend.suspend(request.user_token, request.server_id, user["principal"], request.reason)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    await core.refresh_department_audiences()  # tool lists and PC settings stop offering it now
+    return result
 
 
 @app.post("/api/suspensions/{suspension_id}/resume")
 async def resume_use(suspension_id: int, request: OpsResume, user: dict = Depends(admin_caller)) -> dict:
     try:
-        return await user_suspend.resume(suspension_id, user["principal"], request.note)
+        result = await user_suspend.resume(suspension_id, user["principal"], request.note)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    await core.refresh_department_audiences()
+    return result
+
+
+class OrgSuspendRequest(StrictModel):
+    org_id: uuid.UUID
+    server_ids: list[str] = Field(min_length=1, max_length=100)
+    reason: str = Field(min_length=4, max_length=500)
+
+
+class OrgResumeRequest(StrictModel):
+    org_id: uuid.UUID
+    server_ids: list[str] | None = Field(default=None, max_length=100)
+    note: str = Field(min_length=4, max_length=500)
+
+
+@app.get("/api/org-suspensions")
+async def org_suspensions(org_id: uuid.UUID | None = None, _: dict = Depends(admin_caller)) -> dict:
+    return {"suspensions": await org_suspend.listing(str(org_id) if org_id else None)}
+
+
+@app.post("/api/org-suspensions")
+async def suspend_org_use(request: OrgSuspendRequest, user: dict = Depends(admin_caller)) -> dict:
+    result = await org_suspend.suspend_many(str(request.org_id), request.server_ids, user["principal"], request.reason)
+    await core.refresh_department_audiences()
+    return result
+
+
+@app.post("/api/org-suspensions/resume")
+async def resume_org_use(request: OrgResumeRequest, user: dict = Depends(admin_caller)) -> dict:
+    result = await org_suspend.resume_many(str(request.org_id), request.server_ids, user["principal"], request.note)
+    await core.refresh_department_audiences()
+    return result
+
+
+class Move(StrictModel):
+    token: str = Field(min_length=1, max_length=200)
+    from_: uuid.UUID | None = Field(default=None, alias="from")
+    to: uuid.UUID | None = None
+
+
+class MembershipChanged(StrictModel):
+    moved: list[Move] = Field(default_factory=list, max_length=500)
+
+
+@app.post("/api/org-units/membership-changed")
+async def org_membership_changed(request: MembershipChanged, user: dict = Depends(admin_caller)) -> dict:
+    """After accounts change unit, sign up or are approved: rewrite the people lists of every server and take back
+    what each move ended. The next call is already decided by the database; this makes tool lists, PCs and open
+    sessions catch up now instead of at the next periodic refresh."""
+    refreshed = await core.refresh_department_audiences()
+    revoked = await core.process_org_revocations()
+    asked = {m.token for m in request.moved}
+    return {"refreshed": refreshed, "revoked": [r for r in revoked if r["servers"] and (not asked or r["token"] in asked)]}
 
 
 class UserSuspendAllRequest(StrictModel):
@@ -438,14 +494,18 @@ class UserResumeAllRequest(StrictModel):
 @app.post("/api/user-suspensions/stop-all")
 async def suspend_all_use(request: UserSuspendAllRequest, user: dict = Depends(admin_caller)) -> dict:
     try:
-        return await user_suspend.suspend_all(request.user_token, user["principal"], request.reason)
+        result = await user_suspend.suspend_all(request.user_token, user["principal"], request.reason)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
+    await core.refresh_department_audiences()
+    return result
 
 
 @app.post("/api/user-suspensions/resume-all")
 async def resume_all_use(request: UserResumeAllRequest, user: dict = Depends(admin_caller)) -> dict:
-    return await user_suspend.resume_all(request.user_token, user["principal"], request.note)
+    result = await user_suspend.resume_all(request.user_token, user["principal"], request.note)
+    await core.refresh_department_audiences()
+    return result
 
 
 async def _absent() -> None:
@@ -553,7 +613,7 @@ async def registry_view(user: dict = Depends(admin_caller)) -> dict:
             # which servers came from a Console registration, and until when they may be used.
             "registrations": {sid: {key: spec.get(key) for key in ("valid_until", "intake_id", "registered_by", "registered_at",
                                                                     "data_class", "tools", "tool_reviews", "provenance", "provisional",
-                                                                    "allowed_principals", "allowed_departments", "supplier_assurance", "supplier_assurance_unconfirmed", "residency", "residency_review", "risk_assessment",
+                                                                    "allowed_principals", "allowed_departments", "allowed_org_ids", "supplier_assurance", "supplier_assurance_unconfirmed", "residency", "residency_review", "risk_assessment",
                                                                     "blocked_tools")}
                                   | {"address_tools": sorted(name for name, constraint in (spec.get("parameter_constraints") or {}).items()
                                                              if review.pinned_addresses(constraint))}
@@ -1313,7 +1373,8 @@ async def registry_tool_window_volume(server_id: str, tool: str, request: ToolWi
 class ServerAudience(StrictModel):
     audience: Literal["all", "requester", "selected", "departments"]
     users: list[str] = Field(default_factory=list, max_length=100)
-    departments: list[str] = Field(default_factory=list, max_length=50)
+    departments: list[str] = Field(default_factory=list, max_length=50)  # earlier clients: unit names
+    org_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
 
 
 class ToolBlock(StrictModel):
@@ -1384,7 +1445,8 @@ async def registry_tool_block(server_id: str, tool: str, request: ToolBlock, use
 async def registry_server_audience(server_id: str, request: ServerAudience,
                                    user: dict = Depends(admin_caller)) -> dict:
     try:
-        return await core.update_server_audience(server_id, request.audience, request.users, user["principal"], request.departments)
+        return await core.update_server_audience(server_id, request.audience, request.users, user["principal"], request.departments,
+                                                 [str(i) for i in request.org_ids])
     except LookupError as exc:
         raise HTTPException(404, "도입 승인으로 Console에서 등록한 서버가 아닙니다.") from exc
     except ValueError as exc:
@@ -2138,11 +2200,6 @@ class ListenerReport(StrictModel):
         return self
 
 
-class EndpointSettingsUpdate(StrictModel):
-    auto_activate: bool = False
-    simple_allowed: bool | None = None
-
-
 class ScanPolicyUpdate(StrictModel):
     enabled: bool | None = None
     allowed_cidrs: list[str] | None = Field(default=None, max_length=16)
@@ -2460,20 +2517,6 @@ async def endpoint_scan_policy_update(request: ScanPolicyUpdate,
         raise HTTPException(422, str(exc)) from exc
 
 
-@app.get("/api/endpoint/settings")
-async def endpoint_settings_read(user: dict = Depends(admin_caller)) -> dict:
-    return await endpoint_plane.endpoint_settings()
-
-
-@app.put("/api/endpoint/settings")
-async def endpoint_settings_update(request: EndpointSettingsUpdate, user: dict = Depends(admin_caller)) -> dict:
-    try:
-        return await endpoint_plane.set_endpoint_settings(user["principal"], request.auto_activate,
-                                                          simple_allowed=request.simple_allowed)
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-
-
 @app.post("/api/endpoint/inventory")
 async def endpoint_report(request: EndpointReport,
                           device: dict = Depends(endpoint_device("inventory"))) -> dict:
@@ -2555,7 +2598,6 @@ async def endpoint_inventory(classification: str | None = None,
         "entries": entries["rows"],
         "listeners": listeners["rows"],
         "scan_policy": await endpoint_plane.scan_policy(),
-        "settings": await endpoint_plane.endpoint_settings(),
         "os_events": events["rows"],
         "managed_events": managed,
         "pages": {name: {key: page[key] for key in ("total", "limit", "next_cursor")}

@@ -1164,24 +1164,13 @@ def _same_pc(old: dict, hostname: str, platform: str, machine_id: str | None, lo
     return old["hostname"] == hostname
 
 
-async def endpoint_settings() -> dict:
-    row = await db.fetch_one("SELECT simple_allowed, updated_by, updated_at FROM endpoint_settings WHERE id=1")
-    item = dict(row) if row else {"simple_allowed": False, "updated_by": None, "updated_at": None}
-    item["auto_activate"] = False  # compatibility with clients predating independent device approval
-    if item.get("updated_at"):
-        item["updated_at"] = item["updated_at"].isoformat()
-    return item
+async def previous_registration_restriction() -> bool:
+    # Preserve an explicit restriction from a pre-upgrade deployment.
+    row = await db.fetch_one("SELECT simple_allowed FROM endpoint_settings WHERE id=1")
+    return not (row and row["simple_allowed"])
 
 
-async def set_endpoint_settings(actor: str, auto_activate: bool = False, *, simple_allowed: bool | None = None) -> dict:
-    if auto_activate:
-        raise ValueError("신규 장치는 등록 정보만으로 자동 활성화할 수 없습니다.")
-    if simple_allowed is not None:
-        await db.execute("""INSERT INTO endpoint_settings(id,auto_activate,simple_allowed,updated_by,updated_at)
-                               VALUES (1,false,%s,%s,now())
-                           ON CONFLICT (id) DO UPDATE SET auto_activate=false, simple_allowed=EXCLUDED.simple_allowed,
-                              updated_by=EXCLUDED.updated_by,updated_at=EXCLUDED.updated_at""", (simple_allowed, actor))
-    return await endpoint_settings()
+REGISTRATION_RESTRICTED = "이전 조직 정책에서 새 PC 등록을 제한했습니다. 기존 PC 업데이트만 가능합니다."
 
 
 async def managed_registration_event(connection, endpoint_id, owner, kind, detail):
@@ -1208,8 +1197,8 @@ async def _finish_replaced_jobs(raw, previous_key, username, platform, mode):
     if not previous or managed_platform(previous) != platform or managed_mode(previous) != mode:
         return
     if mode == "simple" and (previous["held"] or previous["managed_state"] != "active"
-                             or not previous["activated_by"]) and not (await endpoint_settings())["simple_allowed"]:
-        raise PermissionError("조직에서 새 장치는 격리 계정으로만 등록할 수 있습니다.")
+                             or not previous["activated_by"]) and await previous_registration_restriction():
+        raise PermissionError(REGISTRATION_RESTRICTED)
     active = await db.fetch_all(
         """UPDATE local_jobs SET stop_requested=true WHERE device_id=%s
            AND started_at IS NOT NULL AND stopped_at IS NULL RETURNING id""", (previous["endpoint_id"],))
@@ -1281,11 +1270,18 @@ async def consume_enrollment(raw: str, key: str, hostname: str, username: str, u
             if (not held and old["managed_state"] == "active" and old["activated_by"]
                     and managed_mode(old) == mode):
                 inherited = old
+        # A missing mode is never a request for current-account enrollment.
+        # macOS retains its own account protocol. Linux/Windows legacy clients
+        # must authenticate the existing account before renewing it.
+        if old and managed_mode(old) != mode:
+            raise PermissionError("기존 PC의 보호 설정과 다릅니다. 기존 등록을 유지합니다.")
+        if platform != "macos" and mode == "isolated" and not old:
+            raise PermissionError("이 설치 파일은 기존 PC 갱신 전용입니다. 콘솔에서 최신 설치 파일을 받으세요.")
         if mode == "simple" and not inherited:
             settings = await (await connection.execute(
                 "SELECT simple_allowed FROM endpoint_settings WHERE id=1 FOR SHARE")).fetchone()
             if not settings or not settings["simple_allowed"]:
-                raise PermissionError("조직에서 새 장치는 격리 계정으로만 등록할 수 있습니다.")
+                raise PermissionError(REGISTRATION_RESTRICTED)
         detail = ({"local_sid": local_sid, "helper_command": helper_command} if platform == "windows"
                   else {"managed_platform": "macos"} if platform == "macos" else {})
         if relay_command and platform == "windows":

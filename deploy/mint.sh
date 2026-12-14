@@ -17,7 +17,7 @@ usage() {
 ./mint.sh restore <백업 디렉터리>            백업에서 복구(현재 데이터를 덮어씀)
 ./mint.sh upgrade                            백업 뒤 현재 체크아웃 판본으로 빌드·기동
 ./mint.sh set-password <아이디>              비밀번호 변경(표준 입력 또는 프롬프트)
-./mint.sh add-account <아이디> --role 관리자|직원 [--department 부서] [--ai-gateway]
+./mint.sh add-account <아이디> --role 관리자|직원 [--department 조직] [--ai-gateway]
 ./mint.sh litellm enable --url <관리 origin> --bindings <매핑.json> [--ca <PEM>] [--route mint|direct] < 관리 키 파일
 ./mint.sh litellm check | status | rotate-key < 새 키 파일 | disable
 ./mint.sh logs [서비스]                      로그
@@ -170,7 +170,7 @@ read_password() {
 }
 
 # 콘솔은 기동할 때마다 root(관리자)·user(직원) 기본 계정을 아이디와 같은 비밀번호로 만든다(이미 있으면 그대로).
-# 게시 포트를 열기 전에 root의 설치용 비밀번호를 설정하고 기본 직원 계정과 기본 관리자 admin1~3은 중지한다.
+# 게시 포트를 열기 전에 root의 설치용 비밀번호를 설정하고 기본 직원 계정은 중지한다(admin1~3은 더 만들지 않는다).
 # 비밀번호를 이미 바꾼 서버(업그레이드·복구)에서는 아무것도 바꾸지 않는다.
 first_admin() {
   local pw="rootrootroot"
@@ -184,9 +184,6 @@ with psycopg.connect(os.environ["DATABASE_URL"]) as db:
     db.execute("""UPDATE principals SET status = %s
                   WHERE token = %s AND role <> %s AND password_hash = crypt(token, password_hash)""",
                ("disabled", "user", "admin"))
-    db.execute("""UPDATE principals SET status = %s
-                  WHERE token = ANY(%s) AND password_hash = crypt(token, password_hash)""",
-               ("disabled", ["admin1", "admin2", "admin3"]))
 print(n)')"
   if [[ "$rotated" == 1 ]]; then
     (umask 077; printf '%s\n' "$pw" > "$DEPLOY_DIR/initial-admin-password")
@@ -475,7 +472,7 @@ set_password() {
 }
 
 add_account() {
-  local name="${1:?아이디를 지정하세요}" role="" department="운영" gateway=0
+  local name="${1:?아이디를 지정하세요}" role="" department="" gateway=0
   shift
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -500,9 +497,18 @@ with psycopg.connect(os.environ["DATABASE_URL"]) as db:
     if db.execute("SELECT 1 FROM principals WHERE lower(email)=lower(%s) OR user_id=%s OR token=%s", (name, name, token)).fetchone():
         sys.exit("이미 있는 아이디입니다")
     # AI 게이트웨이 전용 직원은 PC 키트 없이 자기 MCP 토큰을 받는다. 판정·원장은 다른 직원과 같다.
-    db.execute("""INSERT INTO principals(token,user_id,email,display_name,role,department,password_hash,managed_required,ai_gateway_only)
-                  VALUES (%s,%s,%s,%s,%s,%s,crypt(%s, gen_salt(%s, 12)),%s,%s)""",
-               (token, name, name, name, db_role, department, sys.stdin.read(), "bf", db_role != "admin" and not gateway, gateway))
+    # --department names an organisation unit (made if there is none of that name); without it the account has none.
+    unit = " ".join(department.split())
+    org = None
+    if unit and db_role != "admin":
+        if not 2 <= len(unit) <= 80:
+            sys.exit("조직 이름은 2~80자로 적으세요")
+        found = db.execute("SELECT id, name FROM org_units WHERE status=%s AND lower(name)=lower(%s)", ("active", unit)).fetchone()
+        org = found or db.execute("INSERT INTO org_units(name, created_by) VALUES (%s, %s) RETURNING id, name", (unit, "cli")).fetchone()
+    db.execute("""INSERT INTO principals(token,user_id,email,display_name,role,department,org_unit_id,password_hash,managed_required,ai_gateway_only)
+                  VALUES (%s,%s,%s,%s,%s,%s,%s,crypt(%s, gen_salt(%s, 12)),%s,%s)""",
+               (token, name, name, name, db_role, org[1] if org else None, org[0] if org else None,
+                sys.stdin.read(), "bf", db_role != "admin" and not gateway, gateway))
 print(("관리자" if db_role == "admin" else "직원") + " 계정을 만들었습니다: " + name)' "$name" "$role" "$department" "$gateway"
 }
 

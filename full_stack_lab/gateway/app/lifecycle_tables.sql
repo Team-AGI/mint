@@ -327,7 +327,7 @@ CREATE TABLE IF NOT EXISTS endpoint_scan_policy (
 );
 INSERT INTO endpoint_scan_policy(id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 
--- 새 PC 자동 활성화. 간편 모드 PC가 설치 점검을 통과하면 게이트웨이가 활성화한다. 끄면 관리자 확인.
+-- 신규 PC는 관리자 활성화가 필요하다. 이전 조직의 신규 등록 제한은 갱신 후에도 유지한다.
 CREATE TABLE IF NOT EXISTS endpoint_settings (
   id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
   auto_activate boolean NOT NULL DEFAULT false,

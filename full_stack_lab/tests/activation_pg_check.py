@@ -13,8 +13,7 @@ async def scenarios():
     await apply_schema()
     owner = "activation-user"
     await add_principal(owner)
-    settings = await plane.endpoint_settings()
-    CHECKS.ok("new installation requires independent approval", not settings["auto_activate"] and settings["simple_allowed"])
+    CHECKS.ok("fresh deployment allows standard installation", not await plane.previous_registration_restriction())
     with isolated_disposal(), patch.dict(os.environ, IDP_ISSUER="https://127.0.0.1"):
         first, key = await enroll(owner)
         await db.execute("UPDATE endpoint_settings SET auto_activate=true WHERE id=1")
@@ -34,13 +33,9 @@ async def scenarios():
         CHECKS.ok("upgrade preserves active devices but migrates insecure default",
                   first["managed_state"] == "active" and not (await db.fetch_one(
                       "SELECT auto_activate FROM endpoint_settings WHERE id=1"))["auto_activate"])
-        try:
-            await plane.set_endpoint_settings("root", True)
-        except ValueError:
-            CHECKS.ok("legacy client cannot revert the authority policy", True)
-        else:
-            raise AssertionError("unsafe setting accepted")
-        await plane.set_endpoint_settings("root", simple_allowed=False)
+        await db.execute("UPDATE endpoint_settings SET simple_allowed=false WHERE id=1")
+        await apply_schema()
+        CHECKS.ok("upgrade keeps prior registration restriction", await plane.previous_registration_restriction())
         try:
             await enroll(owner, host="new-machine")
         except PermissionError:
@@ -54,17 +49,31 @@ async def scenarios():
         renamed, _ = await enroll(owner, current_key, host="office-renamed")
         CHECKS.ok("renamed device generates a replacement alert", bool(await db.fetch_one(
             "SELECT 1 FROM ops_alerts WHERE origin_id=%s AND kind='endpoint-replaced'", (renamed["endpoint_id"],))))
-        isolated, _ = await enroll(owner, host="new-machine", mode="isolated")
-        CHECKS.ok("isolated registration waits for a person", isolated["managed_state"] == "pending")
+        for mode in ("simple", "isolated"):
+            try:
+                await enroll(owner, host="new-machine", mode=mode)
+            except PermissionError:
+                CHECKS.ok(f"restriction prevents alternate enrollment via {mode}", True)
+            else:
+                raise AssertionError(mode)
+        await db.execute("UPDATE endpoint_settings SET simple_allowed=true WHERE id=1")
+        legacy, legacy_key = await enroll(owner, host="legacy")
+        await db.execute("UPDATE endpoint_agents SET detail=detail - 'mode' WHERE endpoint_id=%s",
+                         (legacy["endpoint_id"],))
+        await db.execute("UPDATE endpoint_settings SET simple_allowed=false WHERE id=1")
+        renewed, _ = await enroll(owner, legacy_key, host="legacy", mode="isolated")
+        CHECKS.ok("authenticated legacy renewal keeps previous checks",
+                  plane.managed_mode(await fetch(renewed)) == "isolated" and renewed["managed_state"] == "pending")
+        await db.execute("UPDATE endpoint_settings SET simple_allowed=true WHERE id=1")
+        await enroll(owner, host="new-machine")
         await add_principal("other-employee")
-        await enroll("other-employee", host="new-machine", mode="isolated")
+        await enroll("other-employee", host="new-machine")
         alerts = await db.fetch_all("SELECT kind,evidence FROM ops_alerts WHERE origin='endpoint'")
         CHECKS.ok("registration, additional device, replacement and owner conflict visible",
                   {a["kind"] for a in alerts} == {"endpoint-registration", "endpoint-registration-conflict", "endpoint-replaced"}
                   and any(a["evidence"]["owner_mismatch"] for a in alerts)
                   and any(a["evidence"]["additional_device"] for a in alerts))
-        await plane.set_endpoint_settings("root", simple_allowed=True)
-        CHECKS.ok("registration mode restored", (await plane.endpoint_settings())["simple_allowed"])
+        CHECKS.ok("fixture restored", not await plane.previous_registration_restriction())
     return CHECKS.finish()
 
 

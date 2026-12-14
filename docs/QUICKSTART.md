@@ -36,7 +36,7 @@ mint servers
 mint logs 1
 ```
 
-키트 설치 모드와 터미널 신청 방법은 [처음 시작하기](user-guide/getting-started.md)와 [간단 사용법](user-guide/quick-use.md)에 있습니다.
+키트 설치 방법과 터미널 신청 방법은 [처음 시작하기](user-guide/getting-started.md)와 [간단 사용법](user-guide/quick-use.md)에 있습니다.
 
 ## 조직 정책, 업데이트, 복구
 

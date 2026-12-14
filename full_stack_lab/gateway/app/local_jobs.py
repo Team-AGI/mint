@@ -318,6 +318,9 @@ def server_of(endpoint: str | None) -> str | None:
 
 # Renewal moves only the deadline of an approval; it is not a change of what the job may do.
 RENEWAL_FIELDS = ('valid_until', 'approval_days')
+# Who else may use the server, who is stopped and how units are named change no job's control: each job's own
+# person is judged in authorized() (audience, unit, stops) at admission, start and every lease renewal.
+PEOPLE_FIELDS = ('allowed_principals', 'allowed_org_ids', 'withheld_principals', 'allowed_departments')
 
 
 def control_generation(server_id: str) -> str:
@@ -326,7 +329,7 @@ def control_generation(server_id: str) -> str:
     Hash only the relevant control so another server's registration or renewal does not stop this job."""
     from . import pac, registry
     reviewed = registry.CATALOG_PATH.read_bytes() if registry.CATALOG_PATH.exists() else b''
-    spec = {key: value for key, value in (registry.server(server_id) or {}).items() if key not in RENEWAL_FIELDS}
+    spec = {key: value for key, value in (registry.server(server_id) or {}).items() if key not in RENEWAL_FIELDS + PEOPLE_FIELDS}
     return hashlib.sha256(canonical({'catalog': hashlib.sha256(reviewed).hexdigest(), 'server': spec,
                                      'capabilities': pac.capabilities()})).hexdigest()
 
@@ -513,6 +516,10 @@ async def authorized(connection, device, server, digest, method, *, generation=N
         e.managed_state,e.status AS device_status,e.policy_hash,e.device_epoch,e.owner_token,e.local_uid,
         EXISTS(SELECT 1 FROM user_server_suspensions x WHERE x.user_token=e.owner_token
                AND x.server_id=a.server_id AND x.resumed_at IS NULL) AS suspended,
+        EXISTS(SELECT 1 FROM org_server_suspensions x WHERE x.org_unit_id=p.org_unit_id
+               AND x.server_id=a.server_id AND x.resumed_at IS NULL) AS org_suspended,
+        (NOT EXISTS(SELECT 1 FROM server_org_audiences g WHERE g.server_id=a.server_id)
+         OR EXISTS(SELECT 1 FROM server_org_audiences g WHERE g.server_id=a.server_id AND g.org_unit_id=p.org_unit_id)) AS org_permitted,
         EXISTS(SELECT 1 FROM local_run_stops x WHERE (x.server_id='' OR x.server_id=a.server_id)
                AND (x.user_token='' OR x.user_token=e.owner_token) AND (x.device_id='' OR x.device_id=e.endpoint_id)) AS stopped,
         EXISTS(SELECT 1 FROM disposal_blocks x WHERE x.server_id=a.server_id AND x.kind IN ('server','credential')) AS disposed,
@@ -535,9 +542,16 @@ async def authorized(connection, device, server, digest, method, *, generation=N
     if not row or row['revoked'] or row['withdrawn'] or row['expires_at']<=datetime.now(UTC) or row['manifest_sha256']!=digest:
         return None
     if (row['account_status']!='active' or row['device_status']!='active' or row['managed_state']!='active'
-            or row['suspended'] or row['stopped'] or row['disposed'] or row['policy_hash']!=device['policy_hash']
+            or row['suspended'] or row['org_suspended'] or not row['org_permitted']
+            or row['stopped'] or row['disposed'] or row['policy_hash']!=device['policy_hash']
             or row['device_epoch']!=device['device_epoch'] or row['owner_token']!=device['owner_token']
             or row['local_uid']!=device['local_uid'] or (generation is not None and row['policy_generation']!=generation)):
+        return None
+    from . import registry
+    spec = registry.server(server) or {}
+    # The owner's own place in the audience, now (a unit audience was judged from the database above).
+    if (row['observed'] and spec.get('intake_id') and not spec.get('allowed_org_ids')
+            and not registry.permits(registry.allowed_principals(server), row['owner_token'])):
         return None
     if row['observed']:
         return row if row['lifecycle']=='OPERATING' and row['server_status'] in ('READY','DRIFT') else None

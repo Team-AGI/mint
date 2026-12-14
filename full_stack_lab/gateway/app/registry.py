@@ -117,6 +117,18 @@ def permits(allowed: list[str] | None, token: str) -> bool:
     return allowed is None or ALL_PRINCIPALS in allowed or token in allowed
 
 
+def withheld(server_id: str, token: str) -> bool:
+    """A unit or personal stop in force for this person on this server, as last refreshed from the database
+    (core.refresh_department_audiences). The call check reads the database itself."""
+    return token in ((_runtime_spec(server_id) or {}).get("withheld_principals") or [])
+
+
+def usable(server_id: str, token: str) -> bool:
+    """Whether this person may use this server now: in its audience and not stopped. Listings, PC settings and the
+    CLI use this; the call check decides the same from the database."""
+    return permits(allowed_principals(server_id), token) and not withheld(server_id, token)
+
+
 def allowed_principals(server_id: str) -> list[str] | None:
     """Who may call a server; None means whoever the policy allows.
 

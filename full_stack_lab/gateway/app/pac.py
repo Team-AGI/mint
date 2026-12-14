@@ -88,7 +88,8 @@ def scope(principal: dict, server: str, tool: str, action: str, resources: list,
     envelope = spec.get("allowed_principals")
     if envelope is not None:
         terms = (spec.get("tool_reviews") or {}).get(tool) or {}
-        allowed = (registry.permits(envelope, principal["token"]) and tool in spec.get("tools", {})
+        allowed = (registry.permits(envelope, principal["token"]) and not registry.withheld(server, principal["token"])
+                   and tool in spec.get("tools", {})
                    and tool not in (spec.get("blocked_tools") or []))
         # A remote review approves the explicitly selected feature and declared
         # data class. An argument-induced escalation is outside that approval.
@@ -179,7 +180,7 @@ def servers_for(principal: dict) -> list[str]:
     them and what a managed harness configuration may carry."""
     usable = []
     for server_id, spec in sorted(registry.servers().items()):
-        if not registry.permits(registry.allowed_principals(server_id), principal["token"]):
+        if not registry.usable(server_id, principal["token"]):
             continue
         if any(visible(principal, server_id, tool, action)
                for tool, action in spec.get("tools", {}).items() if tool in registry.reviewed_tools(server_id)):

@@ -107,7 +107,7 @@ async def _request(user_token: str, server_id: str, tool: str, grade: str, tool_
 async def request_server(principal: dict, server_id: str, data_class: str) -> None:
     """Queue reviewed, permitted tools together; this creates no grant or execution authority."""
     user_token = principal["token"]
-    if not registry.permits(registry.allowed_principals(server_id), user_token):
+    if not registry.usable(server_id, user_token):
         return
     spec = registry.server(server_id) or {}
     reviewed = registry.reviewed_tools(server_id)

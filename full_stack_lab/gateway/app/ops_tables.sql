@@ -158,3 +158,59 @@ CREATE TABLE IF NOT EXISTS mcp_scorecard_daily (
   recorded_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (server_id, day)
 );
+
+-- Organisation units (flat, one per account). Permission is decided by the unit's id; the name is for display,
+-- and each record keeps the id and name it had when it was written.
+CREATE TABLE IF NOT EXISTS org_units (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text NOT NULL CHECK (char_length(name) BETWEEN 2 AND 80),
+  status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'retired')),
+  created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS org_units_active_name ON org_units(lower(name)) WHERE status = 'active';
+ALTER TABLE principals ADD COLUMN IF NOT EXISTS org_unit_id uuid REFERENCES org_units(id);
+CREATE INDEX IF NOT EXISTS principals_org_unit_idx ON principals(org_unit_id);
+-- The organisations an approval is for. The final dispatch check and local runs read this, not the registry
+-- file, so moving a person out of a unit stops their next call at once.
+CREATE TABLE IF NOT EXISTS server_org_audiences (
+  server_id text NOT NULL,
+  org_unit_id uuid NOT NULL REFERENCES org_units(id),
+  PRIMARY KEY (server_id, org_unit_id)
+);
+-- An administrator stops one organisation's use of one server; new members are covered as they join.
+CREATE TABLE IF NOT EXISTS org_server_suspensions (
+  id bigserial PRIMARY KEY,
+  org_unit_id uuid NOT NULL REFERENCES org_units(id),
+  server_id text NOT NULL REFERENCES mcp_servers(id),
+  reason text NOT NULL,
+  suspended_by text NOT NULL,
+  suspended_at timestamptz NOT NULL DEFAULT now(),
+  resumed_at timestamptz,
+  resumed_by text,
+  resume_note text
+);
+CREATE UNIQUE INDEX IF NOT EXISTS org_server_suspensions_active
+  ON org_server_suspensions(org_unit_id, server_id) WHERE resumed_at IS NULL;
+DO $$ BEGIN
+  IF to_regclass('account_invitations') IS NOT NULL THEN
+    ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS org_unit_id uuid REFERENCES org_units(id);
+    ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT 'employee';
+  END IF;
+END $$;
+
+-- Taking back what a unit move ended (MCP sessions, call approvals not yet used). Written in the move's own
+-- transaction; the gateway works through it right after the move and on every refresh, deciding from the person's
+-- permissions at that moment, so a failed request is retried and a move back is not undone.
+CREATE TABLE IF NOT EXISTS org_revocations (
+  id bigserial PRIMARY KEY,
+  token text NOT NULL,
+  from_org uuid,
+  to_org uuid,
+  created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  done_at timestamptz,
+  result jsonb
+);
+CREATE INDEX IF NOT EXISTS org_revocations_open_idx ON org_revocations(id) WHERE done_at IS NULL;

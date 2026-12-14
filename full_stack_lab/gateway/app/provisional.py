@@ -167,7 +167,9 @@ async def activate(intake_id: uuid.UUID, caller: str) -> dict:
         return {"outcome": "skipped", "reason": "not-remote"}
     if row["status"] == "APPROVED" and (row["evidence"] or {}).get("provisional") and not row["registered_server_id"]:
         return await _finish(row)
-    if row["status"] != "HOLD" or (row["evidence"] or {}).get("provisional"):
+    # An administrator who has opened the approval (its proposal is recorded) decides it; opening ahead of them
+    # would register against their proposal.
+    if row["status"] != "HOLD" or (row["evidence"] or {}).get("provisional") or (row["evidence"] or {}).get("approval_proposal"):
         return {"outcome": "skipped", "reason": "not-remote"}
     facts = {"address_in_use": await address_in_use(row["endpoint_url"] or ""), "remote": row["intake_kind"] == "remote-endpoint"}
     reason = eligibility(facts)
@@ -216,7 +218,7 @@ async def activate(intake_id: uuid.UUID, caller: str) -> dict:
         changed = await review.transition(
             """UPDATE mcp_intake_requests SET status='APPROVED', evidence=%s, provenance=%s, risk_input=%s, reviewed_by=%s,
                       reviewed_at=now(), updated_at=now()
-                WHERE id=%s AND status='HOLD' AND evidence=%s RETURNING id,status""",
+                WHERE id=%s AND status='HOLD' AND evidence=%s AND NOT evidence ? 'approval_proposal' RETURNING id,status""",
             (Jsonb(evidence), Jsonb(source), Jsonb(plan["risk_input"]), ACTOR, intake_id, Jsonb(row["evidence"])),
             kind="intake-approve", outcome="approved", target_kind="intake", target_id=intake_id, actor=ACTOR,
             applicant=row["submitted_by"], reason="검사 기준 선허용",

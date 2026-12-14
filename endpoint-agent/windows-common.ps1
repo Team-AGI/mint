@@ -423,7 +423,7 @@ $script:EndpointText = @{
         open_console = '콘솔 열기'; language = 'English'; remove = '제거'; close = '닫기';
         connection = '연결 상태'; management = '관리 상태'; way = '연결 방식'; servers = '승인 서버'; harness = '하네스';
         reported = '최근 보고'; model = '모델 응답'; tools = '도구'; server = '서버 연결'; gateway = '게이트웨이'; next = '다음 할 일';
-        mode_simple = '간편 모드 · 게이트웨이 판정'; mode_isolated = '격리 계정'; ok = '정상'; failed = '실패';
+        ok = '정상'; failed = '실패';
         active = '활성'; pending = '활성화 대기'; quarantined = '격리됨'; revoked = '철회됨'; removed = '제거됨'; unknown = '확인 필요';
         no_harness_probe = '하네스 없음'; skipped = '건너뜀'; terminal = '터미널 화면';
         waiting = '활성화 대기'; not_checked = '확인 전'; checking = '확인 중'; check_failed = '확인 응답 없음 · [연결 확인]을 다시 누르세요';
@@ -439,8 +439,7 @@ $script:EndpointText = @{
         next_check = '[연결 확인]을 누르세요'; next_ready = 'claude 또는 codex를 실행하세요';
         start = '시작'; install = '설치'; retry = '다시 시도'; step = '단계'; location = '설치 위치'; account = '대상 계정';
         scope = '관측 범위'; permission = '설치 권한'; progress = '진행률'; result = '결과'; log = '로그 파일';
-        isolated = '고급: 격리 계정 (관리자 활성화)'; permission_simple = '관리자 권한 확인 1회 · 지금 계정 그대로';
-        permission_isolated = '관리자 권한 · 격리 계정 로그아웃 필요'; title_install = '엔드포인트 설치'; title_remove = '엔드포인트 제거';
+        permission_current = '관리자 권한 확인 1회'; title_install = '엔드포인트 설치'; title_remove = '엔드포인트 제거';
         done_install = '설치 완료'; done_remove = '제거 완료'; checking_gateway = '게이트웨이 연결 확인'; confirm = '설치 위치 · 관측 범위 확인' }
     en = @{ product = 'MINT'; mint_account = 'MINT ID'; mint_password = 'Password'; sign_in = 'Sign in';
         mint_invalid = 'Sign in: check ID and password'; mint_locked = 'Sign in: account locked or pending approval';
@@ -452,7 +451,7 @@ $script:EndpointText = @{
         open_console = 'Open console'; language = '한국어'; remove = 'Remove'; close = 'Close';
         connection = 'Connection'; management = 'Management'; way = 'Mode'; servers = 'Approved servers'; harness = 'Harnesses';
         reported = 'Last report'; model = 'Model answer'; tools = 'Tools'; server = 'Server'; gateway = 'Gateway'; next = 'Next step';
-        mode_simple = 'Simple mode · decided by the gateway'; mode_isolated = 'Isolated account'; ok = 'OK'; failed = 'failed';
+        ok = 'OK'; failed = 'failed';
         active = 'Active'; pending = 'Waiting for activation'; quarantined = 'Quarantined'; revoked = 'Revoked'; removed = 'Removed'; unknown = 'Needs attention';
         no_harness_probe = 'No harness'; skipped = 'Skipped'; terminal = 'Terminal view';
         waiting = 'Waiting for activation'; not_checked = 'Not checked'; checking = 'Checking'; check_failed = 'No answer · press [Check connection] again';
@@ -468,8 +467,7 @@ $script:EndpointText = @{
         next_check = 'Press [Check connection]'; next_ready = 'Run claude or codex';
         start = 'Start'; install = 'Install'; retry = 'Retry'; step = 'Step'; location = 'Location'; account = 'Account';
         scope = 'Observed'; permission = 'Permission'; progress = 'Progress'; result = 'Result'; log = 'Log file';
-        isolated = 'Advanced: isolated account (administrator activation)'; permission_simple = 'One administrator approval · this account as it is';
-        permission_isolated = 'Administrator · isolated account signed out'; title_install = 'Endpoint setup'; title_remove = 'Endpoint removal';
+        permission_current = 'One administrator approval'; title_install = 'Endpoint setup'; title_remove = 'Endpoint removal';
         done_install = 'Installed'; done_remove = 'Removed'; checking_gateway = 'Checking the gateway'; confirm = 'Location and scope' }
 }
 
