@@ -425,10 +425,10 @@ async def pc_kit() -> dict | None:
     rows = await db.fetch_all(
         "SELECT id FROM mcp_servers WHERE status IN ('READY','DRIFT') AND COALESCE(lifecycle,'OPERATING')='OPERATING' ORDER BY id")
     servers = ",".join(row["id"] for row in rows)
-    automatic = await db.fetch_one("SELECT auto_activate FROM endpoint_settings WHERE id=1")
+    settings = await db.fetch_one("SELECT simple_allowed FROM endpoint_settings WHERE id=1")
     # The Console selects the first platform.
     return {"url": "/api/pc-kit", "servers": servers, "platforms": ["windows", "macos", "linux"],
-            "auto_activate": bool(automatic["auto_activate"]) if automatic else True}
+            "auto_activate": False, "simple_allowed": bool(settings and settings["simple_allowed"])}
 
 
 def kit_download_hash(ticket: str, platform: str, delivery: str, packaging: str, isolated: bool) -> str:

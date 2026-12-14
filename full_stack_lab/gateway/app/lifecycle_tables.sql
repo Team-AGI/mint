@@ -330,10 +330,15 @@ INSERT INTO endpoint_scan_policy(id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 -- 새 PC 자동 활성화. 간편 모드 PC가 설치 점검을 통과하면 게이트웨이가 활성화한다. 끄면 관리자 확인.
 CREATE TABLE IF NOT EXISTS endpoint_settings (
   id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-  auto_activate boolean NOT NULL DEFAULT true,
+  auto_activate boolean NOT NULL DEFAULT false,
   updated_by text,
   updated_at timestamptz
 );
+-- Existing activations stay valid. A self-reported check must never grant a new
+-- activation, even for installations upgraded from the old default.
+ALTER TABLE endpoint_settings ALTER COLUMN auto_activate SET DEFAULT false;
+ALTER TABLE endpoint_settings ADD COLUMN IF NOT EXISTS simple_allowed boolean NOT NULL DEFAULT true;
+UPDATE endpoint_settings SET auto_activate=false WHERE auto_activate;
 INSERT INTO endpoint_settings(id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 -- 관리자가 하네스 기본 기능·커넥터 통제를 바꾼 시각. 바로 전 통제로 온 heartbeat는 격리가 아니라 뒤처짐이다.
 ALTER TABLE endpoint_settings ADD COLUMN IF NOT EXISTS controls_changed_at timestamptz;

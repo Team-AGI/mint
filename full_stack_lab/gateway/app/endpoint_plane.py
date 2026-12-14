@@ -1142,17 +1142,22 @@ def _same_pc(old: dict, hostname: str, platform: str, machine_id: str | None, lo
 
 
 async def endpoint_settings() -> dict:
-    row = await db.fetch_one("SELECT auto_activate, updated_by, updated_at FROM endpoint_settings WHERE id=1")
-    item = dict(row) if row else {"auto_activate": True, "updated_by": None, "updated_at": None}
+    row = await db.fetch_one("SELECT simple_allowed, updated_by, updated_at FROM endpoint_settings WHERE id=1")
+    item = dict(row) if row else {"simple_allowed": False, "updated_by": None, "updated_at": None}
+    item["auto_activate"] = False  # compatibility with clients predating independent device approval
     if item.get("updated_at"):
         item["updated_at"] = item["updated_at"].isoformat()
     return item
 
 
-async def set_endpoint_settings(actor: str, auto_activate: bool) -> dict:
-    await db.execute("""INSERT INTO endpoint_settings(id,auto_activate,updated_by,updated_at) VALUES (1,%s,%s,now())
-                        ON CONFLICT (id) DO UPDATE SET auto_activate=EXCLUDED.auto_activate,
-                          updated_by=EXCLUDED.updated_by, updated_at=EXCLUDED.updated_at""", (auto_activate, actor))
+async def set_endpoint_settings(actor: str, auto_activate: bool = False, *, simple_allowed: bool | None = None) -> dict:
+    if auto_activate:
+        raise ValueError("신규 장치는 등록 정보만으로 자동 활성화할 수 없습니다.")
+    if simple_allowed is not None:
+        await db.execute("""INSERT INTO endpoint_settings(id,auto_activate,simple_allowed,updated_by,updated_at)
+                               VALUES (1,false,%s,%s,now())
+                           ON CONFLICT (id) DO UPDATE SET auto_activate=false, simple_allowed=EXCLUDED.simple_allowed,
+                              updated_by=EXCLUDED.updated_by,updated_at=EXCLUDED.updated_at""", (simple_allowed, actor))
     return await endpoint_settings()
 
 
@@ -1178,6 +1183,8 @@ async def consume_enrollment(raw: str, key: str, hostname: str, username: str, u
                  RETURNING owner_token""", (_hash_key(raw),))).fetchone()
         if not grant:
             raise PermissionError("설치 키트가 만료·소비됐거나 계정이 비활성 상태입니다. 새 키트를 받으세요.")
+        if mode not in {"simple", "isolated"} or (mode == "simple" and platform not in {"windows", "linux"}):
+            raise PermissionError("지원되지 않는 PC 설치 모드입니다.")
         # Inventory attributes can establish a collision, never ownership. Serialize
         # retries even when there is no earlier row to lock on a first install.
         owner = grant["owner_token"]
@@ -1214,6 +1221,11 @@ async def consume_enrollment(raw: str, key: str, hostname: str, username: str, u
             if (not held and old["managed_state"] == "active" and old["activated_by"]
                     and managed_mode(old) == mode):
                 inherited = old
+        if mode == "simple" and not inherited:
+            settings = await (await connection.execute(
+                "SELECT simple_allowed FROM endpoint_settings WHERE id=1 FOR SHARE")).fetchone()
+            if not settings or not settings["simple_allowed"]:
+                raise PermissionError("조직에서 새 장치는 격리 계정으로만 등록할 수 있습니다.")
         detail = ({"local_sid": local_sid, "helper_command": helper_command} if platform == "windows"
                   else {"managed_platform": "macos"} if platform == "macos" else {})
         if relay_command and platform == "windows":
@@ -1252,9 +1264,21 @@ async def consume_enrollment(raw: str, key: str, hostname: str, username: str, u
                 "INSERT INTO endpoint_managed_events(endpoint_id,owner_token,kind,detail) VALUES (%s,%s,'activated',%s)",
                 (endpoint_id, grant["owner_token"], Jsonb({"actor": inherited["activated_by"], "inherited_from": inherited["endpoint_id"],
                                                            "note": "같은 직원·같은 PC의 재설치로 이전 장치의 활성화를 이어받음"})))
+        mismatch = any(r["owner_token"] != owner for r in matches)
+        duplicate = await (await connection.execute(
+            """SELECT 1 FROM endpoint_agents WHERE owner_token=%s AND endpoint_id<>%s
+                 AND status='active' AND device_epoch IS NOT NULL AND endpoint_id<>%s LIMIT 1""",
+            (owner, endpoint_id, old["endpoint_id"] if old else ""))).fetchone()
+        alert_kind = ("endpoint-registration-conflict" if conflict else
+                      "endpoint-replaced" if old else "endpoint-registration")
+        await connection.execute(
+            """INSERT INTO ops_alerts(kind,origin,origin_id,evidence,synthetic)
+               VALUES (%s,'endpoint',%s,%s,false) ON CONFLICT DO NOTHING""",
+            (alert_kind, endpoint_id, Jsonb({"endpoint_id": endpoint_id, "mode": mode, "platform": platform,
+              "additional_device": bool(duplicate), "owner_mismatch": mismatch, "activation_required": not inherited})))
         if conflict:
             await managed_registration_event(connection, endpoint_id, owner, "registration-conflict",
-                                             {"owner_mismatch": any(r["owner_token"] != owner for r in matches)})
+                                             {"owner_mismatch": mismatch})
         if old:
             previous_id = old["endpoint_id"]
             # The locked device row serializes admission. For an idle device
@@ -1588,12 +1612,8 @@ async def heartbeat(device: dict, policy_hash: str, hashes: dict, checks: dict, 
     compliant = (installed
                  and set(checks) == managed_checks(device, checks) and all(value is True for value in checks.values())
                  and (simple or not user_command_settings))
-    # A new simple-mode PC whose install checks pass is activated by the Gateway itself when the organization
-    # allows it; isolated installs and reinstalls of a held PC still wait for an administrator.
-    automatic = (compliant and simple and device["managed_state"] == "pending"
-                 and not (device.get("detail") or {}).get("held_from")
-                 and not (device.get("detail") or {}).get("registration_conflict")
-                 and (await endpoint_settings())["auto_activate"])
+    # A heartbeat describes compliance only. Activation requires an administrator
+    # or authenticated continuity established in the registration transaction.
     # The host report is not a compliance input: another account on the device does not
     # quarantine the managed one; it is shown as a bypass path (integrations.device_state).
     # A heartbeat without the report drops the previous one: an old "no other account"
@@ -1618,20 +1638,12 @@ async def heartbeat(device: dict, policy_hash: str, hashes: dict, checks: dict, 
         row = await (await connection.execute(
             """UPDATE endpoint_agents SET heartbeat_at=now(),last_seen_at=now(),policy_hash=%s,
                  configuration_hashes=%s,enforcement_checks=%s, detail=(detail - 'host') || %s,
-                 managed_state=CASE WHEN NOT %s AND NOT %s THEN 'quarantined' WHEN %s AND managed_state='pending' THEN 'active'
-                                    ELSE managed_state END,
-                 activated_by=CASE WHEN %s AND managed_state='pending' THEN 'auto' ELSE activated_by END,
-                 activated_at=CASE WHEN %s AND managed_state='pending' THEN now() ELSE activated_at END
+                 managed_state=CASE WHEN NOT %s AND NOT %s THEN 'quarantined' ELSE managed_state END
                WHERE endpoint_id=%s AND status='active' RETURNING managed_state""",
-            (policy_hash, Jsonb(hashes), Jsonb(checks), Jsonb(detail), compliant, behind, automatic, automatic, automatic,
+            (policy_hash, Jsonb(hashes), Jsonb(checks), Jsonb(detail), compliant, behind,
              device["endpoint_id"]))).fetchone()
         if not row:
             raise PermissionError("폐기한 장치는 heartbeat로 복구할 수 없습니다.")
-        if automatic and row["managed_state"] == "active" and device["managed_state"] == "pending":
-            await connection.execute(
-                "INSERT INTO endpoint_managed_events(endpoint_id,owner_token,kind,detail) VALUES (%s,%s,'activated',%s)",
-                (device["endpoint_id"], device["owner_token"], Jsonb({"actor": "auto", "note": "설치 점검 통과로 자동 활성화",
-                                                                      "policy_hash": policy_hash})))
         if quality:
             await connection.execute(
                 """INSERT INTO endpoint_network_samples(endpoint_id,measured_at,rtt_p50_ms,rtt_p95_ms,jitter_ms,failure_pct,probes)
@@ -1640,7 +1652,7 @@ async def heartbeat(device: dict, policy_hash: str, hashes: dict, checks: dict, 
                  quality["jitter_ms"], quality["failure_pct"], quality["probes"]))
             await connection.execute("DELETE FROM endpoint_network_samples WHERE measured_at < now() - make_interval(days => %s)",
                                      (NETWORK_RETENTION_DAYS,))
-        if (not compliant and not behind) or (row["managed_state"] != device["managed_state"] and not automatic):
+        if not compliant and not behind:
             await connection.execute(
                 "INSERT INTO endpoint_managed_events(endpoint_id,owner_token,kind,detail) VALUES (%s,%s,'quarantined',%s)",
                 (device["endpoint_id"], device["owner_token"], Jsonb({"policy_hash": policy_hash, "checks": checks,
