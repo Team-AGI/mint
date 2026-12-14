@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from psycopg.errors import ObjectNotInPrerequisiteState
 from psycopg.types.json import Jsonb
 
-from . import addon, cache, connections, credential_inventory, connectors, core, db, decommission, dispatch, disposal, endpoint_plane, local_jobs, mcp_sessions, ops_response, org_suspend, privacy, secret_scan, upstream, user_suspend
+from . import addon, cache, connections, credential_inventory, connectors, core, db, db_outage, decommission, dispatch, disposal, endpoint_plane, local_jobs, mcp_sessions, ops_response, org_suspend, privacy, secret_scan, upstream, user_suspend
 from .core import (
     OPA_URL,
     approve_request,
@@ -85,7 +85,7 @@ class RequireBearer:
                 scope = dict(scope, authenticated_mcp_user=await authenticated_user(authorization or None, require_mcp=True))
             except HTTPException as exc:
                 detail = await _error_detail(exc.detail)
-                if (exc.headers or {}).get("X-Endpoint-Policy") == "ENDPOINT-MANAGED-001":
+                if (exc.headers or {}).get("X-Endpoint-Policy") == "ENDPOINT-MANAGED-001" and not db_outage.down():
                     _, claims = authenticate(authorization)
                     await db.execute(
                         """INSERT INTO endpoint_managed_events(endpoint_id,owner_token,kind,detail)
@@ -2219,7 +2219,14 @@ def endpoint_device(scope: str):
     """장치 자격 의존성. 사람 토큰으로는 통과하지 못하고 그 반대도 마찬가지다."""
     async def dependency(x_endpoint_key: str | None = Header(default=None)) -> dict:
         try:
-            return await endpoint_plane.authenticate_device(x_endpoint_key, scope)
+            if db_outage.down():
+                return db_outage.device(x_endpoint_key, scope)
+            try:
+                return await endpoint_plane.authenticate_device(x_endpoint_key, scope)
+            except Exception as exc:
+                if not db_outage.is_outage(exc):
+                    raise
+                return db_outage.device(x_endpoint_key, scope)
         except PermissionError as exc:
             raise HTTPException(401, str(exc)) from exc
     return dependency
@@ -2371,6 +2378,8 @@ class LocalJobResult(BaseModel):
 async def endpoint_local_job(wait: float = 25, device: dict = Depends(endpoint_device("enforcement")),
                              resume: uuid.UUID | None = None) -> dict:
     """승인된 로컬 MCP 실행 요청을 그 장치에만 내준다. 장치는 바깥으로만 연결한다."""
+    if db_outage.down() or db_outage.local_waiting(device["endpoint_id"]):
+        return {"job": await db_outage.local_claim(device["endpoint_id"], max(0.0, min(wait, 25.0)), resume)}
     try:
         return {"job": await local_jobs.claim(device, max(0.0, min(wait, 25.0)), resume=resume)}
     except local_jobs.NotStarted as exc:  # e.g. a quarantined device: refuse, do not fail with 500
@@ -2380,6 +2389,16 @@ async def endpoint_local_job(wait: float = 25, device: dict = Depends(endpoint_d
 @app.post("/api/endpoint/local-jobs/{job_id}")
 async def endpoint_local_job_result(job_id: uuid.UUID, request: LocalJobResult,
                                     device: dict = Depends(endpoint_device("enforcement"))) -> dict:
+    if db_outage.local_job(str(job_id)):
+        try:
+            accepted = await db_outage.local_complete(
+                device["endpoint_id"], str(job_id), request.result, request.error, stopped=request.stopped,
+                retained=request.retained, diagnostics=request.diagnostics.model_dump() if request.diagnostics else None)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not accepted:
+            raise HTTPException(409, "이 장치가 받은 진행 중 요청이 아닙니다.")
+        return {"accepted": True}
     try:
         accepted = await local_jobs.complete(device, str(job_id), request.result, request.error,
                                              stopped=request.stopped, retained=request.retained, isolation=request.isolation,
@@ -2394,11 +2413,15 @@ async def endpoint_local_job_result(job_id: uuid.UUID, request: LocalJobResult,
 @app.post("/api/endpoint/local-jobs/{process_group}/stopped")
 async def endpoint_local_process_stopped(process_group: uuid.UUID,
                                          device: dict = Depends(endpoint_device("enforcement"))) -> dict:
+    if db_outage.down():
+        return {"released": 0}  # recorded through recovery once the database answers
     return {"released": await local_jobs.process_stopped(device, process_group)}
 
 
 @app.get("/api/endpoint/local-jobs/recovery")
 async def endpoint_local_recovery(device: dict = Depends(endpoint_device("enforcement"))) -> dict:
+    if db_outage.down():
+        return {'jobs': []}  # the jobs to reconcile are in the database
     return {'jobs':await local_jobs.recoverable(device)}
 
 
@@ -2433,6 +2456,8 @@ async def endpoint_local_source(server_id: str, manifest: str,
 @app.get("/api/endpoint/local-jobs/{job_id}/control")
 async def endpoint_local_control(job_id: UUID, device: dict = Depends(endpoint_device("enforcement"))) -> dict:
     try:
+        if db_outage.local_job(str(job_id)):
+            return db_outage.local_control(device["endpoint_id"], str(job_id))
         return await local_jobs.validate_job(device, str(job_id))
     except (PermissionError, ConnectionError, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -2441,6 +2466,8 @@ async def endpoint_local_control(job_id: UUID, device: dict = Depends(endpoint_d
 @app.post("/api/endpoint/local-jobs/{job_id}/start")
 async def endpoint_local_start(job_id: UUID, device: dict = Depends(endpoint_device("enforcement"))) -> dict:
     try:
+        if db_outage.local_job(str(job_id)):
+            return db_outage.local_control(device["endpoint_id"], str(job_id), start=True)
         return await local_jobs.validate_job(device, str(job_id), start=True)
     except (PermissionError, ConnectionError, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
