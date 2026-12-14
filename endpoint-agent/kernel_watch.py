@@ -13,21 +13,29 @@ import base64
 import glob
 import hashlib
 import importlib.util
+import ipaddress
 import json
 import os
 import re
+import socket
+import stat
 import signal
 import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+import urllib.error
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-K_WRITE, K_SSL_WRITE, K_SSL_READ, K_EXEC, K_SIGNAL, K_SNI = 1, 2, 3, 4, 5, 6
+K_WRITE, K_SSL_WRITE, K_SSL_READ, K_EXEC, K_SIGNAL, K_SNI, K_GWDENY = 1, 2, 3, 4, 5, 6, 7
 F_PIPE, F_SOCK = 1, 2
 A_STOPPED, A_KILLED, A_BLOCK_FAILED = 1, 2, 3
+# The kit's relays: the only programs exempt by path, and only from the stdio rule (kwatch.bpf.c relay_paths).
+RELAY_NAMES = ("mcp-bridge", "header-helper")
+# watch-health: a loss interval is reported once, updated at most every 60 s, and closed after 30 s without loss.
+HEALTH_UPDATE, HEALTH_QUIET, STALL_NS = 60, 30, 3_000_000_000
 CAP = 8192 * 32
 POLICY = "POL-R-01"  # Gateway는 승인 목록의 서버만 연결한다.
 MCP_METHODS = {"initialize", "notifications/initialized", "tools/list", "tools/call", "resources/list",
@@ -197,6 +205,110 @@ def is_gateway(host: str, gateway_hosts: set) -> bool:
     return bool(host) and host.lower() in gateway_hosts
 
 
+def relay_files(prefixes: list[str], depth: int = 2, owner: int = 0) -> list[str]:
+    """Earlier units name the kit folders (--exempt-prefix). Only the relay scripts in them are exempt now, and only
+    root-owned files nobody else can write."""
+    found = []
+    for prefix in prefixes:
+        base = Path(prefix)
+        for path in sorted(base.glob("*/*") if depth > 1 else []) + sorted(base.glob("*")):
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if (path.name in RELAY_NAMES and stat.S_ISREG(info.st_mode) and info.st_uid == owner
+                    and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and str(path) not in found):
+                found.append(str(path))
+    return found
+
+
+def gateway_endpoints(url: str, ips: list[str]) -> set[tuple[str, int]]:
+    """Where the Gateway really is: its addresses (given, or the URL's host resolved) and its port."""
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        host = parsed.hostname or ""
+    except ValueError:
+        return set()
+    addresses = set(ips)
+    if host:
+        try:
+            addresses.add(str(ipaddress.ip_address(host)))
+        except ValueError:
+            try:
+                addresses |= {info[4][0] for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
+            except OSError:
+                pass
+    return {(str(ipaddress.ip_address(a)), port) for a in addresses if a}
+
+
+class Health:
+    """Loss of observations (ring buffer full) and a stalled watcher, as `watch-health` reports per cause: degraded
+    once, at most one update a minute while it lasts, recovered after 30 s without loss. Never a reason to cut
+    traffic. `enforcement` is what the cause does to blocking (nothing in observe mode, nothing once recovered);
+    `sensor_state` stays degraded while any other cause is still open. `last_ok_at` is the last check that found no
+    open cause, omitted until there has been one."""
+
+    def __init__(self, report, sensor="kernel_watch", enforce=True):
+        self.report, self.sensor, self.enforce = report, sensor, enforce
+        self.total, self.open, self.lock = None, {}, threading.Lock()
+        self.last_ok = None
+
+    @staticmethod
+    def now():
+        return datetime.now(timezone.utc)
+
+    def dropped(self, total: int):
+        with self.lock:
+            delta = 0 if self.total is None else max(total - self.total, 0)
+            if self.total is None and total:
+                delta = total  # loss before this watcher started still counts once
+            self.total = total
+            if delta:
+                self._lost("ringbuf_drop", delta)
+
+    def stalled(self):
+        with self.lock:
+            self._lost("watcher_stall", 0)
+
+    def _lost(self, cause, delta):
+        now = self.now()
+        item = self.open.get(cause)
+        if item is None:
+            self.open[cause] = item = {"since": now, "sent": None, "pending": 0, "last_loss": now}
+        item["pending"] += delta
+        item["last_loss"] = now
+        if item["sent"] is None or (now - item["sent"]).total_seconds() >= HEALTH_UPDATE:
+            self._send(cause, item, "degraded", now)
+
+    def tick(self):
+        with self.lock:
+            now = self.now()
+            for cause, item in list(self.open.items()):
+                if (now - item["last_loss"]).total_seconds() >= HEALTH_QUIET:
+                    del self.open[cause]
+                    if not self.open:
+                        self.last_ok = now
+                    self._send(cause, item, "recovered", now)
+                elif item["pending"] and (now - item["sent"]).total_seconds() >= HEALTH_UPDATE:
+                    self._send(cause, item, "degraded", now)
+            if not self.open:
+                self.last_ok = now
+
+    def _send(self, cause, item, state, now):
+        open_causes = sorted(c for c in self.open if c != cause)
+        details = {"sensor": self.sensor, "state": state, "cause": cause, "dropped": item["pending"],
+                   "dropped_total": self.total or 0, "since": item["since"].isoformat(), "until": now.isoformat(),
+                   "enforcement": "degraded" if state == "degraded" and self.enforce else "unaffected",
+                   "sensor_state": "degraded" if state == "degraded" or open_causes else "ok"}
+        if open_causes:
+            details["open_causes"] = ",".join(open_causes)  # the Gateway takes string and integer detail values only
+        if self.last_ok:
+            details["last_ok_at"] = self.last_ok.isoformat()
+        item["pending"], item["sent"] = 0, now
+        self.report(details, {"t": os.getpid(), "tid": 0}, kind="watch-health", observed_at=now)
+
+
 # ── 프로세스 정보 ──────────────────────────────────────────────────────────
 
 class Processes:
@@ -307,14 +419,18 @@ class Watch:
         self.lock = threading.Lock()
         self.attached: set[str] = set()
         self.send_guard = False
+        self.endpoints: set[tuple[str, int]] = set()
+        self.health = Health(report, enforce=args.mode == "block")
+        self.relay_set = set(getattr(args, "relay_file", [])) | set(relay_files(getattr(args, "exempt_prefix", [])))
+        self.relays: set[int] = set()
 
     def start(self):
         homes = sorted({str(Path(p)) for p in glob.glob("/home/*/.")} | set(self.args.home))
         targets = self.args.ssl or ssl_targets(homes)
         command = [str(self.args.sensor), "--uid", str(self.args.uid)]
         command += ["--enforce"] if self.enforce else []
-        for prefix in self.args.exempt_prefix:
-            command += ["--exempt-prefix", prefix]
+        for path in sorted(self.relay_set):
+            command += ["--relay-file", path]
         for pid in {os.getpid(), *self.args.exempt}:
             command += ["--exempt", str(pid)]
         for pid in {os.getpid(), *self.args.protect}:
@@ -330,7 +446,9 @@ class Watch:
         self.send_guard = bool(ready.get("send_guard"))
         self.say({"kernel_watch": "ready", "mode": self.args.mode, "lsm_guard": bool(ready.get("lsm")),
                   "send_guard": self.send_guard, "tls_libraries": len(self.attached), "uprobes": ready.get("uprobes", 0)})
+        self.push_gateways()
         threading.Thread(target=self.rescan, args=(homes,), daemon=True).start()
+        threading.Thread(target=self.ticker, daemon=True).start()
         if self.args.exempt_unit:
             threading.Thread(target=self.exempt_units, daemon=True).start()
         return self.sensor.pid
@@ -351,9 +469,28 @@ class Watch:
                     self.command(f"exempt {pid}")
             time.sleep(5)
 
+    def push_gateways(self):
+        """The Gateway's real addresses, for the kernel to check where a request judged as the Gateway's goes."""
+        endpoints = gateway_endpoints(self.args.gateway_url, self.args.gateway_ip)
+        if endpoints and endpoints != self.endpoints:
+            self.command("gateways-reset")
+            for ip, port in sorted(endpoints):
+                self.command(f"gateway {ip} {port}")
+            self.endpoints = endpoints
+            self.say({"kernel_watch": "gateway_endpoints", "count": len(endpoints)})
+
+    def ticker(self):
+        while self.sensor and self.sensor.poll() is None:
+            time.sleep(5)
+            try:
+                self.health.tick()
+            except Exception as exc:
+                self.say({"kernel_watch": "health_failed", "error": type(exc).__name__})
+
     def rescan(self, homes):
         while self.sensor and self.sensor.poll() is None:
             time.sleep(300)
+            self.push_gateways()
             for path in ssl_targets(homes):
                 if path not in self.attached:
                     self.attached.add(path)
@@ -377,6 +514,15 @@ class Watch:
         except OSError:
             pass
         self.command(f"released {pid}")
+
+    def allow_gateway(self, tgid: int, tid: int):
+        """Resume a request judged as the Gateway's. With the send guard the kernel lets its next TCP send leave only
+        for the Gateway's address, so a Host or SNI naming the Gateway on a connection elsewhere is refused."""
+        if self.send_guard and self.endpoints:
+            self.pending.pop(tgid, None)
+            self.command(f"gwresume {tgid} {tid}")
+        else:
+            self.resume(tgid)
 
     @staticmethod
     def notice(pid: int, target: str):
@@ -424,7 +570,21 @@ class Watch:
     def handle(self, event: dict):
         kind, tgid = event["k"], event["t"]
         if kind == K_EXEC:
-            self.procs.note_exec(tgid, base64.b64decode(event["d"]))
+            data = base64.b64decode(event["d"])
+            self.procs.note_exec(tgid, data)
+            if data.partition(b"\0")[0].decode("utf-8", "replace") in self.relay_set:
+                self.relays.add(tgid)  # a harness talking to the kit's relay is not an unapproved server
+                if len(self.relays) > 4096:
+                    self.relays = {pid for pid in self.relays if Path(f"/proc/{pid}").exists()}
+            return
+        if kind == K_GWDENY:
+            raw = base64.b64decode(event["d"])[:16]
+            address = ipaddress.ip_address(raw) if len(raw) == 16 else None
+            address = (address.ipv4_mapped or address) if address else ""
+            target = f"{address}:{event['len']}"
+            accepted = self.block(tgid, target) if self.enforce else False
+            self.record(event, {"transport": "network", "method": "destination-mismatch", "tool": "", "name": "",
+                                "target": target}, "blocked" if accepted else "block_failed")
             return
         if kind == K_SNI:
             self.sni[(tgid, event["cn"])] = base64.b64decode(event["d"]).decode("latin-1")[:120].lower()
@@ -476,7 +636,7 @@ class Watch:
         target = found.get("target", "")
         if found["transport"] in ("streamable-http", "sse", "llm-api") and is_gateway(host or state.get("host", ""), self.gateway_hosts):
             if stopped:
-                self.resume(tgid)
+                self.allow_gateway(tgid, event["tid"])
             return
         if found["transport"] == "stdio":
             if event["a"] == A_BLOCK_FAILED:
@@ -493,7 +653,7 @@ class Watch:
                 return
             if found["role"] == "client" and found["method"] in ("initialize", "tools/call"):
                 peer = pipe_peer(tgid, event["fd"])
-                if peer is None or peer in self.exempt or any(p in self.exempt for p in ancestors(peer)):
+                if peer is None or peer in self.exempt or peer in self.relays or any(p in self.exempt for p in ancestors(peer)):
                     return
                 found["target"] = self.procs.describe(peer)
                 # The client's write proves an attempt. Only the kernel
@@ -525,9 +685,14 @@ class Watch:
             except ValueError:
                 continue
             if "k" not in event:
+                if "dropped" in event:
+                    self.health.dropped(int(event["dropped"]))
+                    continue
                 if "attached" in event:
                     self.say({"kernel_watch": "tls_library_added", "uprobes": event.get("uprobes", 0)})
                 continue
+            if event.get("ts") and time.monotonic_ns() - int(event["ts"]) > STALL_NS:
+                self.health.stalled()  # the kernel stops holding writes once the watcher falls 3 s behind
             if TRACE:
                 print(json.dumps({"trace": {k: event[k] for k in ("k", "t", "tid", "c", "len", "off", "a", "ft")}}), flush=True)
             try:
@@ -554,6 +719,18 @@ def load_module(name: str, path: Path):
     return module
 
 
+def kind_unsupported(body: bytes) -> bool:
+    """A 422 whose every validation error is the event kind refusing "watch-health" (a Gateway older than the kind).
+    Any other validation error is not this, and the records stay queued."""
+    try:
+        errors = json.loads(body).get("detail")
+    except (ValueError, AttributeError):
+        return False
+    return bool(errors) and isinstance(errors, list) and all(
+        isinstance(e, dict) and isinstance(e.get("loc"), list) and e["loc"][-1:] == ["kind"]
+        and e.get("type") in ("literal_error", "enum") and e.get("input") == "watch-health" for e in errors)
+
+
 class Reporter:
     """os-events로 보낸다(기기 관측). 게이트웨이가 안 되면 오프라인 버퍼에 쌓았다가 보낸다."""
 
@@ -575,12 +752,18 @@ class Reporter:
                                                {"endpoint_id": self.agent.endpoint_id(), "events": events}),
                 lambda error: print(json.dumps({"kernel_watch": "report_failed", "error": error}), flush=True))
             threading.Thread(target=self.outbox.run, daemon=True).start()
+            self.unsupported = 0
+            self.health_outbox = buffer_module.WatchOutbox(
+                config.with_name("kernel-health-" + hashlib.sha256(self.agent.endpoint_id().encode()).hexdigest()[:16] + ".jsonl"),
+                self.send_health,
+                lambda error: print(json.dumps({"kernel_watch": "health_report_failed", "error": error}), flush=True))
+            threading.Thread(target=self.health_outbox.run, daemon=True).start()
 
-    def __call__(self, details: dict, event: dict, kind: str = "mcp-intercepted"):
+    def __call__(self, details: dict, event: dict, kind: str = "mcp-intercepted", observed_at: datetime | None = None):
         details = {k: v for k, v in details.items() if v not in ("", None)}
         self.count += 1
         found = {"event_id": f"kw:{self.boot}:{event['t']}:{event['tid']}:{self.count}:{int(time.time() * 1000)}",
-                 "observed_at": datetime.now(timezone.utc).isoformat(), "kind": kind, "details": details,
+                 "observed_at": (observed_at or datetime.now(timezone.utc)).isoformat(), "kind": kind, "details": details,
                  "denial_class": "blocked_attempt" if details.get("action") == "blocked" else "unknown"}
         print(json.dumps({"kernel_watch": "event", **found}, ensure_ascii=False), flush=True)
         if self.agent:
@@ -589,8 +772,20 @@ class Reporter:
             # observations that happen to have identical packet lengths.
             raw = {k: event[k] for k in ("k", "t", "tid", "pp", "u", "c", "len", "a") if k in event}
             raw["event_id"] = found["event_id"]
-            self.outbox.put(self.agent.seal_os_event(
-                found, json.dumps(raw, sort_keys=True), "ebpf-kwatch", ["shape_only", "argv_basename"]))
+            sealed = self.agent.seal_os_event(found, json.dumps(raw, sort_keys=True), "ebpf-kwatch", ["shape_only", "argv_basename"])
+            (self.health_outbox if kind == "watch-health" else self.outbox).put(sealed)
+
+    def send_health(self, events: list) -> dict:
+        """watch-health goes on its own: a Gateway that predates the kind refuses it (422) and only those records are
+        set aside, counted here; every other observation keeps its own queue and is delivered as before."""
+        try:
+            return self.agent.call("POST", "/api/endpoint/os-events", {"endpoint_id": self.agent.endpoint_id(), "events": events})
+        except urllib.error.HTTPError as exc:
+            if exc.code == 422 and kind_unsupported(exc.read(65536)):
+                self.unsupported += len(events)
+                print(json.dumps({"kernel_watch": "health_unsupported", "count": self.unsupported}), flush=True)
+                return {"received": len(events)}
+            raise
 
 
 RUN = Path("/run")
@@ -598,6 +793,63 @@ TRACE = os.environ.get("KW_TRACE") == "1"
 
 
 def self_check():
+    # Exemption is the exact relay scripts only: a kit folder prefix, a "/../" path or another file there exempts nothing.
+    import tempfile
+    if os.name == "posix":  # owner and write bits are POSIX: the relay selection is checked on Linux
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            (base / "mcpgw-emp").mkdir()
+            for name in ("mcp-bridge", "header-helper", "managed-linux.py"):
+                (base / "mcpgw-emp" / name).write_text("#!/bin/sh\n")
+                (base / "mcpgw-emp" / name).chmod(0o755)
+            mine = os.getuid()
+            found = relay_files([folder], owner=mine)
+            assert sorted(Path(p).name for p in found) == ["header-helper", "mcp-bridge"], found
+            (base / "mcpgw-emp" / "mcp-bridge").chmod(0o777)
+            assert [Path(p).name for p in relay_files([folder], owner=mine)] == ["header-helper"]  # writable by others
+    # The Gateway is where the connection goes: its URL's address and port, or the addresses given.
+    assert gateway_endpoints("https://100.83.175.111:443", []) == {("100.83.175.111", 443)}
+    assert gateway_endpoints("https://10.0.0.5", ["fd00::5"]) == {("10.0.0.5", 443), ("fd00::5", 443)}
+    assert gateway_endpoints("http://10.0.0.5:8080", []) == {("10.0.0.5", 8080)}
+    # watch-health: one degraded report, no repeat within a minute, recovered after 30 s quiet; enforcement per cause.
+    sent, clock = [], [datetime(2026, 12, 14, tzinfo=timezone.utc)]
+
+    class Clocked(Health):
+        @staticmethod
+        def now():
+            return clock[0]
+    health = Clocked(lambda details, event, kind, observed_at: sent.append((kind, details, observed_at)))
+    health.tick()  # a check with nothing open: the last normal observation
+    health.dropped(0)
+    health.dropped(5)
+    clock[0] += timedelta(seconds=10)
+    health.dropped(9)
+    assert [d["state"] for _, d, _ in sent] == ["degraded"] and sent[0][1]["dropped"] == 5
+    assert sent[0][0] == "watch-health" and sent[0][1]["enforcement"] == "degraded" and sent[0][1]["cause"] == "ringbuf_drop"
+    assert sent[0][1]["last_ok_at"] == "2026-12-14T00:00:00+00:00" and sent[0][1]["sensor_state"] == "degraded"
+    clock[0] += timedelta(seconds=30)
+    health.stalled()  # a second cause opens while the first lasts
+    health.dropped(12)
+    clock[0] += timedelta(seconds=21)
+    health.tick()  # 61 s after the first report, the 7 lost since are reported
+    assert [(d["cause"], d["state"]) for _, d, _ in sent] == [("ringbuf_drop", "degraded"), ("watcher_stall", "degraded"),
+                                                            ("ringbuf_drop", "degraded")], sent
+    assert sent[2][1]["dropped"] == 7 and sent[2][1]["dropped_total"] == 12 and sent[1][1]["open_causes"] == "ringbuf_drop"
+    clock[0] += timedelta(seconds=34)
+    health.tick()  # 30 s without either: both recover; the first one out still reports the other as open
+    states = [(d["cause"], d["state"], d["sensor_state"], d["enforcement"]) for _, d, _ in sent[3:]]
+    assert states == [("ringbuf_drop", "recovered", "degraded", "unaffected"), ("watcher_stall", "recovered", "ok", "unaffected")], states
+    assert sent[3][1]["open_causes"] == "watcher_stall" and sent[3][1]["since"] == sent[0][1]["since"]
+    assert sent[4][1]["last_ok_at"] == sent[4][1]["until"] and sent[4][2].isoformat() == sent[4][1]["until"]
+    quiet = []
+    Clocked(lambda details, event, kind, observed_at: quiet.append(details), enforce=False).dropped(3)
+    assert quiet[0]["enforcement"] == "unaffected" and "last_ok_at" not in quiet[0]  # observe mode; nothing known yet
+    # Only a 422 that refuses the kind itself sets health records aside.
+    refused = {"detail": [{"type": "literal_error", "loc": ["body", "events", 0, "kind"], "input": "watch-health"}]}
+    assert kind_unsupported(json.dumps(refused).encode())
+    other = {"detail": refused["detail"] + [{"type": "missing", "loc": ["body", "events", 0, "event_id"], "input": {}}]}
+    assert not kind_unsupported(json.dumps(other).encode()) and not kind_unsupported(b"watch-health")
+    assert not kind_unsupported(json.dumps({"detail": "watch-health invalid"}).encode())
     init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"clientInfo": {"name": "editor"}, "capabilities": {}}}
     assert classify(K_WRITE, F_PIPE, json.dumps(init).encode(), "", {}) is None
@@ -648,7 +900,10 @@ def main() -> int:
     parser.add_argument("--mode", choices=("block", "observe"), default="block")
     parser.add_argument("--sensor", type=Path, default=SENSOR)
     parser.add_argument("--gateway-host", action="append", default=[])
-    parser.add_argument("--exempt-prefix", action="append", default=[])
+    parser.add_argument("--exempt-prefix", action="append", default=[],
+                        help="(이전 판 호환) 이 폴더의 중계 스크립트(mcp-bridge·header-helper)만 stdio 판정에서 뺀다")
+    parser.add_argument("--relay-file", action="append", default=[], help="stdio 판정에서 빼는 키트 중계 스크립트(정확한 경로)")
+    parser.add_argument("--gateway-ip", action="append", default=[], help="게이트웨이 주소(없으면 게이트웨이 URL의 호스트)")
     parser.add_argument("--exempt", type=int, action="append", default=[])
     parser.add_argument("--protect", type=int, action="append", default=[])
     parser.add_argument("--exempt-unit", action="append", default=[],
@@ -671,8 +926,10 @@ def main() -> int:
     except OSError:
         parser.error("커널 감시가 이미 실행 중입니다")
     reporter = Reporter(args.config)
+    args.gateway_url = ""
     if reporter.agent:
         args.gateway_host.append(host_of(reporter.agent.GATEWAY_URL))
+        args.gateway_url = reporter.agent.GATEWAY_URL
     previous = {}
     try:
         previous = json.loads(state_file.read_text())

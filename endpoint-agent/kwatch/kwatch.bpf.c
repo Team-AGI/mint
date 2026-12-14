@@ -4,6 +4,7 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
+#include <bpf/bpf_endian.h>
 #include "kwatch.h"
 
 char LICENSE[] SEC("license") = "GPL";
@@ -17,6 +18,9 @@ char LICENSE[] SEC("license") = "GPL";
 #define S_IFSOCK 0140000
 #define S_IFIFO 0010000
 #define SCAN 1024
+#define AF_INET 2
+#define AF_INET6 10
+#define SOCK_STREAM 1
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
@@ -47,14 +51,31 @@ struct {
 	__type(value, u8);
 } protect SEC(".maps");
 
-// 실행 경로가 이 접두어로 시작하면 감시에서 뺀다(root 소유 키트 폴더).
-struct prefix { u32 len; char path[120]; };
+// 키트가 하네스에 주는 중계 스크립트(root 소유, 정확한 경로). 그 경로를 실행한 프로세스 자신만, 그것도 파이프
+// 쪽 stdio 판정에서만 뺀다: 중계는 하네스에게 MCP 서버로 답하지만, 소켓으로 보내는 것은 다른 프로세스와 똑같이 본다.
+struct relay_path { char path[128]; };
 struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 4);
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 64);
+	__type(key, struct relay_path);
+	__type(value, u8);
+} relay_paths SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
 	__type(key, u32);
-	__type(value, struct prefix);
-} prefixes SEC(".maps");
+	__type(value, u8);
+} relay SEC(".maps");
+
+// 게이트웨이의 실제 목적지(IPv4는 ::ffff:a.b.c.d)와 포트. 게이트웨이로 보내는 요청이라 풀어 준 쓰기는 이 주소로만 나간다.
+struct endpoint { u8 addr[16]; u16 port; u16 pad; };
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16);
+	__type(key, struct endpoint);
+	__type(value, u8);
+} gateways SEC(".maps");
 
 struct pending { u64 buf; u64 out; u64 conn; };
 struct {
@@ -91,6 +112,8 @@ struct {
 // 멈춘 채 판정받고, 허용돼 SIGCONT를 받으면 커널이 같은 시스템 호출을 다시 시작하며 그때 한 번 통과한다.
 #define GATE_HOLD 1
 #define GATE_RETRY 2
+// 게이트웨이 요청이라는 판정으로 재개된 스레드: 다음 TCP 송신이 게이트웨이 주소일 때만 통과한다(10초 안).
+#define GATE_GW 3
 struct gate { u64 at; u8 state; };
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -279,6 +302,8 @@ static __always_inline bool restarted(void)
 {
 	u64 id = bpf_get_current_pid_tgid();
 	struct gate *g = bpf_map_lookup_elem(&gate, &id);
+	if (g && g->state == GATE_GW)
+		return bpf_ktime_get_ns() - g->at < 10000000000ULL;  // the LSM checks where it goes, and clears the mark
 	if (!g || g->state != GATE_RETRY)
 		return false;
 	bool fresh = bpf_ktime_get_ns() - g->at < 30000000000ULL;
@@ -300,6 +325,9 @@ __noinline int on_write(int fd, u64 uptr, u64 count)
 	u8 ftype = fd_type(task, fd);
 	if (ftype == F_OTHER)
 		return 0;
+	u32 me = vpid(task);
+	if (ftype == F_PIPE && bpf_map_lookup_elem(&relay, &me))
+		return 0;  // the kit's relay answering its harness
 	u32 z = 0;
 	struct scratch *s = bpf_map_lookup_elem(&scratch, &z);
 	if (!s)
@@ -393,11 +421,64 @@ static __always_inline int gate_check(void)
 	return -ERESTARTSYS;
 }
 
+// 게이트웨이 판정으로 재개된 스레드의 TCP 송신: 목적지가 게이트웨이가 아니면 보내지 않고(EPERM) 알린다(감시기가 끝낸다).
+// Host·SNI는 요청을 보내는 쪽이 정하므로, 게이트웨이인지는 소켓의 실제 목적지로 정한다.
+static __always_inline int gateway_send(struct socket *sock, u64 id, u64 at)
+{
+	if (bpf_ktime_get_ns() - at > 10000000000ULL) {
+		bpf_map_delete_elem(&gate, &id);
+		return 0;
+	}
+	struct sock *sk = BPF_CORE_READ(sock, sk);
+	u16 family = BPF_CORE_READ(sk, __sk_common.skc_family);
+	if ((family != AF_INET && family != AF_INET6) || BPF_CORE_READ(sock, type) != SOCK_STREAM)
+		return 0;  // a unix or datagram send is not the request: the mark waits for it
+	struct endpoint ep = {};
+	if (family == AF_INET) {
+		u32 a = BPF_CORE_READ(sk, __sk_common.skc_daddr);
+		ep.addr[10] = 0xff;
+		ep.addr[11] = 0xff;
+		__builtin_memcpy(&ep.addr[12], &a, 4);
+	} else {
+		BPF_CORE_READ_INTO(&ep.addr, sk, __sk_common.skc_v6_daddr.in6_u.u6_addr8);
+	}
+	ep.port = bpf_ntohs(BPF_CORE_READ(sk, __sk_common.skc_dport));
+	bpf_map_delete_elem(&gate, &id);
+	if (bpf_map_lookup_elem(&gateways, &ep))
+		return 0;
+	struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+	if (e) {
+		struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+		e->ts = bpf_ktime_get_ns();
+		e->conn = 0;
+		e->tgid = vpid(task);
+		e->tid = vtid(task);
+		e->ppid = vpid(BPF_CORE_READ(task, real_parent));
+		e->uid = (u32)bpf_get_current_uid_gid();
+		e->len = ep.port;
+		e->off = 0;
+		e->n = 16;
+		e->pad = 0;
+		e->fd = -1;
+		e->kind = K_GWDENY;
+		e->ftype = F_SOCK;
+		e->action = A_BLOCKED_SEND;
+		bpf_get_current_comm(e->comm, sizeof(e->comm));
+		__builtin_memcpy(e->data, ep.addr, 16);
+		bpf_ringbuf_submit(e, 0);
+	}
+	return -EPERM;
+}
+
 SEC("lsm/file_permission")
 int BPF_PROG(gate_file, struct file *file, int mask, int ret)
 {
 	if (ret || !(mask & MAY_WRITE))
 		return ret;
+	u64 id = bpf_get_current_pid_tgid();
+	struct gate *g = bpf_map_lookup_elem(&gate, &id);
+	if (g && g->state == GATE_GW)
+		return 0;  // decided at socket_sendmsg, where the destination is known
 	return gate_check();
 }
 
@@ -406,7 +487,24 @@ int BPF_PROG(gate_send, struct socket *sock, struct msghdr *msg, int size, int r
 {
 	if (ret)
 		return ret;
+	u64 id = bpf_get_current_pid_tgid();
+	struct gate *g = bpf_map_lookup_elem(&gate, &id);
+	if (g && g->state == GATE_GW)
+		return gateway_send(sock, id, g->at);
 	return gate_check();
+}
+
+// 끝난 프로세스의 예외 표시를 지운다: 같은 번호를 다시 받은 다른 프로세스가 예외를 이어받지 않게.
+SEC("tp/sched/sched_process_exit")
+int tp_exit(void *ctx)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	u32 tgid = vpid(task);
+	if (!tgid || tgid != vtid(task))
+		return 0;
+	bpf_map_delete_elem(&exempt, &tgid);
+	bpf_map_delete_elem(&relay, &tgid);
+	return 0;
 }
 
 // HTTP/2 프레임 묶음(앞에 연결 서두가 붙을 수 있음) 안에 본문이 '{'로 시작하는 DATA 프레임이 있는가.
@@ -579,26 +677,13 @@ int tp_exec(struct trace_event_raw_sched_process_exec *ctx)
 	if (!tgid)
 		return 0;
 	unsigned short off = ctx->__data_loc_filename & 0xFFFF;
-	char path[128] = {};
-	bpf_probe_read_kernel_str(path, sizeof(path), (void *)ctx + off);
-	for (u32 k = 0; k < 4; k++) {
-		struct prefix *p = bpf_map_lookup_elem(&prefixes, &k);
-		if (!p || p->len == 0 || p->len > 119)
-			continue;
-		bool same = true;
-		for (int i = 0; i < 119; i++) {
-			if (i >= p->len)
-				break;
-			if (path[i] != p->path[i]) {
-				same = false;
-				break;
-			}
-		}
-		if (same) {
-			u8 one = 1;
-			bpf_map_update_elem(&exempt, &tgid, &one, BPF_ANY);
-			return 0;
-		}
+	struct relay_path rp = {};
+	bpf_probe_read_kernel_str(rp.path, sizeof(rp.path), (void *)ctx + off);
+	if (bpf_map_lookup_elem(&relay_paths, &rp)) {
+		// The relay is a root-owned shell script that execs the kit's Python with fixed arguments: the mark stays
+		// with the process through that exec, and is cleared when it exits (tp_exit).
+		u8 one = 1;
+		bpf_map_update_elem(&relay, &tgid, &one, BPF_ANY);
 	}
 	if (!watched(task))
 		return 0;
