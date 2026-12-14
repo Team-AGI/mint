@@ -7,7 +7,7 @@ import { mergeRows, harnessLabel, DECISIONS, EVIDENCE,
 import { scanSummary, intakeLights, shadowGroups, shadowPcs, seriesRows, impactRows, serverOrder, daysLeft, blockRate, caseDone, caseDue, reportState, seenAt, currentHealth, monitorBadges, watchStale, endpointCards, endpointRows, filterEndpoints, userCards, topBlocked, peopleStats, userRows } from "./screens.mjs";
 import * as charts from "./charts.mjs";
 import * as motion from "./motion.mjs";
-import { inboxRoute, inboxActions, loadInbox, alertCallsHref, waitText } from "./inbox.mjs";
+import { inboxRoute, inboxCard, inboxActions, loadInbox, alertCallsHref, waitText } from "./inbox.mjs";
 import { myRoute } from "./my.mjs";
 import { mountPolicyEditor } from "./policy-editor.mjs";
 import { purposePhrase, koStamp, koInput, koClock, koPeriod, parseKoStamp, baseline, remaining, executionView, nextStep, hostRows, mixParts, alertShort } from "./dash.mjs";
@@ -456,7 +456,7 @@ const settingLine = (label, value, section) => html`<p class="setting-line"><spa
 const stateBar = (label, parts) => {
   const shown = parts.filter((p) => p.value > 0);
   return html`<div class="state-bar"><div class="state-bar-head"><span>${label}</span></div>
-    ${shown.length > 1 ? html`<div class="state-bar-track" role="img" aria-label="${label}">${shown.map((p) => html`<a class="seg-part ${p.tone || ""}" data-w="${p.value}" href="${p.href || "#"}" aria-label="${p.label} ${p.value}"></a>`)}</div>` : ""}
+    ${shown.length ? html`<div class="state-bar-track" role="img" aria-label="${label}">${shown.map((p) => html`<a class="seg-part ${p.tone || ""}" data-w="${p.value}" href="${p.href || "#"}" aria-label="${p.label} ${p.value}"></a>`)}</div>` : ""}
     <div class="state-bar-legend">${parts.map((p) => html`<a href="${p.href || "#"}"><i class="${p.tone || ""}"></i>${p.label}<b>${p.value || 0}</b></a>`)}</div></div>`;
 };
 const applyWidths = (root) => { for (const el of root.querySelectorAll("[data-w]")) el.style.flexGrow = el.dataset.w; };
@@ -1074,16 +1074,6 @@ function mixBar(totals, href) {
 }
 
 
-function dashboardRecent(m) {
-  const rows = [...(m.blocked?.rows || [])].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 5);
-  return panel("최근 차단", rows.length ? html`<table class="data compact recent-blocks"><thead><tr><th>시각</th><th>사용자</th><th>MCP · 도구</th><th>사유</th></tr></thead><tbody>
-    ${rows.map((r) => html`<tr class="clickable tone-${(DECISION[r.decision] || ["none"])[0]}" tabindex="0" data-act="decision" data-id="${r.id}"><td class="nowrap">${when(r.at, { seconds: true })}</td><td class="cut">${r.who}</td>
-      <td class="cut"><b>${r.server_name || r.server}</b><span class="sub mono">${breakName(r.tool)}</span></td><td class="cut">${decisionReason(r)}</td></tr>`)}</tbody></table>`
-    : empty("차단된 호출 없음", { failed: !m.blocked }), { flush: true,
-    end: html`<a class="btn sm" href="${dashboardHref("activity", dashboardScope(m.r.since, m.r.until, m.server, { decision: "Block" }))}">호출 기록 <span aria-hidden="true">↗</span></a>` });
-}
-
-
 function dashboardAnalysis(m) {
   const box = (cls, title, id, label, size) => html`<div class="${cls}">${panel(title, chartBox(id, label, size))}</div>`;
   return html`<div class="dash-grid">
@@ -1118,86 +1108,161 @@ function dashboardGo(patch) {
 async function homeModel(query) {
   const r = dashboardRange(query);
   const soft = (promise) => promise.catch(() => null);
-  const [o, inventory, cur, blocked, health, alerts, ledger, queue, credentials] = await Promise.all([
+  const [o, inventory, cur, blocked, health, alerts, ledger, queue, credentials, prev, blockedBy] = await Promise.all([
     gw("overview"), soft(gw("endpoint/inventory")), soft(gw(`activity/analysis?${dashboardScope(r.since, r.until, "")}`)),
     soft(gw(`activity?${dashboardScope(r.since, r.until, "", { decision: "Block", limit: 10 })}`)),
-    soft(gw("health")), soft(gw("audit/alerts?limit=1")), soft(gw("policy/ledger")), soft(loadInbox(inboxContext())), soft(gw("ops/credentials"))]);
-  return { r, server: "", o, inventory, cur, blocked, health, alerts, ledger, queue, credentials };
+    soft(gw("health")), soft(gw("audit/alerts?limit=1")), soft(gw("policy/ledger")), soft(loadInbox(inboxContext())), soft(gw("ops/credentials")),
+    soft(gw(`activity/analysis?${dashboardScope(r.previousSince, r.previousUntil, "", { series_only: "true" })}`)),
+    soft(gw(`activity/analysis?${dashboardScope(r.since, r.until, "", { decision: "Block" })}`))]);
+  return { r, server: "", o, inventory, cur, blocked, health, alerts, ledger, queue, credentials, prev, blockedBy };
 }
 
-function homeBar(r) {
-  return html`<div class="dash-bar" role="group" aria-label="조회 기간">
-    <div class="seg" role="group" aria-label="기간">${Object.entries(DASH_RANGES).map(([k, [label]]) => html`<button class="seg-btn" type="button" data-act="dash-range" data-range="${k}" aria-pressed="${String(r.key === k)}">${label}</button>`)}</div>
-    <span class="muted period">${koPeriod(r.since, null)}</span>
-    <button class="btn sm" type="button" data-act="dash-refresh">새로고침</button>
-    <span class="muted updated">${koClock()}</span></div>`;
+// Home: work first (the to-do card and the current state of servers and endpoints), then the chosen period's calls.
+ICON.check = '<path d="M20 6 9 17l-5-5"/>';
+const HOME_LIVE = (s) => s.lifecycle !== "RETIRED";
+function serverStates(m) {
+  const servers = (m.o.servers || []).filter(HOME_LIVE);
+  const live = servers.filter((s) => s.lifecycle !== "TERMINATING");
+  const check = live.filter(serverNeedsAttention).length;
+  const stopped = live.filter((s) => !serverNeedsAttention(s) && s.status === "DISABLED").length;
+  return { total: servers.length, ok: live.length - check - stopped, check, stopped, ending: servers.length - live.length };
 }
-
-function homeStates(m) {
-  const servers = (m.o.servers || []).filter((s) => s.lifecycle !== "RETIRED");
-  const running = servers.filter((s) => s.lifecycle !== "TERMINATING");
-  const check = running.filter(serverNeedsAttention).length;
-  const stopped = running.filter((s) => !serverNeedsAttention(s) && s.status === "DISABLED").length;
-  const ending = servers.length - running.length;
-  const agents = (m.inventory?.agents || []).filter((a) => a.status !== "revoked");
+function endpointStates(m) {
+  if (!m.inventory) return null;
+  const agents = (m.inventory.agents || []).filter((a) => a.status !== "revoked");
   const kind = (a) => (a.managed_state === "quarantined" ? "quarantined" : a.managed_state === "pending" ? "pending" : reportState(a) === "fresh" ? "ok" : "silent");
   const n = (key) => agents.filter((a) => kind(a) === key).length;
-  return html`<div class="stack">${stateBar("서버", [
-    { label: "운영", value: running.length - check - stopped, tone: "allow", href: "#/servers" },
-    { label: "점검 필요", value: check, tone: "alert", href: "#/servers?t=servers&attention=required" },
-    { label: "긴급 중지", value: stopped, tone: "outline", href: "#/servers" },
-    { label: "종료 중", value: ending, tone: "info", href: "#/servers?t=termination" }])}
-    ${m.inventory ? stateBar("엔드포인트", [
-      { label: "정상", value: n("ok"), tone: "allow", href: "#/endpoints?t=devices" },
-      { label: "보고 이상", value: n("silent"), tone: "alert", href: "#/endpoints?t=devices&silent=1" },
-      { label: "격리", value: n("quarantined"), tone: "block", href: "#/endpoints?t=devices&state=quarantined" },
-      { label: "활성화 대기", value: n("pending"), tone: "info", href: "#/endpoints?t=devices&state=pending" }]) : empty("", { failed: true })}</div>`;
+  return { total: agents.length, ok: n("ok"), silent: n("silent"), quarantined: n("quarantined"), pending: n("pending") };
 }
 
-function homeTiles(m) {
-  const servers = (m.o.servers || []).filter((s) => s.lifecycle !== "RETIRED" && s.lifecycle !== "TERMINATING");
-  const attention = servers.filter(serverNeedsAttention).length;
-  const totals = Object.fromEntries(DECISIONS.map((d) => [d, 0]));
-  for (const row of m.cur?.series || []) if (DECISIONS.includes(row.decision)) totals[row.decision] += Number(row.n) || 0;
-  const calls = Object.values(totals).reduce((a, b) => a + b, 0);
-  const agents = (m.inventory?.agents || []).filter((a) => a.status !== "revoked");
-  const healthy = agents.filter((a) => a.managed_state === "active" && reportState(a) === "fresh").length;
-  const held = agents.filter((a) => a.managed_state === "quarantined").length, waiting = agents.filter((a) => a.managed_state === "pending").length;
-  const scope = dashboardScope(m.r.since, m.r.until, "");
-  const tile = (cls, name, label, value, sub, href) => html`<a class="hero-tile ${cls}" href="${href}"><span class="t-icon">${icon(name)}</span>
-    <span class="t-label">${label}</span><b class="t-value">${value}</b>${sub ? html`<span class="t-sub">${sub}</span>` : ""}</a>`;
-  return html`<div class="hero-tiles">
-    ${tile("g1", "servers", "운영 중인 MCP 서버", servers.length.toLocaleString(), attention ? `점검 필요 ${attention}` : "", "#/servers")}
-    ${tile("g2", "activity", "도구 호출", calls.toLocaleString(), (DASH_RANGES[m.r.key] || [""])[0], dashboardHref("activity", scope))}
-    ${tile("g3", "coverage", "차단", (totals.Block || 0).toLocaleString(), calls ? `${((totals.Block || 0) / calls * 100).toFixed(1)}%` : "", dashboardHref("activity", dashboardScope(m.r.since, m.r.until, "", { decision: "Block" })))}
-    ${tile("g4", "endpoints", "정상 엔드포인트", `${healthy} / ${agents.length}`, held ? `격리 ${held}` : waiting ? `활성화 대기 ${waiting}` : "", "#/endpoints?t=devices")}</div>`;
+function opsGroup(label, href, state, parts, none) {
+  if (!state) return html`<div class="ops-group"><div class="og-head"><a href="${href}">${label}</a></div>${empty("조회 실패", { failed: true })}</div>`;
+  return html`<div class="ops-group"><div class="og-head"><a href="${href}">${label}</a>
+      ${state.total ? html`<span class="og-n"><b>${state.ok.toLocaleString()}</b> / ${state.total.toLocaleString()}</span>` : ""}</div>
+    ${state.total ? html`<div class="og-track" role="img" aria-label="${parts.map((p) => `${p.label} ${p.value}`).join(", ")}">${parts.filter((p) => p.value)
+      .map((p) => html`<i class="seg-part ${p.tone}" data-w="${p.value}"></i>`)}</div>
+    <div class="og-legend">${parts.map((p) => html`<a class="${p.value ? "" : "zero"}" href="${p.href}"><i class="${p.tone}"></i><span>${p.label}</span><b>${p.value}</b></a>`)}</div>`
+      : html`<p class="og-none">${none}</p>`}</div>`;
 }
 
-function homeStatus(m) {
-  return html`${homeBar(m.r)}${homeTiles(m)}
-    <div class="dash-grid"><div class="c8">${panel("차단·경보 추이", chartBox("c-home-trend", "차단·경보 추이", "d200"))}</div>
-      <div class="c4">${panel("상태", homeStates(m))}</div></div>
-    <div class="dash-grid"><div class="c6">${panel("차단 사유 상위 5", chartBox("c-home-reasons", "차단 사유 상위 5", "d200"))}</div>
-      <div class="c6">${dashboardRecent(m)}</div></div>`;
+function homeOps(m) {
+  const s = serverStates(m), e = endpointStates(m);
+  return html`<section class="home-card ops-card" aria-labelledby="h-ops"><header class="hc-head"><h2 id="h-ops">운영 상태</h2></header>
+    ${opsGroup("MCP 서버", "#/servers", s, [
+      { label: "운영", value: s.ok, tone: "allow", href: "#/servers?t=servers" },
+      { label: "점검 필요", value: s.check, tone: "alert", href: "#/servers?t=servers&attention=required" },
+      { label: "긴급 중지", value: s.stopped, tone: "block", href: "#/servers?t=servers&f=disabled" },
+      { label: "종료 중", value: s.ending, tone: "info", href: "#/servers?t=termination" }], "등록된 서버 없음")}
+    ${opsGroup("엔드포인트", "#/endpoints?t=devices", e, e ? [
+      { label: "정상", value: e.ok, tone: "allow", href: "#/endpoints?t=devices&normal=1" },
+      { label: "보고 이상", value: e.silent, tone: "alert", href: "#/endpoints?t=devices&silent=1" },
+      { label: "격리", value: e.quarantined, tone: "block", href: "#/endpoints?t=devices&state=quarantined" },
+      { label: "활성화 대기", value: e.pending, tone: "info", href: "#/endpoints?t=devices&state=pending" }] : [], "등록된 엔드포인트 없음")}</section>`;
+}
+
+// The period's buckets over the whole chosen range: hours up to two days, days beyond.
+function rangeSeries(data, r) {
+  const rows = analysisSeries(data, r);
+  if (r.length <= 172800000 || data?.bucket !== "hour") return { rows, step: data?.bucket === "day" ? 86400000 : 3600000 };
+  const days = new Map();
+  for (const b of rows) {
+    const d = new Date(b.at); d.setHours(0, 0, 0, 0);
+    const day = days.get(d.getTime()) || { at: d.getTime(), label: dayLabel(d), ...Object.fromEntries(DECISIONS.map((k) => [k, 0])) };
+    for (const k of DECISIONS) day[k] += b[k] || 0;
+    days.set(d.getTime(), day);
+  }
+  return { rows: [...days.values()], step: 86400000 };
+}
+
+function sparkLine(values) {
+  const v = values.map((x) => Number(x) || 0);
+  if (v.length < 2 || !v.some(Boolean)) return "";
+  const w = 96, h = 34, top = Math.max(...v) || 1;
+  const pts = v.map((n, i) => [1 + i / (v.length - 1) * (w - 6), h - 3 - n / top * (h - 8)]);
+  const line = pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const [lx, ly] = pts.at(-1);
+  return raw(`<svg class="hk-spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true"><polygon points="1,${h - 3} ${line} ${lx.toFixed(1)},${h - 3}" fill="currentColor" opacity=".12"/>`
+    + `<polyline points="${line}" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="3" fill="currentColor"/></svg>`);
+}
+
+function homeKpis(m, series) {
+  const cur = dashboardTotals(m.cur), prev = m.prev ? dashboardTotals(m.prev) : null;
+  const sum = (t) => DECISIONS.reduce((n, d) => n + (t[d] || 0), 0);
+  const calls = sum(cur), before = prev ? sum(prev) : null;
+  const span = m.r.key === "custom" ? "직전 기간" : `직전 ${(DASH_RANGES[m.r.key] || ["24시간"])[0]}`;
+  const delta = (now, then, risk) => {
+    if (then == null) return html`<span class="hk-delta">비교 불가</span>`;
+    if (now === then) return html`<span class="hk-delta">${span}과 같음</span>`;
+    if (!then) return html`<span class="hk-delta ${risk ? "up" : ""}">${span} 0건</span>`;
+    const d = now - then;
+    return html`<span class="hk-delta ${d > 0 ? (risk ? "up" : "") : risk ? "down" : ""}">${span} 대비 <b>${d > 0 ? "▲" : "▼"} ${Math.abs(d).toLocaleString()}건</b></span>`;
+  };
+  const scope = (extra = {}) => dashboardHref("activity", dashboardScope(m.r.since, m.r.until, "", extra));
+  const card = (tone, label, value, before, values, href, risk) => html`<a class="home-kpi tone-${tone}${value || !risk ? "" : " zero"}" href="${href}">
+    <span class="hk-label">${label}<span aria-hidden="true">›</span></span>
+    <span class="hk-value"><b>${m.cur ? value.toLocaleString() : "—"}</b><small>건</small></span>${sparkLine(values)}
+    <span class="hk-foot">${m.cur ? delta(value, before, risk) : html`<span class="hk-delta">조회 실패</span>`}${risk && calls ? html`<span class="hk-rate">${(value / calls * 100).toFixed(1)}%</span>` : ""}</span></a>`;
+  return html`<div class="home-kpis">
+    ${card("info", "도구 호출", calls, before, series.map(sum), scope(), false)}
+    ${card("block", "차단", cur.Block || 0, prev ? prev.Block || 0 : null, series.map((b) => b.Block), scope({ decision: "Block" }), true)}
+    ${card("alert", "경보", cur.Alert || 0, prev ? prev.Alert || 0 : null, series.map((b) => b.Alert), scope({ decision: "Alert" }), true)}
+    ${card("restrict", "제한", cur.Restrict || 0, prev ? prev.Restrict || 0 : null, series.map((b) => b.Restrict), scope({ decision: "Restrict" }), true)}</div>`;
+}
+
+function homeRank(m) {
+  const rows = (m.blockedBy?.policies || []).filter((p) => !p.other && Number(p.Block) > 0).sort((a, b) => b.Block - a.Block).slice(0, 5);
+  const top = rows[0]?.Block || 1;
+  const href = (key) => dashboardHref("activity", dashboardScope(m.r.since, m.r.until, "", { decision: "Block", ...(key ? { policy: key } : {}) }));
+  return html`<section class="home-card rank-card" aria-labelledby="h-rank"><header class="hc-head"><h2 id="h-rank">차단 정책 상위 5</h2></header>
+    ${!m.blockedBy ? empty("정책 조회 실패", { failed: true }) : rows.length ? html`<ol class="rank">${rows.map((p) => html`<li><a href="${href(p.key)}">
+      <span class="rk-name" title="${policyLabel(p.key) || p.key}">${p.key ? policyLabel(p.key) || p.key : "정책 미확인"}</span><b class="rk-n">${Number(p.Block).toLocaleString()}건</b>
+      <span class="rk-track"><i data-w="${p.Block}"></i><span data-w="${top - p.Block}"></span></span></a></li>`)}</ol>` : empty("차단 내역 없음")}</section>`;
+}
+
+function homeTrend(m, totals) {
+  const link = (d) => dashboardHref("activity", dashboardScope(m.r.since, m.r.until, "", { decision: d }));
+  return html`<section class="home-card trend-card" aria-labelledby="h-trend"><header class="hc-head"><h2 id="h-trend">차단·경보 추이</h2>
+    <span class="hc-legend">${["Block", "Alert"].map((d) => html`<a href="${link(d)}"><i class="${d === "Block" ? "block" : "alert"}"></i>${charts.DECISION_LABEL[d]} <b>${(totals[d] || 0).toLocaleString()}</b>건</a>`)}</span></header>
+    ${!m.cur ? empty("추이 조회 실패", { failed: true }) : (totals.Block || 0) + (totals.Alert || 0) ? chartBox("c-home-trend", "차단·경보 추이", "home-trend")
+      : empty(Object.values(totals).some(Boolean) ? "차단·경보 없음" : "호출 기록 없음")}</section>`;
+}
+
+function homeRecent(m) {
+  const rows = [...(m.blocked?.rows || [])].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 5);
+  const today = new Date().toDateString();
+  return html`<section class="home-card recent-card" aria-labelledby="h-recent"><header class="hc-head"><h2 id="h-recent">최근 차단</h2>
+    <span class="hc-links"><a href="${dashboardHref("activity", dashboardScope(m.r.since, m.r.until, "", { decision: "Block" }))}">호출 기록 <span aria-hidden="true">›</span></a></span></header>
+    ${rows.length ? html`<div class="table-wrap"><table class="data recent-blocks"><thead><tr><th>시각</th><th>사용자</th><th>MCP 서버</th><th>도구</th><th>차단 사유</th></tr></thead><tbody>
+    ${rows.map((r) => html`<tr class="clickable" tabindex="0" data-act="decision" data-id="${r.id}">
+      <td class="nowrap num-time">${new Date(r.at).toDateString() === today ? when(r.at, { seconds: true }) : when(r.at)}</td><td class="nowrap cut rb-who">${r.who}</td>
+      <td class="cut"><b>${r.server_name || r.server}</b></td><td class="cut"><code>${breakName(r.tool)}</code></td><td class="cut">${decisionReason(r)}</td></tr>`)}</tbody></table></div>`
+      : empty(m.blocked ? "차단된 호출 없음" : "기록 조회 실패", { failed: !m.blocked })}</section>`;
+}
+
+function homeOverview(m, todo) {
+  const { rows } = rangeSeries(m.cur, m.r);
+  const totals = dashboardTotals(m.cur);
+  return html`<div class="home">
+    <div class="home-top">${todo}${homeOps(m)}</div>
+    <section class="home-calls" aria-labelledby="h-calls">
+      <div class="home-section-head"><h2 id="h-calls">호출 현황</h2><span class="period">${koPeriod(m.r.since, null)}</span>
+        <div class="seg" role="group" aria-label="기간">${Object.entries(DASH_RANGES).map(([k, [label]]) => html`<button class="seg-btn" type="button" data-act="dash-range" data-range="${k}" aria-pressed="${String(m.r.key === k)}">${label}</button>`)}</div></div>
+      ${homeKpis(m, rows)}
+      <div class="home-mid">${homeTrend(m, totals)}${homeRank(m)}</div>
+      ${homeRecent(m)}</section></div>`;
 }
 
 function homeCharts(m) {
-  const { r } = m, cur = m.cur || {};
+  const { r } = m;
+  const { rows, step } = rangeSeries(m.cur, r);
   const go = (href) => { location.hash = href; };
-  const series = analysisSeries(cur);
-  const around = (b) => ({ since: new Date(b.at).toISOString(), until: new Date(b.at + bucketLength(cur)).toISOString() });
-  const reasons = (cur.policies || []).filter((p) => !p.other && p.key && Number(p.Block) > 0).sort((a, b) => b.Block - a.Block).slice(0, 5);
   return {
-    "c-home-trend": () => charts.stacked(series.map((b) => b.label),
-      ["Block", "Alert"].map((d) => ({ name: charts.DECISION_LABEL[d], color: charts.color(d), data: series.map((b) => b[d] || 0) })),
+    "c-home-trend": () => charts.trend(rows.map((b) => b.label),
+      ["Block", "Alert"].map((d) => ({ name: charts.DECISION_LABEL[d], color: charts.color(d), data: rows.map((b) => b[d] || 0) })),
       { onClick: (p) => {
-        const b = series[p.dataIndex], decision = decisionOf(p.seriesName);
-        if (b) go(dashboardHref("activity", dashboardScope(r.since, r.until, "", { ...around(b), ...(decision ? { decision } : {}) })));
-      } }),
-    "c-home-reasons": () => charts.bars(reasons.map((p) => ({ name: policyLabel(p.key), value: Number(p.Block), color: charts.color("Block") })),
-      { labelWidth: 220, wrap: true, onClick: (p) => {
-        const row = reasons[p.dataIndex];
-        if (row) go(dashboardHref("activity", dashboardScope(r.since, r.until, "", { policy: row.key, decision: "Block" })));
+        const b = rows[p.dataIndex], decision = decisionOf(p.seriesName);
+        const since = new Date(Math.max(b?.at, r.since.getTime())), until = new Date(Math.min(b?.at + step, r.until.getTime()));
+        if (b) go(dashboardHref("activity", dashboardScope(r.since, r.until, "", { since: since.toISOString(), until: until.toISOString(), ...(decision ? { decision } : {}) })));
       } }),
   };
 }
@@ -1208,13 +1273,15 @@ ROUTES.overview = async (arg, tab, query = new URLSearchParams()) => {
   organizationPolicies = m.ledger?.organization?.policies || organizationPolicies;
   feed.rows = mergeRows([], m.blocked?.rows || []);
   const inbox = await inboxRoute(inboxContext(), query, m.queue);
+  const todo = inboxCard(inboxContext(), m.queue);
   return {
     html: page({
-      head: head("홈", { status: html`${dashboardStatus(m)}${inbox.status}` }),
-      active: tab === "status" ? "status" : "todo",
+      head: head("홈", { status: html`${dashboardStatus(m)}${inbox.status}`,
+        actions: html`<span class="home-clock">${koClock()} 기준</span><button class="btn sm" type="button" data-act="dash-refresh">${icon("refresh")}<span>새로고침</span></button>` }),
+      active: tab === "todo" || (tab !== "status" && (query.has("f") || query.has("open") || query.get("view") === "history")) ? "todo" : "status",
       tabs: [
+        { key: "status", label: "개요", body: homeOverview(m, todo) },
         { key: "todo", label: "처리할 일", n: inbox.total, hot: inbox.total > 0, body: inbox.html },
-        { key: "status", label: "현황", body: homeStatus(m) },
       ],
     }),
     charts: homeCharts(m),
@@ -1309,17 +1376,25 @@ function renderFeedStatus() {
   }
 }
 
-function analysisSeries(data) {
+// The API buckets in Korean time and sends the wall-clock time without an offset.
+const kstTime = (at) => new Date(typeof at === "string" && !/(Z|[+-]\d\d:?\d\d)$/.test(at) ? `${at}+09:00` : at).getTime();
+function analysisSeries(data, range = null) {
   const occupied = new Map();
   for (const row of data?.series || []) {
-    const key = new Date(row.at).getTime();
+    const key = kstTime(row.at);
     if (!occupied.has(key)) occupied.set(key, Object.fromEntries(DECISIONS.map((decision) => [decision, 0])));
     if (DECISIONS.includes(row.decision)) occupied.get(key)[row.decision] = Number(row.n) || 0;
   }
   const series = [];
   const times = [...occupied.keys()].sort((a, b) => a - b);
   if (times.length) {
-    const cursor = new Date(times[0]), end = times[times.length - 1];
+    let first = times[0], end = times[times.length - 1];
+    const step = data.bucket === "day" ? 86400000 : 3600000;
+    if (range && data.bucket !== "month") {
+      while (first > range.since.getTime()) first -= step;
+      while (end + step <= range.until.getTime()) end += step;
+    }
+    const cursor = new Date(first);
     while (cursor.getTime() <= end) {
       const at = cursor.getTime();
       const label = data.bucket === "hour" ? `${dayLabel(cursor)} ${pad(cursor.getHours())}${lang() === "en" ? ":00" : "시"}`
@@ -3674,7 +3749,9 @@ function showTarget(id) {
 let policyLedger = [];
 const ledgerName = (id) => { const name = policyLedger.find((row) => row.policy_id === id)?.name; return name ? t(name) : ""; };
 const orgPolicyTitle = (id) => { const found = organizationPolicies.find((p) => p.id === id); return found ? policyText(found, "title") : ""; };
-const policyLabel = (id) => ledgerName(id) || orgPolicyTitle(id) || id || "—";
+// Rules edited on the organization policy screen carry generated ids; name them, never show the id.
+const webRuleLabel = (id) => { if (id === "ORG-WEB-DEFAULT") return "조직 규칙 미일치"; const m = /^ORG-WEB-\d+-(\d+)$/.exec(id || ""); return m ? `조직 규칙 ${m[1]}` : ""; };
+const policyLabel = (id) => ledgerName(id) || orgPolicyTitle(id) || webRuleLabel(id) || id || "—";
 let loadedAlerts = [];
 function alertGroups(alerts) {
   const groups = new Map();
