@@ -1170,7 +1170,25 @@ async def previous_registration_restriction() -> bool:
     return not (row and row["simple_allowed"])
 
 
-REGISTRATION_RESTRICTED = "이전 조직 정책에서 새 PC 등록을 제한했습니다. 기존 PC 업데이트만 가능합니다."
+async def allow_current_account_registration(actor: str) -> bool:
+    """Release only the pre-upgrade restriction. A concurrent retry is a no-op."""
+    async with db.transaction() as connection:
+        changed = await connection.execute(
+            """UPDATE endpoint_settings SET simple_allowed=true, updated_by=%s, updated_at=now()
+                 WHERE id=1 AND simple_allowed=false""", (actor,))
+        if not changed.rowcount:
+            if not await (await connection.execute("SELECT 1 FROM endpoint_settings WHERE id=1")).fetchone():
+                raise ValueError("PC 등록 설정을 찾을 수 없습니다.")
+            return False
+        await review.record_event(
+            "endpoint-registration-allowed", "recorded", "settings", "endpoint-registration", actor,
+            reason="현재 계정으로 신규 PC 등록 허용",
+            scope={"from": {"simple_allowed": False}, "to": {"simple_allowed": True}},
+            connection=connection)
+        return True
+
+
+REGISTRATION_RESTRICTED = "신규 PC 등록이 제한되어 있습니다. 관리자에게 엔드포인트의 신규 등록 허용을 요청하세요."
 
 
 async def managed_registration_event(connection, endpoint_id, owner, kind, detail):

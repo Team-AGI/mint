@@ -2441,6 +2441,15 @@ async def endpoint_local_start(job_id: UUID, device: dict = Depends(endpoint_dev
         raise HTTPException(409, str(exc)) from exc
 
 
+@app.post("/api/endpoint/registration/allow-current-account")
+async def endpoint_registration_allow(user: dict = Depends(admin_caller)) -> dict:
+    try:
+        changed = await endpoint_plane.allow_current_account_registration(user["principal"])
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"changed": changed, "registration_restricted": False}
+
+
 @app.post("/api/endpoint/devices/{endpoint_id}/activate")
 async def endpoint_managed_activate(endpoint_id: str, request: ManagedActivation,
                                     user: dict = Depends(admin_caller)) -> dict:
@@ -2590,8 +2599,12 @@ async def endpoint_inventory(classification: str | None = None,
     listeners = await endpoint_plane.listeners_page(classification, window, **filters)
     events = await endpoint_plane.os_events_page(limit=window, **filters)
     managed = await db.fetch_all("SELECT * FROM endpoint_managed_events ORDER BY id DESC LIMIT 200")
-    managed_total = await db.fetch_one("SELECT count(*) AS n FROM endpoint_managed_events")
+    managed_total = await db.fetch_one(
+        """SELECT count(*) AS n,
+                  EXISTS (SELECT 1 FROM endpoint_settings WHERE id=1 AND NOT simple_allowed) AS registration_restricted
+             FROM endpoint_managed_events""")
     return {
+        "registration_restricted": managed_total["registration_restricted"],
         "coverage": await endpoint_plane.coverage(),
         "agents": await endpoint_plane.agents(**filters),
         "devices": await endpoint_plane.devices(),
