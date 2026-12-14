@@ -19,9 +19,10 @@ async def scenarios():
     app.post("/api/endpoint/heartbeat")(main.endpoint_heartbeat)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://127.0.0.1") as http:
         with isolated_disposal():
+            windows_helper = '"C:\\Program Files\\MCPGatewayManaged\\python\\python.exe" -I -S "C:\\Program Files\\MCPGatewayManaged\\managed-windows.py" header'
             for platform, fields in [("linux", dict(local_uid=1001, machine_id="a"*64)),
                                      ("windows", dict(local_sid="S-1-5-21-111-222-333-1001",
-                                                      helper_command=r'"C:\Program Files\MCPGatewayManaged\python\python.exe" -I -S "C:\Program Files\MCPGatewayManaged\managed-windows.py" header'))]:
+                                                      helper_command=windows_helper))]:
                 owner = "kit-" + platform
                 await add_principal(owner)
                 headers = {}
@@ -50,6 +51,20 @@ async def scenarios():
                     issued = await http.post("/oauth/device-token", headers=headers)
                     print(platform, iteration, "authorization", issued.status_code)
                     assert issued.status_code == 200
+            await add_principal("kit-compat")
+            for platform, mode in [("linux", None), ("windows", "isolated"), ("macos", None)]:
+                ticket = await plane.enrollment_token("kit-compat")
+                fields = {"local_uid": 1001} if platform != "windows" else {}
+                payload = dict(hostname="compat", local_username="managed-test" if platform == "macos" else "example",
+                               platform=platform, enrollment_token=ticket["enrollment_token"],
+                               device_key=secrets.token_urlsafe(32), **fields)
+                if platform == "windows":
+                    payload.update(local_sid="S-1-5-21-111-222-333-1002", helper_command=windows_helper)
+                if mode:
+                    payload["mode"] = mode
+                result = await http.post("/oauth/device-enroll", json=payload)
+                assert result.status_code == (201 if platform == "macos" else 403), (platform, result.status_code)
+                print(platform, "compatibility", result.status_code)
     print("registration, approval, key rotation PASS")
     return 0
 

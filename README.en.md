@@ -149,8 +149,8 @@ The console screens are shown in [Screen tour](docs/user-guide/screenshots.md).
 | Cursor, Grok Build | The kit's relay in the user settings `~/.cursor/mcp.json` (Grok Build reads this file too) | Detected and alerted as unregistered MCP; blocking is set in the team management of Cursor or Grok Build |
 | Claude desktop app | Not provided | On Windows, local MCP servers added directly and desktop extensions are blocked |
 
-GitHub Copilot, OpenCode, Cursor and Grok Build work on Windows and Linux PCs installed in simple mode, with the new kit version. These clients cannot renew the gateway token themselves, so a local relay the kit places on the PC (`mcp-bridge`) adds the device token and forwards their calls to the gateway.
-Models such as DeepSeek and Grok are chosen inside these clients. The model proxy for isolated account mode PCs also allows `api.deepseek.com`, `x.ai`, `grok.com` and the model hosts of GitHub Copilot, OpenCode and Cursor.
+GitHub Copilot, OpenCode, Cursor and Grok Build work on Windows and Linux PCs using the employee account, with the new kit version. These clients cannot renew the gateway token themselves, so a local relay the kit places on the PC (`mcp-bridge`) adds the device token and forwards their calls to the gateway.
+Models such as DeepSeek and Grok are chosen inside these clients. The model proxy for existing isolated installations also allows `api.deepseek.com`, `x.ai`, `grok.com` and the model hosts of GitHub Copilot, OpenCode and Cursor.
 
 | Employee PC OS | Installation | Support |
 | --- | --- | --- |
@@ -202,8 +202,8 @@ The gateway address and certificate are built into the installer. Claude Code or
 | Linux | `mcp-managed-setup-linux` | Paste the command shown in the console into a terminal and enter the administrator password once. |
 | macOS | `mcp-connect-macos.command` | Run the command shown in the console in a terminal and enter the administrator password once. Run it within 5 minutes of downloading; if it has expired or fails, download a new file from the console. |
 
-Windows and Linux install in simple mode by default, and the PC can be used as soon as the installation check passes, depending on organization settings.
-For stronger control, choose isolated account mode in PC connection setup. PCs installed in isolated account mode, and macOS PCs, can be used after an administrator activates them from Home › To do or Endpoint.
+Windows and Linux use the signed-in employee account. macOS keeps its managed account.
+An administrator verifies the asset and owner before activating a new PC. Endpoint details show the checks reported by the device.
 Employees use the `mint` command in a terminal to check their connection, approved MCP servers and their own call records, and to request new MCP servers. Common commands are in [Quick use](docs/user-guide/quick-use.md).
 
 ## Operations
@@ -236,7 +236,7 @@ New installations use the shipped execution policy. Select `overlay` to merge ch
 | --- | --- |
 | Scope | MINT governs calls that pass through the gateway. PCs without the kit, unmanaged accounts and built-in AI service connectors are shown in the console with their control status; actual control also depends on PC, network and AI service settings. |
 | Policy coverage | 39 of the 90 organization policies also need measures outside the product (training, contracts, network settings and so on). Policy › Coverage lists what each policy needs. |
-| Simple mode | Installed in the employee's own account for ease of use, but it does not stop other programs on the PC from connecting out without the gateway. If there is no EDR or DLP on PCs, isolated account mode is recommended. |
+| PC protection | Linux kernel monitoring requires a supported host. Windows uses a user-mode monitor. Apply organizational network policies for device-wide outbound restrictions. |
 | Gateway only | Employees set to use the gateway without the kit do not get kit controls such as blocking unregistered MCP servers and managed settings. The console shows which controls are missing. |
 | Approvals | A new installation sets `ROOT_SOLO_APPROVAL=1` in `deploy/.env`, allowing root to approve its own requests with a separate mark in the audit ledger. Set it to `0` to require an independent approver. |
 | Call approvals | A call that needs administrator approval is kept open for 120 seconds by default (`APPROVAL_HOLD_SECONDS`) and runs in place once approved. If an MCP client has a shorter tool timeout, set a shorter value, or 0 to get the approval request number at once. |

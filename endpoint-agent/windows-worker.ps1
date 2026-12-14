@@ -254,12 +254,10 @@ try {
         -not (Test-Path -LiteralPath (Join-Path $root '.endpoint-kit'))) { throw '다른 파일이 없는 설치 위치 필요' }
     Test-EndpointGateway $request.gateway_url $request.ca_certificate $request.ca_sha256
     if ($managed) {
-        $isolated = $request.isolated_account -eq $true
         Set-EndpointResult 15 '게이트웨이 등록'
         $registration = Join-Path $compilerTemp 'registration.json'
         $enrollArguments = @((Join-Path $stageRoot 'managed-windows.py'), 'enroll', '--user', $request.user,
             '--enrollment', $request.enrollment, '--registration', $registration)
-        if ($isolated) { $enrollArguments += '--isolated-account' }
         Invoke-EndpointPython $stagePython $enrollArguments | Out-Null
         Remove-EndpointCompilerTemp $upgradeStage -Upgrade
         $upgradeStage = $null
@@ -303,13 +301,12 @@ try {
     Invoke-EndpointPython $python @((Join-Path $root 'runtime-check.py')) | Out-Null
     Set-EndpointResult 50 '실행 파일 점검'
     if ($managed) {
-        $isolated = $request.isolated_account -eq $true
-        Set-EndpointResult 60 $(if ($isolated) { '격리 계정 준비 · 등록' } else { '연결 등록' })
+        Set-EndpointResult 60 '연결 등록'
         $managedArguments = @((Join-Path $root 'managed-windows.py'), 'install', '--user', $request.user,
             '--enrollment', $request.enrollment, '--registration', $registration)
-        if ($isolated) { $managedArguments += '--isolated-account' }
         $text = Invoke-EndpointPython $python $managedArguments
         $summary = ($text -split "`n" | Where-Object { $_.StartsWith('{') } | Select-Object -Last 1) | ConvertFrom-Json
+        $isolated = $summary.mode -eq 'isolated'
         $user = $summary.managed_account
         $person = (New-Object Security.Principal.NTAccount($user)).Translate([Security.Principal.SecurityIdentifier]).Value
         $trayDirectory = Join-Path $env:ProgramData ("MCPGatewayManagedTray\" + $person)

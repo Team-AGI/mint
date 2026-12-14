@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+- Windows·Linux 신규 설치를 현재 계정으로 통합했습니다. 이전 관리 계정의 갱신과 제거, macOS 등록, 기존 조직의 등록 제한을 유지합니다. 콘솔과 터미널은 실제 보고된 보호 항목을 표시합니다.
+
 ### 수정
 
 - **평문 HTTP·파이프 MCP의 전송 전 차단(Linux)** — 평문 소켓 쓰기를 멈추는 신호는 시스템 호출이 끝난 뒤에 걸려, 첫 요청(예: 바로 보낸 `tools/call`)이 이미 서버에 도착했습니다. 멈춘 쓰기는 BPF LSM(`file_permission`·`socket_sendmsg`)이 그 시도를 보내지 않고 되돌리며, 허용 판정 뒤 재개될 때 같은 시스템 호출이 다시 실행돼 나갑니다. BPF LSM이 없는 커널에서는 기록에 `delivery: sent_before_stop`을 남깁니다.

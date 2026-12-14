@@ -425,15 +425,14 @@ async def pc_kit() -> dict | None:
     rows = await db.fetch_all(
         "SELECT id FROM mcp_servers WHERE status IN ('READY','DRIFT') AND COALESCE(lifecycle,'OPERATING')='OPERATING' ORDER BY id")
     servers = ",".join(row["id"] for row in rows)
-    settings = await db.fetch_one("SELECT simple_allowed FROM endpoint_settings WHERE id=1")
     # The Console selects the first platform.
     return {"url": "/api/pc-kit", "servers": servers, "platforms": ["windows", "macos", "linux"],
-            "auto_activate": False, "simple_allowed": bool(settings and settings["simple_allowed"])}
+            "auto_activate": False}
 
 
-def kit_download_hash(ticket: str, platform: str, delivery: str, packaging: str, isolated: bool) -> str:
+def kit_download_hash(ticket: str, platform: str, delivery: str, packaging: str) -> str:
     # Keep already-issued macOS ZIP tickets valid only for their original scope.
-    scope = "" if (platform, delivery, packaging, isolated) == ("macos", "zip", "zip", False) else f"{platform}:{delivery}:{packaging}:{int(isolated)}:"
+    scope = "" if (platform, delivery, packaging) == ("macos", "zip", "zip") else f"{platform}:{delivery}:{packaging}:0:"
     return hashlib.sha256(f"kit-download:{scope}{ticket}".encode()).hexdigest()
 
 
@@ -441,8 +440,10 @@ def kit_download_hash(ticket: str, platform: str, delivery: str, packaging: str,
 async def download_managed_kit(request: Request, platform: Literal["linux", "windows", "macos"] = "linux",
                                delivery: Literal["zip", "command"] = "zip",
                                authorization: str | None = Header(default=None),
-                               packaging: Literal["zip", "oneclick"] = "zip", isolated: bool = False,
+                               packaging: Literal["zip", "oneclick"] = "zip",
                                issue_ticket: bool = False):
+    if request.query_params.get("isolated", "").lower() not in ("", "0", "false"):
+        raise HTTPException(409, "이전 설치 옵션입니다. 콘솔을 새로고침한 뒤 설치 파일을 받으세요.")
     download_prefix = "Bearer kit-download."
     if not authorization and request.headers.get("content-type", "").split(";", 1)[0].strip().lower() == "application/x-www-form-urlencoded":
         body = bytearray()
@@ -465,7 +466,7 @@ async def download_managed_kit(request: Request, platform: Literal["linux", "win
             """UPDATE endpoint_enrollment_tokens SET consumed_at=now()
                WHERE token_hash=%s AND consumed_at IS NULL AND expires_at>now()
                  AND EXISTS (SELECT 1 FROM principals p WHERE p.token=owner_token AND p.status='active')
-               RETURNING owner_token""", (kit_download_hash(ticket, platform, delivery, packaging, isolated),))
+               RETURNING owner_token""", (kit_download_hash(ticket, platform, delivery, packaging),))
         if not grant:
             raise HTTPException(401, "다운로드 자격이 만료·사용됐습니다.")
         owner = await db.fetch_one("SELECT user_id,token FROM principals WHERE token=%s AND status='active'", (grant["owner_token"],))
@@ -502,26 +503,23 @@ async def download_managed_kit(request: Request, platform: Literal["linux", "win
         ticket = secrets.token_urlsafe(32)
         await db.execute(
             "INSERT INTO endpoint_enrollment_tokens(token_hash,owner_token,expires_at) VALUES (%s,%s,%s)",
-            (kit_download_hash(ticket, platform, delivery, packaging, isolated), user["principal"],
+            (kit_download_hash(ticket, platform, delivery, packaging), user["principal"],
              datetime.now(UTC) + timedelta(minutes=5)))
         return JSONResponse({"ticket": ticket}, headers={"Cache-Control": "no-store"})
     if delivery == "command":
         from .kit_commands import macos_bootstrap
         ticket = secrets.token_urlsafe(32)
         try:
-            script = macos_bootstrap(public, ticket, ca.get("ca_certificate", ""), isolated=isolated)
+            script = macos_bootstrap(public, ticket, ca.get("ca_certificate", ""))
         except ValueError as exc:
             raise HTTPException(503, str(exc)) from None
         await db.execute(
             "INSERT INTO endpoint_enrollment_tokens(token_hash,owner_token,expires_at) VALUES (%s,%s,%s)",
-            (kit_download_hash(ticket, "macos", "zip", "zip", isolated), user["principal"],
+            (kit_download_hash(ticket, "macos", "zip", "zip"), user["principal"],
              datetime.now(UTC) + timedelta(minutes=5)))
         return Response(script, media_type="application/octet-stream",
                         headers={"Content-Disposition": 'attachment; filename="mcp-connect-macos.command"', "Cache-Control": "no-store"})
     bundle = {"gateway_url": public, "tailscale_node_id": os.getenv("ENDPOINT_TAILSCALE_NODE_ID", ""), **ca}
-    if isolated:
-        # 고급: 격리 계정 — a separate managed account with kernel confinement, activated by an administrator .
-        bundle["isolated"] = True
     if platform in ('linux', 'windows') and os.getenv('LOCAL_MANIFEST_PUBKEY'):
         bundle['manifest_pubkey']=os.environ['LOCAL_MANIFEST_PUBKEY'].replace('\\n','\n')
         bundle['local_engine']=json.loads(os.getenv('LOCAL_ENGINE_SETTINGS') or '{}')

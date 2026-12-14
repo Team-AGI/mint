@@ -138,17 +138,16 @@ test("endpoint audit distinguishes observed activity, OS receipt and rejected re
   assert.equal(osEventKind({ kind: "kill-attempt", details: { method: "restart" } }), "감시 재시작");
 });
 
-test("registration uses the server mode and does not restore legacy automatic activation", () => {
-  assert.match(source, /simple_allowed: select.value === "both"/);
-  assert.doesNotMatch(source, /data-act-change="endpoint-auto"|body: \{ auto_activate:/);
-  assert.match(source, /kit.simple_allowed === false \? raw\("checked disabled"\)/);
-  assert.match(source, /typeof data.simple_allowed !== "boolean"/);
+test("a single PC installer is available without an account-mode selector", () => {
+  assert.doesNotMatch(source, /simple_allowed|endpoint-mode|kit-isolated|endpoint\/settings|isolated=true/);
+  const view = source.slice(source.indexOf("function kitView("), source.indexOf("const EXIT_TERMS"));
+  assert.equal(view.match(/data-act="pc-kit-download"/g).length, 1);
 });
 
 test("monitor health separates record loss, enforcement and recovery", () => {
-  const body = source.slice(source.indexOf("function osEventTone("), source.indexOf("const MANAGED_MODE"));
-  const { osEventKind, osEventTone, watchDetails, modeCoverage } = new Function("when", body +
-    "\nreturn {osEventKind, osEventTone, watchDetails, modeCoverage};")((value) => value);
+  const body = source.slice(source.indexOf("function osEventTone("), source.indexOf("const MANAGED_EVENT"));
+  const { osEventKind, osEventTone, watchDetails } = new Function("when", body +
+    "\nreturn {osEventKind, osEventTone, watchDetails};")((value) => value);
   const event = { kind: "watch-health", details: { sensor: "windows_watch", state: "degraded",
     cause: "etw_lost", dropped: 1, dropped_total: 3, enforcement: "unaffected" } };
   assert.equal(osEventKind(event), "감시 이상");
@@ -166,16 +165,16 @@ test("monitor health separates record loss, enforcement and recovery", () => {
   assert.equal(osEventKind(event), "감시 일부 복구");
   assert.equal(osEventTone(event), "alert");
   assert.equal(Object.fromEntries(watchDetails(event.details))["다른 미복구 원인"], "주기 검사로 전환");
-  for (const mode of ["simple", "isolated"]) assert.doesNotMatch(translate(modeCoverage(mode)), HANGUL);
 });
 
-test("an isolated-only policy preserves the update route for active standard installations", () => {
-  const fn = source.slice(source.indexOf("function mayUpdateSimple("), source.indexOf("function kitView("));
-  const mayUpdate = new Function(fn + "\nreturn mayUpdateSimple;")();
-  const kit = { simple_allowed: false };
-  const d = { platform: "Windows 11", status: "active", managed_state: "active", mode: "simple" };
-  assert.equal(mayUpdate(kit, "windows", [d]), true);
-  assert.equal(mayUpdate(kit, "linux", [d]), false);
-  assert.equal(mayUpdate(kit, "windows", [{ ...d, status: "revoked" }]), false);
-  assert.equal(mayUpdate(kit, "windows", []), false);
+test("only reported protections appear and the OS determines the sensor label", () => {
+  const body = source.slice(source.indexOf("const CHECK_LABEL"), source.indexOf("function watchCause"));
+  const labels = new Function(body + "\nreturn protectionSummary;")();
+  const checks = {protected_configs: true, kernel_watch: true, nftables_active: false};
+  const show = (platform, enforcement_checks = checks) => labels({platform, enforcement_checks});
+  assert.equal(show("Windows 11"), "설정 보호 · Windows 감시");
+  assert.equal(show("Linux 6.8"), "설정 보호 · Linux 커널 감시");
+  assert.equal(show("Linux", {protected_configs: true}), "설정 보호");
+  assert.equal(show("macos", {}), "—");
+  for (const os of ["Windows", "Linux"]) assert.doesNotMatch(translate(show(os)), HANGUL);
 });

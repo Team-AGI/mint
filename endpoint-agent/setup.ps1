@@ -139,16 +139,10 @@ Add-EndpointRow 'scope' $scope
 $permission = New-Object Windows.Forms.Label
 $permission.AutoSize = $true
 function Set-EndpointPermissionText {
-    $permission.Text = if ($mode -ne 'managed') { '—' } elseif ($isolatedBox.Checked) { T 'permission_isolated' } else { T 'permission_simple' }
+    $permission.Text = if ($mode -ne 'managed') { '—' } else { T 'permission_current' }
 }
 Add-EndpointRow 'permission' $permission
 # Simple mode is the default: the signed-in account as it is. The companion account is the advanced option.
-$isolatedBox = New-Object Windows.Forms.CheckBox
-$isolatedBox.AutoSize = $true
-$isolatedBox.Text = T 'isolated'
-$isolatedBox.Visible = $mode -eq 'managed' -and -not $Remove
-$isolatedBox.Add_CheckedChanged({ Set-EndpointPermissionText })
-if ($isolatedBox.Visible) { Add-EndpointRow '' $isolatedBox }
 Set-EndpointPermissionText
 $key = New-Object Windows.Forms.Button
 $key.AutoSize = $true
@@ -192,7 +186,7 @@ $language.Text = T 'language'
 $language.Add_Click({
     $script:lang = if ($script:lang -eq 'ko') { 'en' } else { 'ko' }
     foreach ($key in $script:captions.Keys) { $script:captions[$key].Text = T $key }
-    $retry.Text = T 'retry'; $close.Text = T 'close'; $language.Text = T 'language'; $isolatedBox.Text = T 'isolated'
+    $retry.Text = T 'retry'; $close.Text = T 'close'; $language.Text = T 'language'
     $form.Text = if ($Remove) { T 'title_remove' } else { T 'title_install' }
     Set-EndpointPermissionText
 })
@@ -215,7 +209,7 @@ function Start-EndpointJob([string]$Action) {
         ca_certificate = $bundle.ca_certificate; ca_sha256 = $bundle.ca_sha256;
         endpoint_id = $EndpointId; scan_paths = @($scope.Lines | Where-Object { $_.Trim() }); key_file = $script:keyPath;
         tailscale_node_id = $TailscaleNodeId; enrollment = (Join-Path $PSScriptRoot 'enrollment.json'); settings = $SettingsPath;
-        requester_sid = $identity.User.Value; isolated_account = [bool]$isolatedBox.Checked }
+        requester_sid = $identity.User.Value }
     if ($grant) { $request.kit_enrollment_token = $grant.enrollment_token }
     [IO.File]::WriteAllText($requestPath, ($request | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
     try {

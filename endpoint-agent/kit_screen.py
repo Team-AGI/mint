@@ -49,8 +49,9 @@ TEXT_EN = {
     "승인된 MCP": "Approved MCP", "장치": "Device", "게이트웨이": "Gateway",
     "MINT 엔드포인트": "MINT endpoint", "엔드포인트에서 차단": "Blocked at endpoint",
     "연결 상태": "Connection", "연결됨": "Connected", "연결 끊김": "Disconnected",
-    "관리 상태": "Management", "상태": "Status", "연결 방식": "Mode", "간편 모드": "Simple mode",
-    "게이트웨이 판정": "Gateway decision", "격리 계정": "Isolated account",
+    "관리 상태": "Management", "상태": "Status", "보호 점검": "Protection checks",
+    "Linux 커널 감시": "Linux kernel monitoring", "Windows 감시": "Windows monitoring",
+    "설정 보호": "Settings protection", "게이트웨이 판정": "Gateway decision",
     "활성화 대기": "Waiting for activation", "서비스 중지": "Service stopped", "활성": "Active", "격리됨": "Quarantined",
     "등록 해제됨": "Unregistered", "철회됨": "Revoked", "제거됨": "Removed", "확인 필요": "Needs attention",
     "승인 서버": "Approved servers", "승인 MCP 서버": "Approved MCP servers", "로컬 MCP 준비": "Local MCP ready", "직원 문서 폴더": "Document folders", "새로 반영": "Newly added", "Enter 돌아가기": "Enter to go back", "설치 진행 중": "Installing", "설치됨": "installed", "열린 하네스는 다시 시작": "restart open harnesses",
@@ -332,6 +333,16 @@ def source_menu(address):
     return True
 
 
+def protection(summary):
+    checks = summary.get("checks") or {}
+    platform = summary.get("platform")
+    labels = {"kernel_watch": {"linux": "Linux 커널 감시", "windows": "Windows 감시"}.get(platform),
+              "protected_configs": "설정 보호", "apparmor_enforcing": "AppArmor",
+              "nftables_active": "nftables", "firewall_enforcing": "Windows Firewall", "pf_enforcing": "PF"}
+    return " · ".join(label + (" ✗" if checks[k] is False else "") for k, label in labels.items()
+                      if label and isinstance(checks.get(k), bool)) or "—"
+
+
 def translate(value, language="ko"):
     if language != "en":
         return value
@@ -465,10 +476,10 @@ def layout(summary, rows=(), cells=(), next_line="", columns=80, lines=30, now=N
 
     # 연결
     state = STATES.get(summary.get("state"), "—")
-    lw = lab("관리 상태", "연결 방식", "장치", "게이트웨이", "최근 보고")
+    lw = lab("관리 상태", "보호 점검", "장치", "게이트웨이", "최근 보고")
     state_role = {"활성": "ok", "활성화 대기": "warn", "격리됨": "err", "등록 해제됨": "err", "제거됨": "err"}.get(state)
     connection = [kv(t("관리 상태"), t(state), inner, profile, g, lw, state_role),
-                  kv(t("연결 방식"), t({"simple": "간편 모드", "isolated": "격리 계정"}.get(summary.get("mode"), "—")), inner, profile, g, lw),
+                  kv(t("보호 점검"), t(protection(summary)), inner, profile, g, lw, wrap=True),
                   kv(t("장치"), clean(summary.get("user") or summary.get("endpoint_id") or "—"), inner, profile, g, lw),
                   kv(t("게이트웨이"), clean(summary.get("gateway") or "—"), inner, profile, g, lw, "accent")]
     if summary.get("updated"):
@@ -596,8 +607,7 @@ def layout(summary, rows=(), cells=(), next_line="", columns=80, lines=30, now=N
             cards.append(card(t("설치 단계"), steps[-step_limit:], inner, profile, g))
         if "servers" not in dropped:
             cards.append(card(t("승인된 MCP"), servers, inner, profile, g))
-        # 간편 모드는 커널 차단이 없다: 기록이 없으면 늘 비어 있을 카드를 그리지 않는다.
-        if "blocks" not in dropped and (blocks or summary.get("mode") != "simple"):
+        if "blocks" not in dropped and blocks:
             cards.append(card(t("최근 엔드포인트 차단"), block_rows, inner, profile, g))
         if wide:
             columns_ = [[], []]

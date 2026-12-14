@@ -125,7 +125,6 @@ async def tunables() -> list[dict]:
         alert_delivery,
         consent,
         core,
-        endpoint_plane,
         registry,
         self_confirm,
         volume,
@@ -151,9 +150,8 @@ async def tunables() -> list[dict]:
                              else "신청자 또는 지정 직원" if principals else "지정 직원 없음"))
     try:
         mode = await core.enforcement_mode()
-        activation = (await endpoint_plane.endpoint_settings()).get("auto_activate", False)
-    except Exception:  # noqa: BLE001 - a failed lookup blanks these two values only
-        mode, activation = None, None
+    except Exception:  # noqa: BLE001 - report unavailable enforcement state
+        mode = None
     windows = " · ".join("1회" if w == 0 else f"{w}분" for w in core.APPROVAL_WINDOWS)
     current = {
         "call_limit": f"{core.RATE_LIMIT_CALLS}회 / {core.RATE_LIMIT_WINDOW_SECONDS}초",
@@ -170,7 +168,7 @@ async def tunables() -> list[dict]:
         "intake_valid_days": "90일 (1~365일)",
         "consent_days": f"{consent.CONSENT_DAYS}일",
         "enforcement": {"enforce": "집행", "monitor": "관찰"}.get(mode),
-        "endpoint_activation": None if activation is None else ("자동" if activation else "관리자 확인 후"),
+        "endpoint_activation": "관리자 확인 후",
         "alert_escalate": f"{alert_delivery.ESCALATE_SECONDS // 60}분",
     }
     overrides = {"window_documents": window, "tool_scope": scope, "audience": audience}

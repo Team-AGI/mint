@@ -8,15 +8,15 @@
 
 | Ubuntu x86-64 | 관리형 키트 | eBPF 센서 |
 |---|---|---|
-| 16.04 LTS | 관리자 소유 호환 Python과 실행 중인 systemd가 있으면 간편 모드 사전 점검을 통과할 수 있다. 표준 보안 유지보수는 2021년 4월, Ubuntu Pro ESM은 2026년 5월에 종료됐다. | 기본 4.4와 마지막 HWE 4.15는 현재 센서 대상이 아니다. |
-| 18.04 LTS | 관리자 소유 호환 Python과 실행 중인 systemd가 있으면 간편 모드 사전 점검을 통과할 수 있다. 표준 보안 유지보수는 2023년 5월에 종료됐다. | 기본 4.15와 마지막 HWE 5.4는 현재 센서 대상이 아니다. |
+| 16.04 LTS | 관리자 소유 호환 Python과 실행 중인 systemd가 있으면 설치 사전 점검을 통과할 수 있다. 표준 보안 유지보수는 2021년 4월, Ubuntu Pro ESM은 2026년 5월에 종료됐다. | 기본 4.4와 마지막 HWE 4.15는 현재 센서 대상이 아니다. |
+| 18.04 LTS | 관리자 소유 호환 Python과 실행 중인 systemd가 있으면 설치 사전 점검을 통과할 수 있다. 표준 보안 유지보수는 2023년 5월에 종료됐다. | 기본 4.15와 마지막 HWE 5.4는 현재 센서 대상이 아니다. |
 | 20.04 LTS | 관리자 소유의 기존 호환 Python이 필요하다. 전체 설치 및 하네스 호환은 기기별 확인 대상이다. 표준 보안 유지보수는 2025년 5월에 종료됐다. | 기본 5.4는 현재 센서 대상이 아니다. 5.15 HWE 등에서 BTF·적재·연결을 점검한다. |
 | 22.04 LTS | 기존 호환 Python으로 설치한다. 하네스 지원과 실제 관리형 연결은 기기에서 확인한다. | 기본 5.15·마지막 HWE 6.8은 적재·연결 및 필요한 관측 항목을 기기에서 확인한다. |
 | 24.04 LTS | 기존 호환 Python으로 설치한다. | 24.04.5의 `7.0.0-44-generic` 시험 기기에서 새 센서의 적재·연결, CPU 4개에 고정한 합성 stdio 쓰기 16건의 중복 없는 관측과 MCP SDK 1.30의 `initialize`·`tools/call` 관측을 확인했다. 같은 기기의 합성 HTTP 관측도 확인했다. |
 | 26.04 LTS | 새 배포판에서의 전체 키트 설치는 미검증이다. | Canonical이 안내하는 기본 7.0과 별개로 실제 기기에 설치된 커널에서 검증한다. |
 | 그 밖의 Ubuntu 중간 릴리스 또는 다른 아키텍처 | 위 표의 실측을 해당 환경에 적용하지 않는다. | 현재 제공하는 센서 실행 파일은 x86-64용이다. |
 
-16.04와 18.04에서 간편 모드로 연결하려면 관리자 소유의 Python과 동작하는 systemd가 필요하다. 격리 계정 키트를 실행하거나 systemd를 사용할 수 없으면 등록 전에 이유를 표시한다. 하네스 실행과 실제 MCP 호출은 기기별로 확인해야 한다. Claude Code의 공식 Linux 요구 사항은 Ubuntu 20.04 이상이다. [Canonical Ubuntu 릴리스 주기](https://ubuntu.com/about/release-cycle), [Claude Code 시스템 요구 사항](https://code.claude.com/docs/en/setup#system-requirements).
+16.04와 18.04에서 연결하려면 관리자 소유의 Python과 동작하는 systemd가 필요하다. 이전 격리 설치를 갱신하거나 systemd를 사용할 수 없으면 등록 전에 이유를 표시한다. 하네스 실행과 실제 MCP 호출은 기기별로 확인해야 한다. Claude Code의 공식 Linux 요구 사항은 Ubuntu 20.04 이상이다. [Canonical Ubuntu 릴리스 주기](https://ubuntu.com/about/release-cycle), [Claude Code 시스템 요구 사항](https://code.claude.com/docs/en/setup#system-requirements).
 
 Ubuntu 16.04·18.04·20.04·22.04·24.04·26.04 Docker 이미지에서 `/usr/local/bin/python3.12`의 CPython 3.12.16 선택, `install.sh --help`, `managed-linux.py --help`, `kernel_watch.py --self-check`를 각각 확인했다. 여섯 컨테이너는 하나의 WSL 커널을 공유했다. 배포판별 커널 부팅, systemd 설치, 게이트웨이 등록과 실제 MCP 호출은 별도 검증 항목이다.
 
@@ -37,6 +37,6 @@ sudo ./mint-kwatch --check
 | Windows Server x64 Desktop Experience | 로컬 직원 계정과 필요한 기능을 제공하는 서버에서 설치를 허용한다. 2016·2019·2022·2025의 전체 설치·관측은 버전별 검증이 필요하다. [Microsoft Server 설치 옵션](https://learn.microsoft.com/windows-server/get-started/install-options-server-core-desktop-experience). |
 | Server Core, 로컬 직원 계정을 제공하지 않는 도메인 컨트롤러, ARM64·32비트 | 일반 직원용 GUI 키트의 적용 범위 밖이다. |
 
-설치 전 네이티브 x64 Python과 프로세스 목록·명령줄·계정 SID·이미지·작업 폴더 조회를 확인한다. 설치기에는 Windows PowerShell의 로컬 계정·ACL 관리와 실행 중인 작업 스케줄러가 필요하다. 격리 모드는 계정 생성과 `LocalUser`별 Windows 방화벽 규칙 기능도 확인한다. 일반 GUI 설치는 WinForms와 직원의 로컬 프로필을 사용한다. 하네스와 운영체제 감사 채널은 각각 지원 여부를 확인한다. [Python 3.13 Windows 지원](https://docs.python.org/3.13/using/windows.html), [Microsoft 로컬 계정 cmdlet](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.localaccounts/get-localuser), [Microsoft 작업 스케줄러](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/schtasks).
+설치 전 네이티브 x64 Python과 프로세스 목록·명령줄·계정 SID·이미지·작업 폴더 조회를 확인한다. 설치기에는 Windows PowerShell의 로컬 계정·ACL 관리와 실행 중인 작업 스케줄러가 필요하다. 기존 격리 설치를 갱신할 때는 `LocalUser`별 Windows 방화벽 규칙 기능도 확인한다. 일반 GUI 설치는 WinForms와 직원의 로컬 프로필을 사용한다. 하네스와 운영체제 감사 채널은 각각 지원 여부를 확인한다. [Python 3.13 Windows 지원](https://docs.python.org/3.13/using/windows.html), [Microsoft 로컬 계정 cmdlet](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.localaccounts/get-localuser), [Microsoft 작업 스케줄러](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/schtasks).
 
 Windows 사용자 모드 감시는 프로세스 이름, 명령줄과 읽을 수 있는 스크립트에서 확인할 수 있는 범위를 다룬다. Linux eBPF처럼 다른 프로세스의 파이프나 TLS 평문을 읽는 기능은 없다. 별도 운영체제 로그 수집은 WFP 5152·5157과 AppLocker의 차단 사건 중 채널이 활성화되어 있고 해당 직원 SID를 확인할 수 있는 기록만 사용한다. 설치 전 점검이 성공해도 이 채널의 존재, 사용 여부와 직원 귀속은 따로 확인한다. [Windows 11 빌드 정보](https://learn.microsoft.com/en-us/windows/release-health/windows11-release-information), [Microsoft WFP 감사](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/filter-origin-documentation), [Microsoft AppLocker 이벤트](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/applocker/using-event-viewer-with-applocker).
