@@ -3503,7 +3503,6 @@ export const EN = {
   "일부 · 제품 밖 조치": "Partly · action outside the product",
   "기록·확인": "Checked and recorded",
   "외 {n}건": "+{1} more",
-  "이 화면의 근거 정책": "Policies behind this screen",
   "근거 정책": "Policy basis",
   "활성 직원이 없는 부서: {}": "Departments with no active employee: {1}",
   "사용 대상 부서를 한 곳 이상 지정하세요.": "Select at least one department.",

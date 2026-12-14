@@ -70,8 +70,13 @@ async def bootstrap_field_accounts() -> None:
         return
     # Keep the fixture in its own volume to avoid affecting field data.
     await db.execute("UPDATE principals SET status='disabled' WHERE email LIKE '%@mint.local'")
-    # Additional field administrators for approvals requiring a second person.
-    for username, role in (("root", "admin"), ("user", "employee"), ("admin1", "admin"), ("admin2", "admin"), ("admin3", "admin")):
+    # A second approver is a real administrator invited by root; no extra default administrators are created.
+    # Earlier installs created admin1~3: those nobody ever signed in with (password still the name) are removed.
+    await db.execute(
+        """UPDATE principals SET status='deleted', status_changed_by='install', status_changed_at=now()
+           WHERE token = ANY(%s) AND status <> 'deleted' AND password_hash = crypt(token, password_hash)""",
+        (["admin1", "admin2", "admin3"],))
+    for username, role in (("root", "admin"), ("user", "employee")):
         await db.execute(
             """INSERT INTO principals(token, user_id, email, display_name, role, password_hash)
                VALUES (%s,%s,%s,%s,%s,crypt(%s, gen_salt('bf', 12)))
@@ -386,7 +391,8 @@ async def me(authorization: str | None = Header(default=None)):
             "managed_devices": await db.fetch_all(
                 "SELECT endpoint_id,hostname,managed_state,status,heartbeat_at,last_seen_at,detail->>'mode' AS mode,platform FROM endpoint_agents WHERE owner_token=%s AND device_epoch IS NOT NULL",
                 (user["principal"],)),
-            "git_url": git_url.rstrip("/") + f"/{GITEA_ORG}" if git_url else "", "kit": await pc_kit() if field else None}
+            "git_url": git_url.rstrip("/") + f"/{GITEA_ORG}" if git_url else "",
+            "kit": await pc_kit() if field and user.get("user_id") != ROOT_ACCOUNT else None}
 
 
 KIT_FILES = {"linux": ("install.sh", "bootstrap.py", "managed-linux.py", "enforce-linux.py", "broker_binding.py", "agent.py", "os-observer.py", "offline_buffer.py", "local-runner.py", "stdio_source.py", "stdio_windows.py", "kit_screen.py", "kit_access.py", "mcp_relay.py", "kernel_watch.py"),
@@ -1300,11 +1306,16 @@ PAGES_BY_ROLE = {
 ROLE_LABELS = {"partner": "협력업체 직원", "employee": "직원", "admin": "관리자"}
 
 
+# root runs the organisation and never uses MCP itself: no personal MCP pages and no PC kit of its own.
+ROOT_ACCOUNT = "root"
+PERSONAL_PAGES = {"my"}
+
+
 def allowed_pages(user: dict) -> list[str]:
     pages: list[str] = []
     for role in user["roles"]:
         for page in PAGES_BY_ROLE.get(role, ()):
-            if page not in pages:
+            if page not in pages and not (user.get("user_id") == ROOT_ACCOUNT and page in PERSONAL_PAGES):
                 pages.append(page)
     return pages
 

@@ -661,18 +661,12 @@ const basisPanel = (ids, { tone = "", rule = "" } = {}) => {
     ${list.length ? html`<ul>${list.map((id) => html`<li><a href="${policyHref(id)}"><code>${id}</code><span>${policyTitle(id) || "—"}</span></a></li>`)}</ul>` : ""}</section>`;
 };
 
-// Signals carry the policy they come from in their tooltip; the visible basis line is on each page and detail.
+// Signals carry the policy they come from in their tooltip; actions and details show their own basis.
 const SIGNAL_BASIS = { DRIFT: ["POL-O-01", "POL-O-09"], DISABLED: ["POL-O-19"], TERMINATING: ["POL-D-01"], RETIRED: ["POL-D-01", "POL-D-09"],
   "new-tool": ["POL-O-01", "POL-O-17"], "call-burst": ["POL-E-17", "POL-O-17"], "unapproved-endpoint-mcp": ["POL-E-06"], "unapproved-connection": ["POL-R-01"],
   "endpoint-quarantined": ["POL-E-06", "POL-R-18"], "endpoint-report-lost": ["POL-E-25", "POL-O-16"], "package-vulnerability": ["POL-O-07", "POL-O-08"],
   "provisional-approval": ["POL-I-01", "POL-R-02"], "policy-exception": ["POL-R-02", "POL-R-03"], "incident-deadline": ["POL-O-18"], "policy-self-test-failed": ["POL-O-16"] };
 const signalTitle = (key) => (SIGNAL_BASIS[key] || []).map((id) => `${id} ${policyTitle(id)}`.trim()).join(" · ");
-function mountPageBasis(view, page, tab) {
-  if (!featureLedger || page === "policy") return;
-  const ids = featureLedger.byWhere.get(`#/${page}${tab ? `?t=${tab}` : ""}`) || featureLedger.byWhere.get(`#/${page}`) || featureLedger.byPage.get(`#/${page}`) || [];
-  const at = view.querySelector(".page-head");
-  if (at && ids.length && !view.querySelector(".page-basis")) at.insertAdjacentHTML("afterend", String(html`<div class="page-basis">${basisLine(ids, "이 화면의 근거 정책")}</div>`));
-}
 
 async function route() {
   detailSeq += 1;
@@ -706,7 +700,6 @@ async function route() {
     const activeTab = $(".tabs [aria-selected=true]", view);
     if (activeTab) activeTab.parentElement.scrollLeft = activeTab.offsetLeft - activeTab.parentElement.offsetLeft;
     applyWidths(view);
-    mountPageBasis(view, id, at.query.get("t") || "");
     if (id === "intake") intakeRendered = String(out.html);
     charts.register(out.charts);
     charts.mountVisible(view);
