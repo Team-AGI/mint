@@ -73,7 +73,7 @@ const deviceCard = (c) => {
 };
 
 export async function myRoute(c, tab, query) {
-  const [{ requests }, { servers }, consent, catalog, { confirmations }] = await Promise.all([c.api("/api/mcp-requests"), c.api("/api/approved-mcp"), c.consentTabs(query),
+  const [{ requests }, { servers, stopped = [] }, consent, catalog, { confirmations }] = await Promise.all([c.api("/api/mcp-requests"), c.api("/api/approved-mcp"), c.consentTabs(query),
     tab === "new" ? c.api("/api/mcp-catalog/search") : Promise.resolve(null), c.api("/api/self-confirmations")]);
   const confirm = confirmPanel(c, confirmations);
   const [pending, history] = consent;
@@ -82,7 +82,7 @@ export async function myRoute(c, tab, query) {
   const active = TABS.includes(tab) ? tab : "available";
   const tabs = [
     { key: "available", label: "사용 가능한 MCP", body: c.panel("사용 가능한 MCP",
-      c.approvedMcpTable(servers, c.approvedMcpSearch(), (server) => consentChip(c, rows, server)), { flush: true,
+      c.approvedMcpTable(servers, c.approvedMcpSearch(), (server) => consentChip(c, rows, server), stopped), { flush: true,
         tools: servers.length ? c.listToolbar("available-mcp", "이름 또는 기능 검색", c.approvedMcpSearch()) : "" }) },
     { key: "consent", label: "내 동의", n: pending.n || null, hot: pending.hot, body: c.html`<div class="stack">${pending.body}${history.body}</div>` },
     { key: "confirm", label: "확인 요청", n: confirm.n || null, hot: confirm.n > 0, body: confirm.body },

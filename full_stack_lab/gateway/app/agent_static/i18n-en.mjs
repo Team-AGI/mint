@@ -1,4 +1,5 @@
 export const EN = {
+  "소속 조직 이용 중지": "Suspended for your organization",
   "현재 조직": "Current organization",
   "권한 반영 대기": "Permission update pending",
   "조직 이름을 변경했습니다 · 권한 반영 대기": "Renamed the organization · Permission update pending",

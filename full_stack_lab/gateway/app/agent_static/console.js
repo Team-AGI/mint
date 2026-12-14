@@ -2739,15 +2739,18 @@ async function consentTabs(query = new URLSearchParams()) {
 
 
 let approvedMcpSearch = "";
-function approvedMcpTable(servers, query = "", consentOf = null) {
-  if (!servers.length) return empty("사용 가능한 MCP 없음");
+const STOP_LABEL = { org: "소속 조직 이용 중지", user: "이용 중지" };
+function approvedMcpTable(servers, query = "", consentOf = null, stopped = []) {
+  if (!servers.length && !stopped.length) return empty("사용 가능한 MCP 없음");
   const searchText = (s) => [s.display_name, s.server_id, s.purpose, ...(s.tools || []).flatMap((tool) => [tool.name, tool.purpose])].filter(Boolean).join(" ");
   const term = query.trim().toLocaleLowerCase();
   return html`<table class="data"><thead><tr><th>MCP</th><th>사용 목적</th><th>제공 도구</th><th>사용 기한</th>${consentOf ? html`<th>내 동의</th>` : ""}<th></th></tr></thead>
     <tbody id="available-mcp">${servers.map((s) => html`<tr data-search="${searchText(s)}" ${searchText(s).toLocaleLowerCase().includes(term) ? "" : raw("hidden")}>
       <td><b>${s.display_name || s.server_id || "—"}</b>${s.execution === "reapproval" ? html`<span class="sub">${chip("alert", "엔드포인트 실행으로 재승인 필요")}</span>` : ""}</td><td title="${s.purpose || ""}">${purposePhrase(s.purpose)}</td><td class="num">${(s.tools || []).length}개</td><td class="nowrap">${expiryCell(s.valid_until)}</td>${consentOf ? html`<td>${consentOf(s)}</td>` : ""}
-      <td><button class="btn sm" data-act="available-mcp" data-id="${s.server_id}">이용 방법</button></td></tr>`)}</tbody></table>
-      <p class="empty" role="status" data-list-empty="available-mcp" ${servers.some((s) => searchText(s).toLocaleLowerCase().includes(term)) ? raw("hidden") : ""}>조건에 맞는 결과 없음</p>`;
+      <td><button class="btn sm" data-act="available-mcp" data-id="${s.server_id}">이용 방법</button></td></tr>`)}
+      ${stopped.map((s) => html`<tr class="muted" data-search="${s.display_name}"><td><b>${s.display_name}</b></td>
+        <td colspan="${consentOf ? 4 : 3}">${chip("block", STOP_LABEL[s.stop] || STOP_LABEL.user)}</td><td></td></tr>`)}</tbody></table>
+      <p class="empty" role="status" data-list-empty="available-mcp" ${servers.some((s) => searchText(s).toLocaleLowerCase().includes(term)) || stopped.length ? raw("hidden") : ""}>조건에 맞는 결과 없음</p>`;
 }
 
 function expiryCell(value) {
@@ -2798,7 +2801,7 @@ function intakeNewBody(query, catalog) {
 ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
   if (arg && viewer.admin) return intakeDetail(arg, tab);
   const tabOrder = viewer.admin ? ["review", "list", "new"] : ["approved", "new", "list"];
-  const [{ requests }, { servers }, catalog, asked, reg, provisionalSettings] = await Promise.all([api("/api/mcp-requests"), viewer.admin ? Promise.resolve({ servers: [] }) : api("/api/approved-mcp"),
+  const [{ requests }, { servers, stopped = [] }, catalog, asked, reg, provisionalSettings] = await Promise.all([api("/api/mcp-requests"), viewer.admin ? Promise.resolve({ servers: [] }) : api("/api/approved-mcp"),
     tab === "new" ? api("/api/mcp-catalog/search") : Promise.resolve(null),
     viewer.admin ? gw("endpoint/requests") : Promise.resolve({ requests: [] }),
     viewer.admin ? gw("registry").catch(() => null) : Promise.resolve(null),
@@ -2849,7 +2852,7 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
             <td class="small">${riskCell(r)}</td>
             <td class="small nowrap">${when(r.created_at)}</td>
             ${viewer.admin ? html`<td class="num">${r.own ? chip("outline", "본인 신청") : html`<a class="btn sm" href="#/intake/${r.id}">상세</a>`}</td>` : ""}</tr>`)}</tbody></table>${shown.length ? "" : empty(requests.length ? "조건에 맞는 신청 없음" : "신청 없음")}`, { flush: true })}</div>` },
-        ...(viewer.admin ? [] : [{ key: "approved", label: "사용 가능한 MCP", body: panel("사용 가능한 MCP", approvedMcpTable(servers, approvedMcpSearch), { flush: true,
+        ...(viewer.admin ? [] : [{ key: "approved", label: "사용 가능한 MCP", body: panel("사용 가능한 MCP", approvedMcpTable(servers, approvedMcpSearch, null, stopped), { flush: true,
           end: html`<a class="panel-shortcut" href="#/intake?t=new"><span>새 신청</span><span aria-hidden="true">↗</span></a>`,
           tools: servers.length ? listToolbar("available-mcp", "이름 또는 기능 검색", approvedMcpSearch) : "" }) }]),
         { key: "new", label: "새 신청", body: intakeNewBody(query, catalog) },
@@ -3029,7 +3032,7 @@ function intakeDock(out, id, formal = false) {
   const need = p.risk.tier === "high" || p.risk.tier === "very_high" ? 2 : 1;
   return html`<div class="row-actions docked">
     ${pending ? html`<span class="small muted">${pending.approvers.length} / ${need} · ${scope.valid_days}일 · ${AUDIENCE[scope.audience || "all"]}${scope.audience_users?.length ? ` · ${scope.audience_users.join(", ")}` : ""}${scope.audience_departments?.length ? ` · ${scope.audience_departments.join(", ")}` : ""}</span>`
-      : p.blockers.length ? "" : html`<span class="small muted" data-intake-approval-scope>${AUDIENCE.all} · ${VALIDITY["90"]}</span>`}
+      : p.blockers.length ? "" : html`<button type="button" class="link-btn small" data-act="intake-audience" data-intake-approval-scope>${AUDIENCE.all} · ${VALIDITY["90"]}</button>`}
     <button class="btn" type="button" data-act="intake-reject" data-id="${id}">거부</button>
     <button class="btn primary" type="button" data-act="intake-confirm" data-id="${id}" ${p.blockers.length ? raw("disabled") : ""}>${formal ? "정식 승인" : "승인"}</button></div>`;
 }
@@ -5093,6 +5096,11 @@ const ACTIONS = {
     for (const k of Object.keys(EXIT_TERMS)) body[k] = fd.get(k) === "on";
     const r = await api(`/api/mcp-requests/${el.dataset.id}/exit-terms`, { method: "PUT", body });
     toast(r.message); reload();
+  },
+  async "intake-audience"() {
+    await ACTIONS.tab($("#p-tab-scope"));
+    const box = [...document.querySelectorAll("#intake-approve details.intake-options")].find((d) => d.querySelector("[data-audience]"));
+    if (box) { box.open = true; box.querySelector("[data-audience]").focus(); }
   },
   async "intake-source-approve"(el) {
     let body;
