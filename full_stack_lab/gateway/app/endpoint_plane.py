@@ -495,9 +495,25 @@ async def agents(endpoint=None, q=None, state=None) -> list[dict]:
             WHERE a.status='active' AND a.agent_version<>'unregistered'
              AND """ + where + " GROUP BY a.endpoint_id,p.display_name ORDER BY a.last_seen_at DESC", tuple(params)
     )
+    # A delayed replay of an older incident must not undo its recovery.
+    # observed_at is the interval end, while received_at can be much later.
+    by_device = {}
+    if rows:
+        health = await db.fetch_all(
+            """SELECT DISTINCT ON (endpoint_id,details->>'sensor',details->>'cause')
+                      endpoint_id,id,observed_at,details
+                 FROM endpoint_os_events WHERE kind='watch-health' AND endpoint_id=ANY(%s)
+                  AND details->>'sensor' IN ('kernel_watch','windows_watch')
+                  AND details->>'cause' IN ('ringbuf_drop','watcher_stall','etw_lost','scan_fallback')
+                  AND details->>'state' IN ('degraded','recovered')
+                ORDER BY endpoint_id,details->>'sensor',details->>'cause',observed_at DESC,
+                         (details->>'state'='recovered') DESC,id DESC""", ([r["endpoint_id"] for r in rows],))
+        for event in health:
+            by_device.setdefault(event["endpoint_id"], []).append(event)
     result = []
     for row in rows:
         item = dict(row)
+        item["watch_health"] = by_device.get(row["endpoint_id"], [])
         for key in ("enrolled_at", "last_seen_at"):
             if item.get(key):
                 item[key] = item[key].isoformat()
