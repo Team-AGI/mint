@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | [login-light.jpg](login-light.jpg) | 로그인 | [사용 안내](../../docs/user-guide/getting-started.md) |
 | [navigation-light.jpg](navigation-light.jpg) | 콘솔 메뉴 | [사용 안내](../../docs/user-guide/README.md) |
-| [dashboard-light.jpg](dashboard-light.jpg) | 관리자 홈(현황) | [사용 안내](../../docs/user-guide/administrator.md) |
+| [dashboard-light.jpg](dashboard-light.jpg) | 관리자 홈 › 개요(2026-12-14, `1.2.0`) | [사용 안내](../../docs/user-guide/administrator.md) |
 | [onboarding-light.jpg](onboarding-light.jpg) | 도입 심사 › 새 신청 | [사용 안내](../../docs/user-guide/mcp-onboarding.md) |
 | [connections-light.jpg](connections-light.jpg) | MCP 서버 | [사용 안내](../../docs/user-guide/mcp-onboarding.md) |
 | [call-records-light.jpg](call-records-light.jpg) | 호출·감사 | [사용 안내](../../docs/user-guide/call-records.md) |

@@ -50,6 +50,11 @@ Administrator approval connects the gateway's registration and policy state to t
 ## Key features
 
 MINT follows an MCP server through its life: onboarding request, verification, approval and deployment, call decisions, records, and termination and disposal.
+The console home brings work to do, the state of servers and endpoints, and calls and blocks for the chosen period onto one screen.
+
+<p align="center">
+  <img src="assets/screenshots/dashboard-light.jpg" alt="Console home with work to do, operations status and calls on one screen" width="90%">
+</p>
 
 ### 1. Onboarding request and verification
 
