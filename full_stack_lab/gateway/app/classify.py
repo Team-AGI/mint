@@ -345,6 +345,23 @@ def url_destination(raw: Any) -> Destination:
     return Destination("url", value, host, host_category(host))
 
 
+SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:(?!\d)", re.I)  # "mailto:x", "file:/x"; "localhost:8080" is a host and port
+
+
+def address_destination(raw: Any) -> Destination | None:
+    """Where an address-named argument of a console-registered server points. An empty value names no destination,
+    and a path ("/v1/users") is relative to the server the call already goes to. A host written without a scheme
+    ("github.com/a/b", "localhost:8080") is judged as that host; anything else goes through url_destination."""
+    value = str(raw or "").strip()
+    if not value or (value.startswith("/") and not value.startswith("//")):
+        return None
+    if value.startswith("//"):
+        value = "http:" + value
+    elif "://" not in value and not SCHEME.match(value):
+        value = "http://" + value
+    return url_destination(value)
+
+
 def email_destination(raw: Any) -> Destination:
     value = str(raw or "").strip()
     address = value.split("<")[-1].rstrip(">").strip().lower()
@@ -846,7 +863,7 @@ def classify(server: str, tool: str, arguments: dict | None, principal: str = ""
             # A server registered from the Console has no argument extractor; its whole data is
             # the grade assigned at registration. Unknown stays important.
             cls.resources.append(Resource("service", f"{server}:{tool}", spec["data_class"]))
-            cls.destinations.extend(url_destination(value) for value in address_arguments(args))
+            cls.destinations.extend(d for value in address_arguments(args) if (d := address_destination(value)))
             cls.dlp = dlp_scan(args)
     except Exception as exc:  # classification must never make a call look safer
         cls.resources = [Resource("unclassified", f"{server}:{tool}", "important")]
@@ -965,6 +982,12 @@ if __name__ == "__main__":
         assert url_destination(internal).category == "infrastructure", internal
     assert url_destination("http://intranet.mint.local./wiki").category == "intranet"
     assert url_destination("http://INTRANET.MINT.LOCAL/wiki").category == "intranet"
+    for nothing in ("", "   ", "/v1/users", "/"):
+        assert address_destination(nothing) is None, nothing
+    for value, category in (("github.com/a/b", "external"), ("https://github.com/a", "external"), ("localhost:8080", "infrastructure"),
+                            ("169.254.169.254/latest/meta-data", "infrastructure"), ("//127.0.0.1/x", "infrastructure"),
+                            ("file:///etc/passwd", "infrastructure"), ("10.0.0.5:5432", "infrastructure"), ("ftp://share.example.com/a", "infrastructure")):
+        assert address_destination(value).category == category, (value, address_destination(value))
     for outside in ("https://share.external.example/", "https://8.8.8.8/", "http://example.com/"):
         assert url_destination(outside).category == "external", outside
     assert classify("redis", "get", {"key": "session:3f9a1c"}).data_class == "important"

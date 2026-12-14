@@ -88,7 +88,7 @@ PROJECTION = """id,created_at,request_id,trace_id,user_token,role,server_id,tool
 
 def predicates(*, before=0, decision=None, server=None, principal=None, policy=None,
                event_kind=None, execution=None, since=None, until=None, trace_id=None,
-               person=None, endpoint=None, query=None, view="ledger"):
+               person=None, endpoint=None, query=None, view="ledger", policy_exact=False):
     clauses, params = [], []
     for name, value, allowed in (("decision", decision, DECISIONS), ("execution", execution, EXECUTIONS),
                                  ("event_kind", event_kind, KINDS)):
@@ -103,7 +103,7 @@ def predicates(*, before=0, decision=None, server=None, principal=None, policy=N
     if view == "calls":
         selected, params = activity.filter_predicates(decision=decision, server=server, principal=principal,
             person=person, policy=policy, event_kind=event_kind, execution=execution, endpoint=endpoint,
-            since=since, until=until, query=query, trace_id=trace_id, before=before)
+            since=since, until=until, query=query, trace_id=trace_id, before=before, policy_exact=policy_exact)
         where = " AND ".join(selected) or "true"
         return f"id IN (SELECT d.id FROM decisions d LEFT JOIN principals p ON p.token=d.user_token WHERE {where})", params
     if person or endpoint or query:
@@ -111,7 +111,7 @@ def predicates(*, before=0, decision=None, server=None, principal=None, policy=N
     for column, value, operator in (("id", before, "<"), ("decision", decision, "="),
                                   ("server_id", server, "="), ("user_token", principal, "="),
                                   ("policy_id", policy, "="), ("trace_id", trace_id, "="),
-                                  ("created_at", since, ">="), ("created_at", until, "<=")):
+                                  ("created_at", since, ">="), ("created_at", until, "<")):
         if value:
             clauses.append(f"{column} {operator} %s")
             params.append(value)

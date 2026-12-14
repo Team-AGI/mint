@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 from psycopg.types.json import Jsonb
 
-from app import audit_minimize, core, db, secret_scan
+from app import audit_minimize, core, db, high_impact, secret_scan
 from app.contract import canonical_hash
 from termination_lab_support import Checks, apply_schema, run
 
@@ -57,6 +57,36 @@ async def main() -> int:
     with patch("app.core.high_impact.live", return_value=True):
         old = await core._open_grant("emp-mask", "srv-old", "search", {}, {"query": "x"})
     CHECKS.ok("마스킹 전에 기록된 승인 요청도 그대로 이어짐", old is not None)
+    # The stored arguments are masked: the binding to the call as sent goes through the fingerprint kept with them
+    # (the same one the reservation and the dispatch intent hold), so a masked one-use approval can still be sent.
+    sent = {"server_id": "srv-mask", "tool": "search", "user_token": "emp-mask", "arguments": ARGUMENTS}
+    item = {"high_impact": True, "terms": "외부 전송"}
+    stored_hi = {**stored, "user_token": "emp-mask", "covered_policy_ids": ["POL-I-10", "P-HIGH-IMPACT-001"],
+                 "call_fingerprint": canonical_hash({"server": "srv-mask", "tool": "search", "arguments": ARGUMENTS}),
+                 "impact_scope_sha256": canonical_hash(high_impact.terms(item))}
+    row = {"status": "APPROVED", "reviewed_by": "admin-1", "explanation": "검토함", "request_payload": stored_hi,
+           "request_fingerprint": canonical_hash(stored_hi)}
+    CHECKS.ok("가림 처리된 승인도 보내는 원문 인자와 이어짐(고위험 결속)", high_impact.bound(row, sent, item, canonical_hash))
+    CHECKS.ok("다른 비밀값은 고위험 결속에서도 통과하지 않음",
+              not high_impact.bound(row, {**sent, "arguments": {**ARGUMENTS, "api_key": "sk-live-" + "Zz09" * 6}}, item, canonical_hash))
+    CHECKS.ok("전송 단계의 저장본 자기 확인은 유지", high_impact.bound(row, stored_hi, item, canonical_hash))
+    legacy_hi = {k: v for k, v in stored_hi.items() if k != "call_fingerprint"}
+    legacy_row = {**row, "request_payload": legacy_hi, "request_fingerprint": canonical_hash(legacy_hi)}
+    CHECKS.ok("지문 없는 옛 승인은 지금처럼 저장 인자와 비교",
+              not high_impact.bound(legacy_row, sent, item, canonical_hash)
+              and high_impact.bound(legacy_row, {**sent, "arguments": masked}, item, canonical_hash))
+    # Six newer one-use approvals for other arguments do not hide the older one for these arguments.
+    target = {"server_id": "srv-many", "tool": "search", "arguments": {"q": "first"}, "covered_policy_ids": [],
+              "arguments_digest": audit_minimize.arguments_digest({"q": "first"})}
+    await approved(target)
+    for n in range(6):
+        await asyncio.sleep(0.01)
+        await approved({**target, "arguments": {"q": f"other-{n}"}, "arguments_digest": audit_minimize.arguments_digest({"q": f"other-{n}"})})
+    with patch("app.core.high_impact.live", return_value=True):
+        found = await core._open_grant("emp-mask", "srv-many", "search", {}, {"q": "first"})
+        none = await core._open_grant("emp-mask", "srv-many", "search", {}, {"q": "never-approved"})
+    CHECKS.ok("새 1회 승인이 여러 건 있어도 같은 인자의 이전 승인을 찾음", bool(found) and found["request_payload"]["arguments"] == {"q": "first"})
+    CHECKS.ok("승인되지 않은 인자는 여전히 승인과 이어지지 않음", none is None)
     rows = await db.fetch_all("SELECT request_payload FROM approvals")
     CHECKS.ok("승인 요청 표에 원문 비밀값이 남지 않음", all(SECRET not in json.dumps(r["request_payload"]) for r in rows))
     return CHECKS.finish()

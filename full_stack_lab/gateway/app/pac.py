@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from jsonschema import Draft202012Validator
 from psycopg.types.json import Jsonb
 
-from . import audit_minimize, db, registry, residency
+from . import audit_minimize, db, registry, residency, review
 from .agent_contract import AUDIENCE, ISSUER
 from .contract import canonical_hash
 
@@ -218,7 +218,11 @@ def harness_guidance(principal: dict | None, servers: list[str]) -> str:
 
 
 def leaves(value, path=()):
-    if isinstance(value, dict):
+    # An empty list or object under a key ({"labels": []}) is a value of its own and gets a binding; otherwise
+    # its key has none and the call reads as leaving the approved arguments.
+    if isinstance(value, (dict, list)) and not value and path:
+        yield list(path), value
+    elif isinstance(value, dict):
         for key, item in value.items():
             yield from leaves(item, (*path, key))
     elif isinstance(value, list):
@@ -362,7 +366,12 @@ async def build(payload: dict, principal: dict, cls, tool: dict | None, contract
     transfer_ok, transfer_pairs = transfer_binding(spec, feature, destinations)
     reservation = await db.fetch_one("SELECT * FROM call_reservations WHERE request_id=%s", (request_id,))
     active = bool(reservation and reservation["released_at"] is None and ns(reservation["expires_at"]) > now)
-    limits = execution_profile.get("limits", {})
+    # The call and concurrency ceilings are the gateway's configured ones (deployment value, or the console's), the
+    # same numbers P-RATE applies; the reviewed profile's values are their defaults. Raising a limit in the console
+    # must not leave PAC-15 refusing the 61st call.
+    limits = {**execution_profile.get("limits", {}), "max_calls": int(context.get("call_limit") or 0) or
+              execution_profile.get("limits", {}).get("max_calls"),
+              "max_concurrency": int(context.get("concurrency_limit") or 0) or execution_profile.get("limits", {}).get("max_concurrency")}
     a = {"status": "APPROVED" if approved["allowed"] else "UNAPPROVED", "server_id": server,
          "valid_from_ns": ns(approved.get("valid_from")), "valid_until_ns": ns(approved.get("valid_until")),
          "baseline": baseline, "environments": approved.get("environments", ["prod"]) if spec.get("intake_id") else approved.get("environments", []),
@@ -427,7 +436,11 @@ async def build(payload: dict, principal: dict, cls, tool: dict | None, contract
                                        "request_digest": (row["request_payload"].get("pac_digest", "") if row else ""),
                                        "server_id": server, "feature_id": feature, "action": cls.action,
                                        "valid_from_ns": ns(row["created_at"]) if row else 0,
-                                       "valid_until_ns": ns(row.get("valid_until") or row["expires_at"]) if row else 0}
+                                       "valid_until_ns": ns(row.get("valid_until") or row["expires_at"]) if row else 0,
+                                       # The single root operator's own approval (recorded as forced execution).
+                                       "solo_root": bool(review.solo_mode_enabled() and reviewer and reviewer["user_id"] == "root"
+                                                         and reviewer["role"] == "admin" and reviewer["status"] == "active"
+                                                         and principal.get("user_id") == "root")}
         if row and row.get("window_minutes"):
             # A period approval (approve_request): bound to the requester and the approved tool, not one request.
             stored = row["request_payload"]

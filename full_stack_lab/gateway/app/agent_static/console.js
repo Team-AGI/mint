@@ -1212,7 +1212,7 @@ function homeKpis(m, series) {
 function homeRank(m) {
   const rows = (m.blockedBy?.policies || []).filter((p) => !p.other && Number(p.Block) > 0).sort((a, b) => b.Block - a.Block).slice(0, 5);
   const top = rows[0]?.Block || 1;
-  const href = (key) => dashboardHref("activity", dashboardScope(m.r.since, m.r.until, "", { decision: "Block", ...(key ? { policy: key } : {}) }));
+  const href = (key) => dashboardHref("activity", dashboardScope(m.r.since, m.r.until, "", { decision: "Block", ...(key ? { policy: key, policy_exact: "1" } : {}) }));
   return html`<section class="home-card rank-card" aria-labelledby="h-rank"><header class="hc-head"><h2 id="h-rank">차단 정책 상위 5</h2></header>
     ${!m.blockedBy ? empty("정책 조회 실패", { failed: true }) : rows.length ? html`<ol class="rank">${rows.map((p) => html`<li><a href="${href(p.key)}">
       <span class="rk-name" title="${policyLabel(p.key) || p.key}">${p.key ? policyLabel(p.key) || p.key : "정책 미확인"}</span><b class="rk-n">${Number(p.Block).toLocaleString()}건</b>
@@ -1299,7 +1299,7 @@ ROUTES.overview = async (arg, tab, query = new URLSearchParams()) => {
   };
 };
 
-const FEED_FILTERS = ["decision", "server", "since", "until", "execution", "person", "endpoint", "policy", "event_kind", "principal", "trace_id", "before", "source"];
+const FEED_FILTERS = ["decision", "server", "since", "until", "execution", "person", "endpoint", "policy", "policy_exact", "event_kind", "principal", "trace_id", "before", "source"];
 let auditExportPage = null;
 async function exportCallEvidence(next = false) {
   if (!viewer.admin) return;
@@ -4175,7 +4175,7 @@ ROUTES.policy = async (_, tab, query = new URLSearchParams()) => {
 let policyCodes = [];
 const POLICY_ENFORCER = { rego: "정책 코드", "rego+sensor": "정책 코드·수집 센서", solution: "솔루션" };
 const POLICY_SOURCE = "MCP 보안 관리 정책 D3-1 · 2026-11-01";
-const policyLogs = (id) => `#/activity?${new URLSearchParams({ event_kind: "tools/call", policy: id, since: policyWindow.since.toISOString(), until: policyWindow.until.toISOString() })}`;
+const policyLogs = (id) => `#/activity?${new URLSearchParams({ event_kind: "tools/call", policy: id, policy_exact: "1", since: policyWindow.since.toISOString(), until: policyWindow.until.toISOString() })}`;
 const policyStateChip = (state) => (state ? chip(state === "off" ? "outline" : state === "report" ? "alert" : "allow", POLICY_STATE[state]) : "");
 
 const coverageChip = (pid) => { const c = policyCoverage(pid); return c ? chip(...COVERAGE[c]) : chip("outline", "기능 없음"); };
@@ -5978,6 +5978,7 @@ document.addEventListener("change", (event) => {
   const filter = event.target.closest("[data-filter]");
   if (filter) {
     feed.filters[filter.dataset.filter] = filter.dataset.ko ? (parseKoStamp(filter.value)?.toISOString() || "") : filter.value.trim();
+    if (filter.dataset.filter === "policy") feed.filters.policy_exact = "";  // typed text searches inside policy ids
     if (filter.dataset.filter === "execution" && filter.value === "connection-denied") feed.filters.event_kind = "mcp-connection";
     if (filter.dataset.filter === "event_kind" && filter.value === "tools/call" && feed.filters.execution === "connection-denied") feed.filters.execution = "";
     feed.page = 1;

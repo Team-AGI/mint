@@ -63,6 +63,13 @@ binding_valid(binding) if {
     binding.target_type == "scalar"
     binding_value(binding) in binding.allowed_values
 }
+# A harness sends an unused optional argument as null ({"page": null}). The key is present and its value is the
+# bound value, so it is valid like any other scalar; an absent key still needs `optional`.
+binding_valid(binding) if {
+    binding.target_type == "scalar"
+    object.get(input.request.arguments, binding.argument_path, "\u0000absent") == null
+    null in binding.allowed_values
+}
 # REVIEW B3: every binding had to be present, so a call that left out an optional
 # argument (a mail without `mode`) was refused. A binding marked optional may be absent;
 # when present it is checked like any other.
@@ -318,6 +325,18 @@ approval_binding := {
 
 request_digest := crypto.sha256(json.marshal(approval_binding))
 
+# REVIEW B6: the requester may not approve their own high-risk call. The one exception is the deployment's
+# single root operator (ROOT_SOLO_APPROVAL), whose own approval the console records as forced execution:
+# the Gateway states it only when solo mode is on and both the approver and the requester are the active root.
+approver_independent(a) if {
+    a.approver_id != input.facts.identity.user_id
+}
+approver_independent(a) if {
+    a.solo_root == true
+    a.approver_id == "root"
+    input.facts.identity.user_id == "root"
+}
+
 # PAC-13: a high-risk approval is bound to this exact canonical request.
 pac13_approved if {
     a := input.facts.individual_approval
@@ -326,7 +345,7 @@ pac13_approved if {
     # REVIEW B6: nothing stopped the requester from approving their own high-risk call.
     is_string(a.approver_id)
     trim_space(a.approver_id) != ""
-    a.approver_id != input.facts.identity.user_id
+    approver_independent(a)
     a.single_use_reserved == true
     a.status == "APPROVED"
     a.request_id == object.get(input.request, "approval_nonce", input.request.id)
@@ -347,7 +366,7 @@ pac13_approved if {
     a.approver_authorized == true
     is_string(a.approver_id)
     trim_space(a.approver_id) != ""
-    a.approver_id != input.facts.identity.user_id
+    approver_independent(a)
     a.user_id == input.facts.identity.user_id
     a.single_use_reserved == true
     a.status == "APPROVED"

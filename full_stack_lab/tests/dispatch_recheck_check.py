@@ -207,7 +207,8 @@ class Checks(unittest.IsolatedAsyncioTestCase):
             "_contract": AsyncMock(return_value={}), "pac": SimpleNamespace(build=AsyncMock(return_value={})),
             "_policy": AsyncMock(return_value={"decision": "Allow", "policy_id": "P-AUTHZ-ALLOW-001"}),
             "baseline": SimpleNamespace(version_change=lambda *args: None)}
-        self.core = production("core.py", {"_flow_sources", "_dispatch_flow_recheck", "_call_upstream", "DispatchRejected", "local_verdict"}, self.ns)
+        self.core = production("core.py", {"_flow_sources", "_dispatch_flow_recheck", "_call_upstream", "DispatchRejected", "local_verdict",
+                                           "monitor_lets_through", "ALWAYS_ENFORCED"}, self.ns)
         self.policy = {"tool": {"name": "send", "base_action": "w", "action": "w", "provider_hosted": False},
                        "request": {"flow_sources": []}, "context": {}}
 

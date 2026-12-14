@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from app import core, endpoint_plane, main, organization_policy, registry
+from app import core, main, organization_policy, registry
 from termination_lab_support import Checks
 
 CHECKS = Checks("policy behaviors")
@@ -21,11 +21,10 @@ def rego_approvers() -> dict[str, str]:
     return dict(re.findall(r'"(POL-[A-Z]-\d\d)": \{.*?"exception_approver": "(\w+)"', text))
 
 
-def ledger_patches(servers: dict, mode: str = "enforce", activation: bool = True):
+def ledger_patches(servers: dict, mode: str = "enforce"):
     return (patch.object(core, "opa_document", AsyncMock(return_value={})), patch.object(main.db, "fetch_one", AsyncMock(return_value=None)),
             patch.object(main.db, "fetch_all", AsyncMock(return_value=[])), patch.object(main, "policy_deployment_evidence", AsyncMock(return_value=None)),
-            patch.object(registry, "servers", lambda: servers), patch.object(core, "enforcement_mode", AsyncMock(return_value=mode)),
-            patch.object(endpoint_plane, "endpoint_settings", AsyncMock(return_value={"auto_activate": activation})))
+            patch.object(registry, "servers", lambda: servers), patch.object(core, "enforcement_mode", AsyncMock(return_value=mode)))
 
 
 async def main_check() -> int:
@@ -67,15 +66,14 @@ async def main_check() -> int:
                         "blocked_tools": ["old"]},
                "wiki": {"tools": {"read": "r"}, "intake_id": "y", "allowed_principals": ["*"], "tool_reviews": {"read": {}}}}
     with patch.object(registry, "servers", lambda: servers), patch.object(registry, "allowed_principals", lambda s: servers[s]["allowed_principals"]), \
-            patch.object(core, "enforcement_mode", AsyncMock(return_value="monitor")), \
-            patch.object(endpoint_plane, "endpoint_settings", AsyncMock(return_value={"auto_activate": False})):
+            patch.object(core, "enforcement_mode", AsyncMock(return_value="monitor")):
         values = {t["key"]: t for t in await organization_policy.tunables()}
         CHECKS.ok("all 16 values are reported", len(values) == 16)
         CHECKS.ok("global values come from the running gateway", values["call_limit"]["current"] == f"{core.RATE_LIMIT_CALLS}회 / {core.RATE_LIMIT_WINDOW_SECONDS}초"
                   and values["concurrency_limit"]["current"] == f"{core.CONCURRENCY_LIMIT}건" and values["window_documents"]["current"] == "5000건 / 10분",
                   call=values["call_limit"]["current"])
         CHECKS.ok("approval windows list one use, 10 and 30 minutes", values["approval_window"]["current"] == "1회 · 10분 · 30분")
-        CHECKS.ok("enforcement mode and new-PC activation come from settings", values["enforcement"]["current"] == "관찰" and values["endpoint_activation"]["current"] == "관리자 확인 후")
+        CHECKS.ok("enforcement mode comes from settings, a new PC waits for an administrator", values["enforcement"]["current"] == "관찰" and values["endpoint_activation"]["current"] == "관리자 확인 후")
         window = values["window_documents"]["overrides"]
         CHECKS.ok("tool-level window replaces the default and is counted", window["count"] == 1 and window["items"][0] == {"server_id": "docs", "server_name": "docs", "tool": "search", "value": "100건 / 30분"}, window=window)
         scope = values["tool_scope"]["overrides"]
@@ -86,7 +84,7 @@ async def main_check() -> int:
         CHECKS.ok("values without tool-level form have none", values["call_limit"]["overrides"] == {"count": 0, "items": []})
     with patch.object(registry, "servers", dict), patch.object(core, "enforcement_mode", AsyncMock(side_effect=RuntimeError("db down"))):
         down = {t["key"]: t for t in await organization_policy.tunables()}
-        CHECKS.ok("a failed settings lookup blanks only those two values", down["enforcement"]["current"] is None and down["endpoint_activation"]["current"] is None
+        CHECKS.ok("a failed settings lookup blanks only the mode", down["enforcement"]["current"] is None and down["endpoint_activation"]["current"] == "관리자 확인 후"
                   and down["call_limit"]["current"] is not None)
 
     patches = ledger_patches({})

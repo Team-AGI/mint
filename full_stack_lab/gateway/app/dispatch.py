@@ -172,8 +172,10 @@ async def record(request_id: str, action: str, approval_id: str | None = None, *
                             (approval_id, high_impact.WINDOW_MAX_USES))).rowcount:
                         raise _Refused("approval")
                     return None
-                if row["fingerprint"] != canonical_hash(
-                        {"server": approved.get("server_id"), "tool": approved.get("tool"), "arguments": approved.get("arguments")}):
+                # Requests stored with masked arguments carry the fingerprint of the call as sent (older ones did not).
+                expected = approved.get("call_fingerprint") or canonical_hash(
+                    {"server": approved.get("server_id"), "tool": approved.get("tool"), "arguments": approved.get("arguments")})
+                if row["fingerprint"] != expected:
                     raise _Refused("approval")
                 if not (await connection.execute(
                         "UPDATE approvals SET status = 'UNCONFIRMED', uses = uses + 1 WHERE id = %s AND status = 'APPROVED' AND revoked_at IS NULL AND COALESCE(valid_until, expires_at) > clock_timestamp()",
