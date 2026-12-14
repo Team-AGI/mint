@@ -30,6 +30,9 @@ RULE_BASIS = {
 }
 # Recorded decisions and actions (approval_events kinds) and the policy each one carries out.
 EVENT_BASIS = {
+    "endpoint-registration-allowed": ["POL-R-18", "POL-E-06"],
+    "policy-editor-save": ["POL-E-26"], "policy-editor-apply": ["POL-E-26", "POL-R-03"],
+    "policy-editor-rollback": ["POL-E-26", "POL-O-10"], "policy-editor-restore": ["POL-E-26", "POL-O-10"],
     "user-consent": ["POL-R-21", "POL-R-22"], "self-confirm": ["POL-E-20", "POL-E-21"], "self-confirm-use": ["POL-E-20", "POL-E-21"],
     "self-confirm-mismatch": ["POL-E-21"], "intake-approve": ["POL-I-01", "POL-I-03", "POL-R-03"],
     "intake-one-click": ["POL-I-01", "POL-I-03", "POL-R-03"], "intake-cosign": ["POL-I-01", "POL-R-03"],

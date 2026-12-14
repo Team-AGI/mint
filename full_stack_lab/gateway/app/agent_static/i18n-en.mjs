@@ -1,4 +1,8 @@
 export const EN = {
+  "정책 초안 저장": "Policy draft saved",
+  "편집 정책 적용": "Edited policy applied",
+  "이전 정책으로 복구": "Previous policy restored",
+  "배포 정책으로 복구": "Deployed policy restored",
   "신규 PC 등록 제한 중": "New PC registration restricted",
   "전체 조직 · Windows/Linux": "All organizations · Windows/Linux",
   "현재 계정으로 신규 등록 허용": "Allow new registrations with the current account",

@@ -27,7 +27,12 @@ bad = sorted({i for ids in [*basis.values(), *organization_policy.EVENT_BASIS.va
 check("every basis is an existing policy", not bad, unknown=bad)
 
 source = "\n".join(p.read_text(encoding="utf-8") for p in (ROOT / "gateway" / "app").glob("*.py"))
+# The editor concatenates an action name. Its committed event kinds are
+# also checked against the actual approval_events rows in policy_editor_pg_check.
 recorded = set(re.findall(r'record_event\(\s*"([a-z0-9-]+)"', source))
+if "policy-editor-" in recorded:
+    recorded.remove("policy-editor-")
+    recorded.update("policy-editor-" + action for action in ("save", "apply", "rollback", "restore"))
 missing = sorted(recorded - set(organization_policy.EVENT_BASIS))
 check("every recorded action kind names a policy", not missing, missing=missing)
 

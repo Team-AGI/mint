@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi import HTTPException
 
-from app import core, db, disposal, local_jobs, main, policy_editor
+from app import core, db, disposal, local_jobs, main, organization_policy, policy_editor
 from app.policy_probes import self_test_cases
 from termination_lab_support import APP, Checks, apply_schema, run
 
@@ -183,8 +183,10 @@ async def check():
             requests = await asyncio.gather(*(client.post(api + "/save", json={"revision": 6, "draft": d})
                                               for d in (blank, overlay)))
             checks.ok("one concurrent writer wins", sorted(res.status_code for res in requests) == [200, 409])
-            checks.ok("one audit per committed change", (await db.fetch_one(
-                "SELECT count(*) AS n FROM approval_events WHERE kind LIKE 'policy-editor-%'"))["n"] == 7)
+            audits = await db.fetch_all("SELECT kind FROM approval_events WHERE kind LIKE 'policy-editor-%'")
+            checks.ok("one audit per committed change", len(audits) == 7)
+            checks.ok("every editor audit has a policy basis",
+                      all(organization_policy.EVENT_BASIS.get(event["kind"]) for event in audits))
     return checks.finish()
 
 
