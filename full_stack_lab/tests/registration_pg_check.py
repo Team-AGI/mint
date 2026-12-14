@@ -74,6 +74,36 @@ async def scenarios():
         stop = await db.fetch_one("SELECT 1 FROM local_run_stops WHERE device_id=%s", (device["endpoint_id"],))
         CHECKS.ok("failed replacement leaves the earlier row intact",
                   await fetch(device) == device and len(rows) == 1 and not stop)
+        renamed, _ = await enroll(one, secret, host="renamed")
+        CHECKS.ok("verified reinstall after rename replaces its own row",
+                  renamed["detail"]["replaces"] == device["endpoint_id"] and (await fetch(device))["status"] == "revoked")
+        busy, busy_key = await enroll(one, host="busy")
+        await db.execute(
+            """INSERT INTO local_jobs(id,device_id,server_id,manifest_sha256,manifest,signature,method,deadline,
+                                      state,started_at,policy_version,control_sha256,device_epoch)
+               VALUES (gen_random_uuid(),%s,'fixture','hash','{}','fixture','tools/call',now()+interval '1 minute',
+                       'claimed',now(),local_execution_policy_version(),'control','epoch')""", (busy["endpoint_id"],))
+        ticket = (await plane.enrollment_token(one))["enrollment_token"]
+        async def replace_busy():
+            return await plane.consume_enrollment(ticket, secrets.token_urlsafe(32), "busy", "employee", 1001,
+                                                  mode="simple", previous_key=busy_key)
+        waiting = asyncio.create_task(replace_busy())
+        for _ in range(30):
+            if await db.fetch_one("SELECT 1 FROM local_jobs WHERE device_id=%s AND stop_requested", (busy["endpoint_id"],)):
+                break
+            await asyncio.sleep(.05)
+        await asyncio.wait_for(db.execute("UPDATE endpoint_agents SET heartbeat_at=now() WHERE endpoint_id=%s",
+                                          (busy["endpoint_id"],)), timeout=1)
+        try:
+            await waiting
+        except plane.DeviceBusy:
+            CHECKS.ok("timeout preserves heartbeat, registration, ticket and future admission",
+                      (await fetch(busy))["status"] == "active" and not await db.fetch_one(
+                          "SELECT 1 FROM local_run_stops WHERE device_id=%s", (busy["endpoint_id"],)))
+        else:
+            raise AssertionError("replacement should wait for the stop receipt")
+        await db.execute("UPDATE local_jobs SET stopped_at=now() WHERE device_id=%s", (busy["endpoint_id"],))
+        CHECKS.ok("retry after receipt succeeds", bool((await replace_busy())["endpoint_id"]))
     return CHECKS.finish()
 
 

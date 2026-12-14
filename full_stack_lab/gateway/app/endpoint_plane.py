@@ -20,6 +20,7 @@ Registry를 바꾸거나 서버를 활성화하지 않는다. 엔드포인트가
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import ipaddress
@@ -1162,13 +1163,44 @@ async def managed_registration_event(connection, endpoint_id, owner, kind, detai
         (endpoint_id, owner, kind, Jsonb(detail)))
 
 
+class DeviceBusy(Exception):
+    """A device still has a running local job. Its registration is unchanged."""
+
+
+async def _finish_replaced_jobs(raw, previous_key, username, platform, mode):
+    # Authenticate before asking a running job to finish. Do not hold a device
+    # lock during the wait, or persist an independent stop on the entire PC.
+    previous = await db.fetch_one(
+        """SELECT a.endpoint_id,a.detail FROM endpoint_agents a
+             JOIN endpoint_enrollment_tokens t ON t.owner_token=a.owner_token
+             JOIN principals p ON p.token=t.owner_token AND p.status='active'
+            WHERE t.token_hash=%s AND t.consumed_at IS NULL AND t.expires_at>now()
+              AND a.key_hash=%s AND a.status='active' AND a.device_epoch IS NOT NULL
+              AND a.local_username=%s""", (_hash_key(raw), _hash_key(previous_key), username))
+    if not previous or managed_platform(previous) != platform or managed_mode(previous) != mode:
+        return
+    active = await db.fetch_all(
+        """UPDATE local_jobs SET stop_requested=true WHERE device_id=%s
+           AND started_at IS NOT NULL AND stopped_at IS NULL RETURNING id""", (previous["endpoint_id"],))
+    if not active:
+        return
+    deadline = asyncio.get_running_loop().time() + 5
+    while await db.fetch_one("SELECT 1 FROM local_jobs WHERE id=ANY(%s) AND stopped_at IS NULL LIMIT 1",
+                             ([row["id"] for row in active],)):
+        if asyncio.get_running_loop().time() >= deadline:
+            raise DeviceBusy("이전 작업의 종료가 확인되지 않아 기존 장치 등록을 유지했습니다.")
+        await asyncio.sleep(.1)
+
+
 async def consume_enrollment(raw: str, key: str, hostname: str, username: str, uid: int | None, *,
                              platform: str = "linux", local_sid: str | None = None,
                              helper_command: str | None = None, machine_id: str | None = None,
                              relay_command: str | None = None,
                              mode: str = "isolated", linux_python: str | None = None,
                              previous_key: str | None = None) -> dict:
-    from . import endpoint_lifecycle, idp, local_jobs
+    from . import endpoint_lifecycle, idp
+    if previous_key:
+        await _finish_replaced_jobs(raw, previous_key, username, platform, mode)
     endpoint_id = "managed-" + str(uuid.uuid4())
     async with db.transaction() as connection:
         grant = await (await connection.execute(
@@ -1192,8 +1224,10 @@ async def consume_enrollment(raw: str, key: str, hostname: str, username: str, u
         old = None
         if previous_key:
             digest = _hash_key(previous_key)
-            old = next((r for r in matches if r["owner_token"] == owner and
-                        hmac.compare_digest(r["key_hash"], digest)), None)
+            # Renaming a computer does not invalidate the installed credential.
+            old = next((r for r in candidates if r["owner_token"] == owner
+                        and r["local_username"] == username and managed_platform(r) == platform
+                        and hmac.compare_digest(r["key_hash"], digest)), None)
             if old is None and await (await connection.execute(
                     """SELECT 1 FROM endpoint_agents WHERE owner_token=%s AND key_hash=%s
                        AND detail ? 'superseded_by'""", (owner, digest))).fetchone():
@@ -1263,7 +1297,7 @@ async def consume_enrollment(raw: str, key: str, hostname: str, username: str, u
                 "SELECT 1 FROM local_jobs WHERE device_id=%s AND started_at IS NOT NULL AND stopped_at IS NULL LIMIT 1",
                 (previous_id,))).fetchone()
             if running:
-                await local_jobs.quiesce(device_id=previous_id)
+                raise DeviceBusy("새 작업이 시작되어 기존 장치 등록을 유지했습니다. 작업 완료 후 다시 시도하세요.")
             await idp.revoke_device_tokens_in(connection, previous_id)
             await endpoint_lifecycle.retire_in(connection, previous_id, "reinstall")
             await connection.execute("UPDATE endpoint_agents SET detail = detail || %s WHERE endpoint_id=%s",
