@@ -47,8 +47,13 @@ async def scenarios():
             CHECKS.ok("new simple registrations follow server settings", True)
         else:
             raise AssertionError("organization mode ignored")
-        current, _ = await enroll(owner, key)
+        current, current_key = await enroll(owner, key)
         CHECKS.ok("a verified same-mode update keeps working", current["managed_state"] == "active")
+        CHECKS.ok("routine verified update creates no operational alert",
+                  not await db.fetch_one("SELECT 1 FROM ops_alerts WHERE origin_id=%s", (current["endpoint_id"],)))
+        renamed, _ = await enroll(owner, current_key, host="office-renamed")
+        CHECKS.ok("renamed device generates a replacement alert", bool(await db.fetch_one(
+            "SELECT 1 FROM ops_alerts WHERE origin_id=%s AND kind='endpoint-replaced'", (renamed["endpoint_id"],))))
         isolated, _ = await enroll(owner, host="new-machine", mode="isolated")
         CHECKS.ok("isolated registration waits for a person", isolated["managed_state"] == "pending")
         await add_principal("other-employee")
