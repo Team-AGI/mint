@@ -2556,7 +2556,14 @@ async def list_approved_mcp(user: dict = Depends(caller)):
                           "connection_url": None if row["execution"] == "source" else f"/mcp/{row['server_id']}/",
                           "source_available": source_available,
                           "purpose": row.get("purpose") or "", "tools": row["tools"]})
-    return {"servers": servers}
+    # Stopped servers the person would otherwise use, so the list says why one is missing. Only servers whose
+    # audience includes them; a stop never reveals a server approved for someone else.
+    stopped = [] if "admin" in user["roles"] else [
+        {"server_id": r["server_id"], "display_name": r["display_name"] or r["server_id"], "stop": r["stop"]}
+        for r in await org_units.stopped_for(user["principal"])
+        if registry.permits(registry.allowed_principals(r["server_id"]), user["principal"])
+        or (registry.server(r["server_id"]) or {}).get("allowed_org_ids")]
+    return {"servers": servers, "stopped": stopped}
 
 
 async def receive_mcp_source(spool, path: str) -> tuple[str, int]:

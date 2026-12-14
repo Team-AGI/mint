@@ -722,3 +722,5 @@ input::placeholder,textarea::placeholder{color:var(--ink-3);opacity:1}
 }
 .check-list{display:grid;gap:2px;max-height:min(50vh,360px);overflow:auto;padding:2px 4px}.check-list label.check{min-height:34px}.check-list label.check .muted{margin-left:auto}
 .inline-filter{display:inline-flex;flex-direction:row;align-items:center;gap:8px;font-size:13px;color:var(--ink-2);font-weight:600}.inline-filter select{min-width:200px}
+.data th.num{text-align:right}
+.link-btn{background:none;border:0;padding:0;color:var(--ink-2);text-decoration:underline dotted;text-underline-offset:3px;cursor:pointer;font:inherit}.link-btn:hover{color:var(--ink)}

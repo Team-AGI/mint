@@ -133,6 +133,15 @@ async def main_check() -> int:
             CHECKS.ok("등록부 구성원도 갱신", kim["token"] not in registry.runtime()["servers"][server]["allowed_principals"])
 
             bulk = await call("POST", f"/api/org-units/{sales['id']}/members", {"user_ids": [f"kim{tag}", f"choi{tag}"]})
+            # A unit stop shows in the employee's list as stopped instead of the server just missing.
+            await db.execute("INSERT INTO org_server_suspensions(org_unit_id, server_id, reason, suspended_by) VALUES (%s::uuid,%s,'시험','root')",
+                             (sales["id"], server))
+            identity.return_value = {"principal": kim["token"], "user_id": f"kim{tag}", "roles": ["employee"]}
+            mine = await call("GET", "/api/approved-mcp")
+            identity.return_value = ROOT
+            CHECKS.ok("직원 목록에 조직 이용 중지로 표시", any(x["server_id"] == server and x["stop"] == "org" for x in mine.get("stopped", [])),
+                      stopped=mine.get("stopped"))
+            await db.execute("UPDATE org_server_suspensions SET resumed_at=now(), resumed_by='root' WHERE server_id=%s", (server,))
             CHECKS.ok("일괄 이동", sorted(m["user_id"] for m in bulk["moved"]) == sorted([f"kim{tag}", f"choi{tag}"]))
             await call("POST", f"/api/org-units/{sales['id']}/members", {"user_ids": ["root"]}, 409)
             await call("DELETE", f"/api/org-units/{sales['id']}", None, 409)

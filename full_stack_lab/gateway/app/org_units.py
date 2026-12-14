@@ -250,6 +250,21 @@ async def denied_servers(token: str, connection=None) -> set[str]:
     return {r["server_id"] for r in rows}
 
 
+async def stopped_for(token: str) -> list[dict]:
+    """Servers stopped for this person (their unit's stop or their own) that they would otherwise use: shown to
+    them as stopped instead of silently missing."""
+    return await db.fetch_all(
+        """SELECT s.server_id, m.display_name, 'org' AS stop FROM org_server_suspensions s
+             JOIN principals p ON p.org_unit_id=s.org_unit_id JOIN mcp_servers m ON m.id=s.server_id
+            WHERE p.token=%s AND s.resumed_at IS NULL
+              AND (NOT EXISTS (SELECT 1 FROM server_org_audiences g WHERE g.server_id=s.server_id)
+                   OR EXISTS (SELECT 1 FROM server_org_audiences g WHERE g.server_id=s.server_id AND g.org_unit_id=p.org_unit_id))
+           UNION
+           SELECT x.server_id, m.display_name, 'user' FROM user_server_suspensions x JOIN mcp_servers m ON m.id=x.server_id
+            WHERE x.user_token=%s AND x.resumed_at IS NULL AND (x.expires_at IS NULL OR x.expires_at > now())
+            ORDER BY 1""", (token, token))
+
+
 async def withheld_by_server(connection=None) -> dict[str, list[str]]:
     """Per server, the active people a stop now applies to (their unit's or their own)."""
     rows = await db.fetch_all(
