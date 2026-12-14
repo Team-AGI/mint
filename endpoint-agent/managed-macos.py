@@ -31,6 +31,14 @@ SOURCES = ('managed-macos.py', 'managed-linux.py', 'bootstrap.py', 'agent.py', '
 ROLLBACK_ORDER = ('launchd', 'shims', 'wrappers', 'pf', 'settings', 'programs', 'account')
 
 
+class KitRefusal(ValueError):
+    """A sentence this kit wrote itself, never built from a URL, a response body or a secret: installer screens show it whole."""
+
+    @property
+    def kit_reason(self):
+        return str(self)
+
+
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -52,18 +60,18 @@ def run(*command, check=True):
 
 def account_name(employee):
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_-]{0,30}', employee or ''):
-        raise ValueError('직원 계정 이름을 확인하세요')
+        raise KitRefusal('직원 계정 이름을 확인하세요')
     if pwd.getpwnam(employee).pw_uid < 501:
-        raise ValueError('일반 직원 계정이 필요합니다')
+        raise KitRefusal('일반 직원 계정이 필요합니다')
     return ('managed-' + employee)[:31]
 
 
 def pf_rules(uid, addresses, gateway_port, proxy_port=None):
     if type(uid) is not int or not 501 <= uid < 2**32 - 1:
-        raise ValueError('일반 관리 계정 UID가 필요합니다')
+        raise KitRefusal('일반 관리 계정 UID가 필요합니다')
     ports = [gateway_port] + ([proxy_port] if proxy_port is not None else [])
     if any(type(port) is not int or not 1 <= port <= 65535 for port in ports) or not addresses:
-        raise ValueError('게이트웨이 주소와 포트가 필요합니다')
+        raise KitRefusal('게이트웨이 주소와 포트가 필요합니다')
     rules = []
     for address in addresses:
         ip = ipaddress.ip_address(address)
@@ -133,14 +141,14 @@ def save(core, path, value):
 
 def anchor_name(account):
     if not re.fullmatch(r'managed-[A-Za-z0-9_-]+', account):
-        raise ValueError('관리 계정 이름을 확인하세요')
+        raise KitRefusal('관리 계정 이름을 확인하세요')
     return 'com.apple/mcpgw-' + account
 
 
 def apply_pf(config, core):
     parent = run('/sbin/pfctl', '-sr').stdout
     if not re.search(r'anchor\s+"com\.apple/\*"', parent):
-        raise ValueError('시스템 방화벽 anchor 연결을 확인할 수 없습니다')
+        raise KitRefusal('시스템 방화벽 anchor 연결을 확인할 수 없습니다')
     rule_file = Path(config['pf_file'])
     expected = pf_rules(config['uid'], config['gateway_ips'], config['gateway_port'], config.get('proxy_port'))
     core.private_write(rule_file, expected)
@@ -152,12 +160,12 @@ def apply_pf(config, core):
         enabled = run('/sbin/pfctl', '-E')
         token = re.search(r'Token\s*:\s*(\d+)', enabled.stdout + enabled.stderr)
         if not token:
-            raise ValueError('방화벽 활성화 참조를 확인할 수 없습니다')
+            raise KitRefusal('방화벽 활성화 참조를 확인할 수 없습니다')
         config.update(pf_token=token[1], pf_boot=boot)
         save(core, Path(config['config_path']), config)
     baseline = run('/sbin/pfctl', '-a', config['pf_anchor'], '-sr').stdout
     if not baseline.strip():
-        raise ValueError('방화벽 규칙이 비어 있습니다')
+        raise KitRefusal('방화벽 규칙이 비어 있습니다')
     config['pf_baseline'] = baseline
     save(core, Path(config['config_path']), config)
 
@@ -264,7 +272,7 @@ def rollback(account):
             if journal.get('home_created'):
                 home = Path('/Users') / account
                 if home.resolve().parent != Path('/Users').resolve():
-                    raise ValueError('관리 계정 홈 경로를 확인하세요')
+                    raise KitRefusal('관리 계정 홈 경로를 확인하세요')
                 shutil.rmtree(home, ignore_errors=True)
     shutil.rmtree(folder, ignore_errors=True)
 
@@ -275,7 +283,7 @@ def install(employee, enrollment):
     bundle = json.loads(enrollment.read_text(encoding='utf-8'))
     core.verify_transport(bundle)
     if any(path.parent.name != account for path in STATE.glob('*/installer.json')):
-        raise ValueError('이 PC에는 다른 직원의 관리형 연결이 있습니다')
+        raise KitRefusal('이 PC에는 다른 직원의 관리형 연결이 있습니다')
     folder = STATE / account
     journal_path = folder / 'installer.json'
     prior = json.loads(journal_path.read_text(encoding='utf-8')) if journal_path.exists() else {}
@@ -285,25 +293,26 @@ def install(employee, enrollment):
         existing = None
     else:
         if not prior.get('created') or prior.get('employee') != employee:
-            raise ValueError('동일 이름의 기존 계정을 먼저 확인하세요')
+            raise KitRefusal('동일 이름의 기존 계정을 먼저 확인하세요')
     home = Path('/Users') / account
     if (home.exists() or home.is_symlink()) and not (existing and prior.get('home_created')):
-        raise ValueError('동일 이름의 기존 홈 경로를 먼저 확인하세요')
+        raise KitRefusal('동일 이름의 기존 홈 경로를 먼저 확인하세요')
     uid = existing.pw_uid if existing else max(500, *[p.pw_uid for p in pwd.getpwall() if 500 <= p.pw_uid < 60000]) + 1
     credentials = [bundle.get('enrollment_token'), bundle.get('device_key')]
     try:
         config, policy, enrolled = core.enroll(bundle, account, uid, mode='isolated', platform='macos')
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
         core.diagnostic('enroll', exc, credentials)
-        raise ValueError('연결 등록·정책 수신에 실패했습니다. ' + core.preparation_error(exc)
-                         + ' · 기존 설치는 유지됩니다.') from None
+        reason = core.preparation_error(exc)
+        raise KitRefusal('연결 등록·정책 수신에 실패했습니다. ' + reason
+                         + ('' if '유지' in reason else ' · 기존 설치는 유지됩니다.')) from None
     credentials.append(config['device_key'])
     core.diagnostic('prepared', None)
     rollback(account)
     boot = configure_bootstrap(account)
     folder.mkdir(mode=0o700, parents=True)
     if not core.protected(folder):
-        raise ValueError('설치 상태 경로가 보호되지 않았습니다')
+        raise KitRefusal('설치 상태 경로가 보호되지 않았습니다')
     journal = {'created': False, 'employee': employee, 'settings': {}}
     save(core, folder / 'installer.json', journal)
     try:
@@ -320,7 +329,7 @@ def install(employee, enrollment):
         os.chown(home, uid, 20)
         PROGRAMS.mkdir(mode=0o755, parents=True, exist_ok=True)
         if not core.protected(PROGRAMS):
-            raise ValueError('프로그램 경로가 보호되지 않았습니다')
+            raise KitRefusal('프로그램 경로가 보호되지 않았습니다')
         for name in SOURCES:
             core.private_write(PROGRAMS / name, (HERE / name).read_text(encoding='utf-8'))
             (PROGRAMS / name).chmod(0o755)
@@ -335,7 +344,7 @@ def install(employee, enrollment):
         save(core, folder / 'config.json', config)
         for name, target in FILES.items():
             if target.is_symlink():
-                raise ValueError('관리형 설정 경로가 링크입니다')
+                raise KitRefusal('관리형 설정 경로가 링크입니다')
             if target.exists():
                 core.private_write(folder / (name + '.backup'), target.read_text(encoding='utf-8'))
             journal['settings'][name] = target.stat().st_mode & 0o777 if target.exists() else 0o644
@@ -393,7 +402,7 @@ def main():
             print('실행: 새 터미널에서 codex 또는 claude' if result['state'] == 'active'
                   else '상태 확인: 콘솔의 엔드포인트')
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
-        parser.exit(1, '설치/제거 실패: ' + type(exc).__name__ + '\n')
+        parser.exit(1, '설치/제거 실패: ' + (getattr(exc, 'kit_reason', None) or type(exc).__name__) + '\n')
 
 
 if __name__ == '__main__':

@@ -93,7 +93,7 @@ except ValidationError as exc:
 except ImportError:
     ok("watch-health reports pass the Gateway's event model (pydantic not installed here)", True)
 
-relay = definitions(AGENT / "managed-linux.py", {"PROGRAMS", "DEFAULT_PORTS", "ROUTE_PATH", "trusted_gateway", "gateway_route"},
+relay = definitions(AGENT / "managed-linux.py", {"KitRefusal", "PROGRAMS", "DEFAULT_PORTS", "ROUTE_PATH", "trusted_gateway", "gateway_route"},
                     {"Path": Path, "json": json, "re": re, "stat": __import__("stat"), "urlsplit": __import__("urllib.parse").parse.urlsplit})
 route, trusted = relay["gateway_route"], relay["trusted_gateway"]
 gw = "https://100.83.175.111:443"
@@ -143,7 +143,7 @@ ok("a validated alternate Python is used by the kernel watch unit",
 
 os_release = Mock()
 systemctl = Mock(return_value=SimpleNamespace(returncode=0, stdout="Version=229\n"))
-legacy_probe = definitions(AGENT / "managed-linux.py", {"legacy_linux_preflight"}, {
+legacy_probe = definitions(AGENT / "managed-linux.py", {"KitRefusal", "legacy_linux_preflight"}, {
     "platform": SimpleNamespace(freedesktop_os_release=os_release),
     "subprocess": SimpleNamespace(run=systemctl, SubprocessError=subprocess.SubprocessError),
 })["legacy_linux_preflight"]

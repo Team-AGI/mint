@@ -34,6 +34,15 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
+
+class KitRefusal(ValueError):
+    """A sentence this kit wrote itself, never built from a URL, a response body or a secret: installer screens show it whole."""
+
+    @property
+    def kit_reason(self):
+        return str(self)
+
+
 FILES = {"managed-mcp.json": Path("/etc/claude-code/managed-mcp.json"),
          "managed-settings.json": Path("/etc/claude-code/managed-settings.json"),
          "requirements.toml": Path("/etc/codex/requirements.toml"),
@@ -151,7 +160,7 @@ def request(config, path, body=None, *, credential=True, download=None, deadline
     req = urllib.request.Request(config["gateway_url"] + path, data=data, headers=headers)
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
-            raise ValueError("장치 자격을 다른 주소로 전달하지 않습니다")
+            raise KitRefusal("장치 자격을 다른 주소로 전달하지 않습니다")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(),
                                         urllib.request.HTTPSHandler(context=context))
     with opener.open(req, timeout=min(15, max(.001, deadline-time.monotonic())) if deadline is not None else 15) as response:
@@ -165,7 +174,7 @@ def request(config, path, body=None, *, credential=True, download=None, deadline
                     break
                 total += len(block)
                 if total > 128 << 20:
-                    raise ValueError('소스 크기 상한')
+                    raise KitRefusal('소스 크기 상한')
                 download.write(block)
             return response.headers
         return json.loads(response.read(131072))
@@ -193,17 +202,17 @@ def verify_transport(config):
     observer.validate_gateway()
     parsed = urlsplit(config["gateway_url"])
     if parsed.path not in ("", "/") or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("Gateway 기본 주소만 허용합니다")
+        raise KitRefusal("Gateway 기본 주소만 허용합니다")
     return observer.tls_context(config.get("ca_certificate", ""), config.get("ca_sha256", ""))
 
 
 def apply_policy(policy):
     if set(policy["files"]) != set(FILES):
-        raise ValueError("지원하지 않는 관리형 파일 목록")
+        raise KitRefusal("지원하지 않는 관리형 파일 목록")
     for name, target in FILES.items():
         target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
         if not protected(target.parent) or target.is_symlink():
-            raise ValueError("관리형 설정 경로가 보호되지 않았습니다")
+            raise KitRefusal("관리형 설정 경로가 보호되지 않았습니다")
         private_write(target, policy["files"][name])
         target.chmod(0o644)
 
@@ -240,7 +249,7 @@ def user_file(path, uid, text=None):
 def system_client_file(target, text):
     target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     if not protected(target.parent) or target.is_symlink():
-        raise ValueError("AI 클라이언트 관리형 설정 경로가 보호되지 않았습니다")
+        raise KitRefusal("AI 클라이언트 관리형 설정 경로가 보호되지 않았습니다")
     private_write(target, text)
     target.chmod(0o644)
 
@@ -284,7 +293,7 @@ def kwatch_for_install(username):
     if watch != "ready":
         previous = STATE / username / "config.json"
         if previous.is_file() and json.loads(previous.read_text()).get("kernel_watch"):
-            raise ValueError(f"센서 점검 실패({watch}). 기존 관리형 설치를 유지합니다.")
+            raise KitRefusal(f"센서 점검 실패({watch}). 기존 관리형 설치를 유지합니다.")
         print(f"커널 센서 설치 생략({watch}). 관리형 PC 설정은 계속 설치합니다.", file=sys.stderr)
     return watch
 
@@ -293,12 +302,12 @@ def managed_python():
     selected = Path(sys.executable)
     system = Path("/usr/bin/python3")
     if sys.version_info < (3, 10):
-        raise ValueError("관리형 키트에 Python 3.10 이상이 필요합니다")
+        raise KitRefusal("관리형 키트에 Python 3.10 이상이 필요합니다")
     if selected.resolve() == system.resolve() and protected(system) and protected(system.resolve()):
         return str(system)
     if re.fullmatch(r"/usr/(?:local/)?bin/python3\.(?:10|11|12)", str(selected)) and protected(selected) and protected(selected.resolve()):
         return str(selected)
-    raise ValueError("관리자가 설치한 Python 경로에서 install.sh로 실행하세요")
+    raise KitRefusal("관리자가 설치한 Python 경로에서 install.sh로 실행하세요")
 
 
 def legacy_linux_preflight(mode):
@@ -310,7 +319,7 @@ def legacy_linux_preflight(mode):
     if release.get("ID") != "ubuntu" or version not in {"16.04", "18.04"}:
         return
     if mode == "isolated":
-        raise ValueError(f"Ubuntu {version}에서는 이전 격리 계정을 갱신할 수 없습니다. 기존 설치를 유지합니다.")
+        raise KitRefusal(f"Ubuntu {version}에서는 이전 격리 계정을 갱신할 수 없습니다. 기존 설치를 유지합니다.")
     try:
         service = subprocess.run(["systemctl", "show", "--property=Version"],
                                  capture_output=True, text=True, timeout=5)
@@ -318,7 +327,7 @@ def legacy_linux_preflight(mode):
             return
     except (OSError, subprocess.SubprocessError):
         pass
-    raise ValueError(f"Ubuntu {version}에서 관리형 연결을 설치하려면 실행 중인 시스템 systemd가 필요합니다")
+    raise KitRefusal(f"Ubuntu {version}에서 관리형 연결을 설치하려면 실행 중인 시스템 systemd가 필요합니다")
 
 
 def kwatch_unit_text(user, uid, observer, python="/usr/bin/python3"):
@@ -696,7 +705,7 @@ def diagnostic(stage, error, credentials=()):
     try:
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not protected(STATE):
-            raise ValueError("설치 로그 경로가 보호되지 않았습니다")
+            raise KitRefusal("설치 로그 경로가 보호되지 않았습니다")
         fd = os.open(STATE / "setup.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as output:
             os.fchmod(output.fileno(), 0o600)
@@ -707,7 +716,8 @@ def diagnostic(stage, error, credentials=()):
 
 
 def preparation_error(error):
-    """Only error classes/codes: a URL or response body may contain credentials."""
+    """The kit's own sentence (kit_reason) whole; otherwise only error classes/codes: a URL or response body may
+    contain credentials."""
     if isinstance(error, ValueError) and getattr(error, "kit_reason", None):
         return error.kit_reason
     if isinstance(error, urllib.error.HTTPError):
@@ -754,7 +764,8 @@ def enroll(bundle, username, uid, mode="isolated", platform="linux"):
     access = load_module("kit_access", Path(__file__).with_name("kit_access.py"))
     previous = access.previous_install(bundle, [STATE / username / "config.json"])
     if platform == "linux" and mode == "isolated" and not previous:
-        raise ValueError("기존 설치의 등록 정보를 확인하지 못했습니다. 기존 보호 설정을 유지합니다.")
+        raise KitRefusal("기존 격리 설치의 등록 정보가 이 키트의 서버 주소·인증서와 맞지 않습니다"
+                         " · 이 서버로 옮기려면 install.sh --remove로 기존 연결을 지운 뒤 새 키트로 다시 설치하세요")
     try:
         enrolled = preparation_request(previous or bundle, "/oauth/device-enroll", {"enrollment_token": bundle["enrollment_token"],
             "device_key": bundle["device_key"], "hostname": socket.gethostname(), "local_username": username,
@@ -772,9 +783,9 @@ def enroll(bundle, username, uid, mode="isolated", platform="linux"):
     policy = preparation_request(config, "/api/endpoint/managed-policy")
     if (policy["tailscale_node_id"] != config["tailscale_node_id"]
             or policy.get("gateway_url", config["gateway_url"]) != config["gateway_url"]):
-        raise ValueError("설치 키트와 정책의 게이트웨이가 다릅니다")
+        raise KitRefusal("설치 키트와 정책의 게이트웨이가 다릅니다")
     if set(policy["files"]) != set(FILES):
-        raise ValueError("지원하지 않는 관리형 파일 목록")
+        raise KitRefusal("지원하지 않는 관리형 파일 목록")
     config.update(gateway_ips=policy["gateway_ips"], gateway_port=policy["gateway_port"], policy_hash=policy["policy_hash"],
                   proxy_port=policy.get("proxy_port"))
     return config, policy, enrolled
@@ -782,14 +793,14 @@ def enroll(bundle, username, uid, mode="isolated", platform="linux"):
 
 def install(args, prepared=None):
     if os.geteuid() != 0:
-        raise ValueError("조직 관리자가 root로 설치해야 합니다")
+        raise KitRefusal("조직 관리자가 root로 설치해야 합니다")
     python = managed_python()
     # Direct installs never select a companion. Only bootstrap can supply
     # the authenticated renewal of a previously isolated registration.
     if prepared is None:
         config_path = STATE / args.user / "config.json"
         if config_path.exists() and json.loads(config_path.read_text()).get("mode") != "simple":
-            raise ValueError("기존 설치는 install.sh로 갱신하세요.")
+            raise KitRefusal("기존 설치는 install.sh로 갱신하세요.")
         args.mode = "simple"
     simple = args.mode == "simple"
     if prepared is None:
@@ -798,7 +809,7 @@ def install(args, prepared=None):
     verify_transport(bundle)
     person = pwd.getpwnam(args.user)
     if person.pw_uid < 1000 or not person.pw_dir.startswith("/home/"):
-        raise ValueError("/home의 실제 일반 사용자만 지원합니다")
+        raise KitRefusal("/home의 실제 일반 사용자만 지원합니다")
     groups = {grp.getgrgid(g).gr_name for g in os.getgrouplist(person.pw_name, person.pw_gid)}
     binaries = {}
     selected_clients = dict(s.split("=", 1) for s in args.client)
@@ -807,14 +818,14 @@ def install(args, prepared=None):
         binaries = {name: path for name, path in selected_clients.items() if name in ("codex", "claude")}
     else:
         if groups & PRIVILEGED:
-            raise ValueError("관리 권한이 있는 계정에는 일반 사용자 집행을 설치할 수 없습니다")
+            raise KitRefusal("관리 권한이 있는 계정에는 일반 사용자 집행을 설치할 수 없습니다")
         if subprocess.run(["pgrep", "-u", str(person.pw_uid)], capture_output=True).returncode == 0:
-            raise ValueError("해당 계정의 기존 비관리 세션을 종료한 뒤 설치하세요")
+            raise KitRefusal("해당 계정의 기존 비관리 세션을 종료한 뒤 설치하세요")
         for dependency in ("gcc", "nft", "apparmor_parser", "systemctl"):
             if not shutil.which(dependency):
-                raise ValueError("관리자가 먼저 설치할 필수 구성요소: " + dependency)
+                raise KitRefusal("관리자가 먼저 설치할 필수 구성요소: " + dependency)
         if not Path("/sys/module/apparmor/parameters/enabled").read_text().startswith("Y"):
-            raise ValueError("이 시스템에서 AppArmor 집행을 사용할 수 없습니다")
+            raise KitRefusal("이 시스템에서 AppArmor 집행을 사용할 수 없습니다")
         enforcer = load_module("enforcer", Path(__file__).with_name("enforce-linux.py"))
         # Reject a mistaken owner before spending the one-time enrollment token.
         enforcer.nft_rules(person.pw_uid, [], 443, owner_uid=args.owner_uid)
@@ -826,11 +837,11 @@ def install(args, prepared=None):
                 continue  # 이 PC에 없는 하네스는 관리 대상에서 뺀다
             binary = enforcer.trusted_binary(candidate)
             if binary.read_bytes()[:4] != b"\x7fELF":
-                raise ValueError("공식 native ELF 배포판이 필요합니다: " + name)
+                raise KitRefusal("공식 native ELF 배포판이 필요합니다: " + name)
             binaries[name] = str(binary)
         # Before the one-time enrollment token is spent, not halfway through the install.
         if not binaries:
-            raise ValueError("관리할 하네스(codex·claude)가 없습니다")
+            raise KitRefusal("관리할 하네스(codex·claude)가 없습니다")
         if "codex" in binaries:
             enforcer.companions("codex", Path(binaries["codex"]))
     source = Path(__file__).parent
@@ -840,7 +851,7 @@ def install(args, prepared=None):
         rollback(args)
     PROGRAMS.mkdir(mode=0o755, parents=True, exist_ok=True)
     if not protected(PROGRAMS):
-        raise ValueError("프로그램 경로가 root 관리 경로가 아닙니다")
+        raise KitRefusal("프로그램 경로가 root 관리 경로가 아닙니다")
     for name in PROGRAM_FILES:
         private_write(PROGRAMS / name, (source / name).read_text())
         (PROGRAMS / name).chmod(0o755)
@@ -855,7 +866,7 @@ def install(args, prepared=None):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder.chmod(0o700)
     if not protected(folder):
-        raise ValueError("장치 비밀 경로가 root 관리 경로가 아닙니다")
+        raise KitRefusal("장치 비밀 경로가 root 관리 경로가 아닙니다")
     config_path = folder / "config.json"
     ca_path = PROGRAMS / f"ca-{person.pw_uid}.crt"
     if config.get("ca_certificate"):
@@ -1047,11 +1058,11 @@ def account_header(summary):
         command = ["setpriv", "--reuid", str(account.pw_uid), "--regid", str(account.pw_gid), "--clear-groups", "--", *command]
     elif summary.get("mode") != "simple" and os.geteuid() != pwd.getpwnam(user).pw_uid:
         # The existing sudo login-shell cannot execute the header helper under AppArmor.
-        raise ValueError("격리 계정 연결 확인은 관리자 권한으로 실행하세요 (sudo mint --check)")
+        raise KitRefusal("격리 계정 연결 확인은 관리자 권한으로 실행하세요 (sudo mint --check)")
     done = subprocess.run(command, capture_output=True, text=True, timeout=20, cwd="/", env={"PATH": "/usr/bin:/bin"})
     value = json.loads(done.stdout.strip().splitlines()[-1])["Authorization"]
     if value.startswith("Bearer endpoint-not-active"):
-        raise ValueError("활성화 전이라 토큰이 없습니다")
+        raise KitRefusal("활성화 전이라 토큰이 없습니다")
     return value
 
 
@@ -1123,7 +1134,7 @@ def status(args):
             print("장치 상태: 연결 준비 중")
             print("잠시 뒤 다시 확인하세요.")
             return
-        raise ValueError("이 PC에는 관리형 연결의 상태가 없습니다. 설치되지 않았거나 서비스가 아직 시작되지 않았습니다") from None
+        raise KitRefusal("이 PC에는 관리형 연결의 상태가 없습니다. 설치되지 않았거나 서비스가 아직 시작되지 않았습니다") from None
     cells = []
     if args.check:
         try:
@@ -1248,7 +1259,7 @@ def collect_inventory(config):
 def report_inventory(config):
     found = collect_inventory(config)
     if not found:
-        raise ValueError("보고할 하네스 목록을 읽지 못했습니다")
+        raise KitRefusal("보고할 하네스 목록을 읽지 못했습니다")
     answer = request(config, "/api/endpoint/harness-inventory", {
         "harnesses": sorted(found), "items": [item for items in found.values() for item in items]})
     print(json.dumps({"harness_inventory": "reported", "accepted": answer.get("accepted"), "harnesses": sorted(found)}), flush=True)
@@ -1256,7 +1267,7 @@ def report_inventory(config):
 
 def serve(args):
     if os.geteuid() != 0 or not protected(args.config):
-        raise ValueError("root 관리 서비스와 비밀 설정이 필요합니다")
+        raise KitRefusal("root 관리 서비스와 비밀 설정이 필요합니다")
     config = json.loads(args.config.read_text())
     verify_transport(config)
     binding = load_module("broker_binding", Path(__file__).with_name(
@@ -1422,7 +1433,7 @@ def serve(args):
                     or policy["tailscale_node_id"] != config["tailscale_node_id"] or policy["gateway_url"] != config["gateway_url"]
                     # Installs older than the model proxy carry no proxy_port; they keep working without it.
                     or ("proxy_port" in config and policy.get("proxy_port") != config["proxy_port"])):
-                raise ValueError("Gateway 네트워크 변경은 조직 관리자의 재설치가 필요합니다")
+                raise KitRefusal("Gateway 네트워크 변경은 조직 관리자의 재설치가 필요합니다")
             if previous != policy["policy_hash"]:
                 apply_policy(policy)
                 INVENTORY_NOW.set()
@@ -1502,7 +1513,7 @@ def rollback(args):
     enforce-linux.py --rollback alone leaves the service, the /etc files and the device secret behind,
     and a reinstall then refuses the device as already installed."""
     if os.geteuid() != 0:
-        raise ValueError("root로 실행하세요")
+        raise KitRefusal("root로 실행하세요")
     person = pwd.getpwnam(args.user)
     folder = STATE / args.user
     unit = f"mcpgw-managed-{args.user}.service"
@@ -1512,10 +1523,10 @@ def rollback(args):
     except (OSError, ValueError):
         config = {}
     if not config and (folder / "home-launchers").is_dir() and any((folder / "home-launchers").iterdir()):
-        raise ValueError("직원 런처 백업의 소유 정보를 확인할 수 없어 보존합니다")
+        raise KitRefusal("직원 런처 백업의 소유 정보를 확인할 수 없어 보존합니다")
     enforcement = ENFORCEMENT / f"mcpgw-{args.user}"
     if not (enforcement / "state.json").exists() and person.pw_shell == str(enforcement / "login-shell"):
-        raise ValueError("로그인 셸의 원복 정보가 없어 집행 파일을 보존합니다")
+        raise KitRefusal("로그인 셸의 원복 정보가 없어 집행 파일을 보존합니다")
     watch = Path("/etc/systemd/system", kwatch_unit(args.user))
     if watch.exists():
         # The unit refuses a manual stop; take the refusal out first, then stop it as any other.
@@ -1589,7 +1600,7 @@ def broker_header(path):
             # The service says why it has no token; the Gateway turns the suffix into the 401 line the employee sees .
             state = response.get("state") if isinstance(response, dict) else ""
             reason = state if state in ("pending", "quarantined") else ""
-            raise ValueError("엔드포인트 활성화·정책 연결이 필요합니다")
+            raise KitRefusal("엔드포인트 활성화·정책 연결이 필요합니다")
     except (OSError, ValueError) as exc:
         # 헤더가 없으면 하네스가 OAuth 인증 대기로 표시·캐시해 복구 뒤에도 연결하지 않는다.
         # 게이트웨이가 거부하는 고정 값이면 연결 실패로만 남아 다음 연결에서 다시 시도된다.
@@ -1649,7 +1660,7 @@ def main():
         # Never echo requests, credentials, response bodies or header dictionaries.
         if args.command in {"install", "rollback"} and os.geteuid() == 0:
             diagnostic(args.command, exc)
-        parser.exit(1, "관리형 설치/연결 실패: " + type(exc).__name__ + "\n")
+        parser.exit(1, "관리형 설치/연결 실패: " + (getattr(exc, "kit_reason", None) or type(exc).__name__) + "\n")
 
 
 if __name__ == "__main__":

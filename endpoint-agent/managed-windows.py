@@ -948,7 +948,8 @@ def enroll(args):
     try:
         previous = kit_access().previous_install(bundle, [STATE / args.user.lower() / "config.json"])
         if isolated and (not previous or previous.get("sid") != person["sid"]):
-            raise ValueError("기존 설치의 등록 정보를 확인하지 못했습니다. 기존 보호 설정을 유지합니다.")
+            raise ValueError("기존 격리 설치의 등록 정보가 이 키트의 서버 주소·인증서와 맞지 않습니다. 기존 보호 설정을 유지합니다"
+                             " · 이 서버로 옮기려면 기존 연결을 제거한 뒤 새 키트로 다시 설치하세요")
         enrolled = request(previous or bundle, "/oauth/device-enroll", {
             "enrollment_token": bundle["enrollment_token"], "device_key": bundle["device_key"], "hostname": socket.gethostname(),
             "platform": "windows", "local_username": args.user, "local_sid": person["sid"], "helper_command": helper,
