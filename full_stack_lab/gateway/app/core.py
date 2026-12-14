@@ -2014,6 +2014,24 @@ def untrusted_markers(arguments: dict) -> list[str]:
     return sorted(found)
 
 
+_egress_cache: dict[str, Any] = {"at": 0.0, "hosts": None}
+EGRESS_TTL_SECONDS = 30
+
+
+async def _egress_hosts() -> list | None:
+    """The allow list is policy data that changes only with the policy bundle. A call reads it at most every 30
+    seconds, and a failed read keeps the last copy instead of turning every remote server into a blocked destination."""
+    now = time.monotonic()
+    if _egress_cache["hosts"] is not None and now - _egress_cache["at"] < EGRESS_TTL_SECONDS:
+        return _egress_cache["hosts"]
+    allowed = await opa_document("egress")
+    hosts = allowed.get("allowed_hosts") if isinstance(allowed, dict) else None
+    if isinstance(hosts, list):
+        _egress_cache.update(at=now, hosts=hosts)
+        return hosts
+    return _egress_cache["hosts"]
+
+
 async def egress_allowed(endpoint: str | None) -> bool:
     """CTL-25 / RSK-25. 등록 서버의 목적지가 허용 목록 안인가.
 
@@ -2025,8 +2043,7 @@ async def egress_allowed(endpoint: str | None) -> bool:
         return True  # stdio: 네트워크 목적지가 없다
     if endpoint in registry.runtime_endpoints():
         return True  # 관리자가 Console 등록 절차에서 이 엔드포인트 자체를 승인했다
-    allowed = await opa_document("egress")
-    entries = (allowed or {}).get("allowed_hosts") if isinstance(allowed, dict) else None
+    entries = await _egress_hosts()
     if not isinstance(entries, list):
         return False
     if not entries:
@@ -2305,10 +2322,22 @@ def _opa() -> httpx.AsyncClient:
     return connections.shared("opa", lambda: httpx.AsyncClient(timeout=5))
 
 
+# A restarted OPA leaves dead keep-alive sockets in the shared pool: the first request on one fails although the
+# engine is up. Such a request is sent once more; a timeout is not retried (the engine itself is slow or down).
+OPA_RESEND = (httpx.ConnectError, httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError, httpx.CloseError)
+
+
+async def _opa_send(method: str, url: str, **kwargs: Any) -> httpx.Response:
+    try:
+        return await _opa().request(method, url, **kwargs)
+    except OPA_RESEND:
+        return await _opa().request(method, url, **kwargs)
+
+
 async def opa_document(name: str) -> Any:
     """읽기 전용 data 문서 조회. 정책이 실제로 들고 있는 값을 화면에 그대로 보인다."""
     try:
-        response = await _opa().get(f"{OPA_DATA_ROOT}/{name}")
+        response = await _opa_send("GET", f"{OPA_DATA_ROOT}/{name}")
         response.raise_for_status()
         return response.json().get("result")
     except (httpx.HTTPError, ValueError):
@@ -2325,7 +2354,7 @@ async def policy_ledger(refresh: bool = False) -> dict:
     if _ledger_cache and not refresh:
         return _ledger_cache
     try:
-        response = await _opa().get(POLICY_LEDGER_URL)
+        response = await _opa_send("GET", POLICY_LEDGER_URL)
         response.raise_for_status()
         entries = response.json().get("result")
     except (httpx.HTTPError, ValueError):
@@ -2376,7 +2405,7 @@ async def evaluate_policy(input_document: dict, active: dict | None) -> dict:
     input_document.pop("web_policy", None)
     if active:
         input_document["web_policy"] = active
-    response = await _opa().post(OPA_URL, json={"input": input_document})
+    response = await _opa_send("POST", OPA_URL, json={"input": input_document})
     response.raise_for_status()
     result = response.json().get("result")
     # Do not include an invalid policy response in the audit error verbatim.
