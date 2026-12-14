@@ -77,6 +77,19 @@ async def check():
                 assert set(out["proposal"]["tools"]) == scope
                 if "save" in scope:
                     assert out["proposal"]["risk"]["tier"] == "very_high"
+                # The reviewer sees each tool's action, risk and policies from the first look (list and report).
+                listed = next(r for r in (await client.get("/api/mcp-requests")).json()["requests"] if r["id"] == row["id"])
+                reported = (await client.get(f"/api/mcp-requests/{row['id']}/report")).json()["request"]
+                for review in (listed["tool_review"], reported["tool_review"]):
+                    by_name = {t["name"]: t for t in review["tools"]}
+                    assert set(by_name) == scope, review
+                    if "save" in scope:
+                        save = by_name["save"]
+                        assert save["action"] == "w" and save["risk"] in ("medium", "high"), save
+                        assert any("POL-I-03" in f["policies"] for f in save["findings"]), save
+                        assert any(f["code"] == "personal" for f in save["findings"]), save
+                    if "lookup" in scope:
+                        assert by_name["lookup"]["action"] == "r", by_name["lookup"]
                 body = {"proposal_sha256": out["proposal_sha256"], **approval}
                 approve = prefix + "approve-and-register"
                 for invalid in ([], ["save" if submit else "unknown"], None):

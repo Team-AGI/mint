@@ -1479,7 +1479,7 @@ PAGES_BY_ROLE = {
     # 판정됐는가"다. 조직 전체의 기록·정책·종료 판정은 관리자 몫이다.
     "partner": ("my", "activity"),
     "employee": ("my", "activity"),
-    "admin": ("overview", "inbox", "activity", "intake", "servers", "connections", "termination", "people", "endpoints", "policy", "settings", "my"),
+    "admin": ("overview", "inbox", "activity", "intake", "servers", "connections", "termination", "people", "orgs", "endpoints", "policy", "settings", "my"),
 }
 ROLE_LABELS = {"partner": "협력업체 직원", "employee": "직원", "admin": "관리자"}
 
@@ -1571,6 +1571,9 @@ async def with_risk(rows: list[dict], counted: bool = False) -> list[dict]:
         pending = (row.get("evidence") or {}).get("one_click_pending")
         if state := provisional_state(row):
             row["provisional"] = state
+        # The tools as known now: read at submission (remote), or from the approval proposal once prepared.
+        row["tool_review"] = intake_proposal.tools_review(
+            collected or ((suggested.get("catalog") or {}).get("tools")))
         row["risk"] = {"status": stated["status"], "tier": stated["tier"], "score": stated["score"],
                        "defaulted": defaulted and stated["status"] == "ok",
                        "missing": stated["missing"], "required": rule and rule["approvers"], "reason": rule and rule["reason"],
@@ -1932,6 +1935,9 @@ async def intake_report_row(request_id: UUID, authorization: str | None) -> dict
                                   LEFT JOIN principals p ON p.token=r.submitted_by WHERE r.id=%s""", (request_id,))
     if not row:
         raise HTTPException(404, "도입 요청을 찾지 못했습니다.")
+    evidence = row.get("evidence") or {}
+    row["tool_review"] = intake_proposal.tools_review(
+        (evidence.get("intake_contract") or {}).get("tools") or ((evidence.get("approval_proposal") or {}).get("catalog") or {}).get("tools"))
     return row
 
 
