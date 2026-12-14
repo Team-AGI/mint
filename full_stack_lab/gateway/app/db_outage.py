@@ -51,6 +51,19 @@ _snapshot: dict[str, Any] = {}
 _calls: dict[str, deque] = {}
 _running: dict[str, int] = {}
 _journal_lock = asyncio.Lock()
+# Once the database is found unreachable, requests go to the snapshot at once instead of each waiting out the pool
+# timeout (an MCP session's initialize, tools/list and call would each wait). A probe every PROBE_SECONDS clears it.
+_down = {"since": 0.0}
+PROBE_SECONDS = 5
+
+
+def mark_down() -> None:
+    if not _down["since"]:
+        _down["since"] = time.monotonic()
+
+
+def down() -> bool:
+    return bool(_down["since"])
 
 
 def snapshot_path() -> Path:
@@ -67,8 +80,11 @@ def outage_path() -> Path:
 
 def is_outage(exc: BaseException) -> bool:
     """The database could not be reached (connection, pool, timeout), as opposed to a query it refused."""
-    return isinstance(exc, (psycopg.OperationalError, ConnectionError, TimeoutError, asyncio.TimeoutError)) or (
+    found = isinstance(exc, (psycopg.OperationalError, ConnectionError, TimeoutError, asyncio.TimeoutError)) or (
         isinstance(exc, OSError) and not isinstance(exc, psycopg.Error))
+    if found:
+        mark_down()
+    return found
 
 
 def _write(path: Path, text: str) -> None:
@@ -501,9 +517,22 @@ async def replay() -> int:
     return appended
 
 
+async def probe() -> bool:
+    try:
+        await asyncio.wait_for(db.fetch_one("SELECT 1 AS up"), PROBE_SECONDS)
+    except Exception:
+        return False
+    _down["since"] = 0.0
+    return True
+
+
 async def maintain() -> None:
     """Keep the snapshot fresh, and on recovery append the journal and close the outage."""
     while True:
+        if down():
+            if not await probe():
+                await asyncio.sleep(PROBE_SECONDS)
+                continue
         try:
             keep(await capture())
             if journal_path().exists():
@@ -518,4 +547,7 @@ async def maintain() -> None:
         except Exception as exc:
             if not is_outage(exc):
                 logger.exception("degraded snapshot not refreshed")
-        await asyncio.sleep(SNAPSHOT_SECONDS)
+        for _ in range(SNAPSHOT_SECONDS // PROBE_SECONDS):
+            if down():
+                break
+            await asyncio.sleep(PROBE_SECONDS)
