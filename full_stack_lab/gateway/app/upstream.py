@@ -315,7 +315,9 @@ async def maintain_pool() -> None:
 
 
 async def _dispatch_allowed(principal: str, server_id: str, endpoint: str) -> bool:
-    from . import registry
+    from . import db_outage, registry
+    if db_outage.active.get():
+        return db_outage.dispatch_allowed(principal, server_id, endpoint)
     spec = registry.server(server_id)
     if not spec or spec["endpoint"] != endpoint:
         return False
@@ -424,7 +426,8 @@ async def session(endpoint: str, timeout: float = CONNECT_TIMEOUT, principal: st
         return
     if not transport_secure(endpoint, registered=endpoint in registry.runtime_endpoints()):
         raise PlaintextBlocked("암호화되지 않은 http 주소로는 원격 MCP 서비스에 연결하지 않습니다. HTTPS 주소로 다시 등록하세요.")
-    if principal:
+    from . import db_outage
+    if principal and not db_outage.active.get():  # announced closures live in the database that is down
         await _sweep()
     generation = _sessions.generation
     try:

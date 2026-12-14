@@ -681,7 +681,7 @@ const SIGNAL_BASIS = { DRIFT: ["POL-O-01", "POL-O-09"], DISABLED: ["POL-O-19"], 
   "endpoint-replaced": INBOX_BASIS.device,
   "endpoint-quarantined": ["POL-E-06", "POL-R-18"], "endpoint-report-lost": ["POL-E-25", "POL-O-16"], "package-vulnerability": ["POL-O-07", "POL-O-08"],
   "provisional-approval": ["POL-I-01", "POL-R-02"], "policy-exception": ["POL-R-02", "POL-R-03"], "incident-deadline": ["POL-O-18"], "policy-self-test-failed": ["POL-O-16"],
-  "policy-engine-degraded": ["POL-E-02"] };
+  "policy-engine-degraded": ["POL-E-02"], "database-degraded": ["POL-E-02", "POL-E-25"] };
 const signalTitle = (key) => (SIGNAL_BASIS[key] || []).map((id) => `${id} ${policyTitle(id)}`.trim()).join(" · ");
 
 async function route() {
@@ -749,7 +749,7 @@ function rememberTab(key) {
 const ALERT_KIND = { "endpoint-registration": "장치 등록 요청", "endpoint-registration-conflict": "장치 등록 충돌",
   "endpoint-replaced": "장치 교체", "unapproved-endpoint-mcp": "미등록 MCP 사용", "endpoint-quarantined": "엔드포인트 격리", "endpoint-report-lost": "엔드포인트 보고 중단", "unapproved-connection": "미승인 연결", "call-burst": "호출 급증", "policy-exception": "시한부 예외",
   "new-tool": "새 도구", "provisional-approval": "선허용", "package-vulnerability": "패키지 취약점", "incident-deadline": "사고 보고 기한", "policy-self-test-failed": "정책 점검 실패",
-  "policy-engine-degraded": "정책 엔진 저하 판정" };
+  "policy-engine-degraded": "정책 엔진 저하 판정", "database-degraded": "데이터베이스 장애 중 처리" };
 const RESOLVED_REASON = { "report-resumed": "정상 보고 재개", decommissioned: "PC 등록 해제" };
 function showAlertCount(n) {
   const count = $("#alert-count");

@@ -400,7 +400,7 @@ class Checks(unittest.IsolatedAsyncioTestCase):
             await self.finish(task)
 
     async def test_important_read_publisher_takes_advisory_before_chain(self):
-        core = production("core.py", {"_record_decision"}, {"db": self.db, "_storable": lambda v: v,
+        core = production("core.py", {"_record_decision", "ledger_record", "append_record"}, {"db": self.db, "_storable": lambda v: v,
             "tool_sunset": SimpleNamespace(invalidate=lambda *_: None),
             "outcome_axes": lambda e: {}, "secret_scan": SimpleNamespace(redact_error=AsyncMock(return_value=None)),
             "GATEWAY_ENVIRONMENT": "prod", "_audit_payload": lambda v: v, "response_disposition": lambda e: "released",

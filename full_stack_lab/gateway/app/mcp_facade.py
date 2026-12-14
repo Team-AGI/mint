@@ -143,6 +143,16 @@ def _client_context(ctx: Any, user: dict) -> dict:
 
 async def _approved_tools(role: str, server: str | None = None, principal: str = "",
                           protocol_version: str | None = None) -> list[types.Tool]:
+    try:
+        return await _listed_tools(role, server, principal, protocol_version)
+    except Exception as exc:
+        from . import db_outage
+        if not db_outage.is_outage(exc):
+            raise
+        return _tool_entries(db_outage.approved_tools(server, principal), server, protocol_version)
+
+
+async def _listed_tools(role: str, server: str | None, principal: str, protocol_version: str | None) -> list[types.Tool]:
     rows = await db.fetch_all(
         """SELECT t.server_id, t.name, t.action, t.description, t.input_schema,
                CASE WHEN t.approved_output_schema_hash IS NULL THEN NULL ELSE t.output_schema END AS output_schema, s.display_name
@@ -184,6 +194,13 @@ async def _approved_tools(role: str, server: str | None = None, principal: str =
             continue
         if not person or not pac.visible(person, row["server_id"], row["name"], row["action"]):
             continue
+        tools.append(row)
+    return _tool_entries(tools, server, protocol_version)
+
+
+def _tool_entries(rows: list[dict], server: str | None, protocol_version: str | None) -> list[types.Tool]:
+    tools = []
+    for row in rows:
         if server:
             # A per-server endpoint is the server as the harness would see it directly:
             # its own tool names and descriptions.
@@ -191,7 +208,7 @@ async def _approved_tools(role: str, server: str | None = None, principal: str =
         else:
             name = f"{row['server_id']}{SEPARATOR}{row['name']}"
             description = f"[{row['display_name']} · {row['action']}] {row['description'] or ''}"
-        schema = row.get("output_schema")
+        schema = row.get("output_schema") if row.get("approved_output_schema_hash", True) else None
         if protocol_version not in output_contract.JSON_PROTOCOLS:
             # An array/scalar output contract cannot be advertised to object-era clients.
             if protocol_version not in output_contract.OBJECT_PROTOCOLS or (schema is not None and schema.get("type") != "object"):

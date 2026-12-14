@@ -14,11 +14,11 @@ const DUE_DAYS = 14;
 const ALERT_KIND = { "unapproved-endpoint-mcp": "미등록 MCP 사용", "endpoint-quarantined": "엔드포인트 격리", "endpoint-report-lost": "엔드포인트 보고 중단",
   "unapproved-connection": "미승인 연결", "call-burst": "호출 급증", "policy-exception": "시한부 예외 부여", "new-tool": "새 도구",
   "package-vulnerability": "패키지 취약점", "incident-deadline": "사고 보고 기한", "policy-self-test-failed": "정책 점검 실패",
-  "policy-engine-degraded": "정책 엔진 저하 판정" };
+  "policy-engine-degraded": "정책 엔진 저하 판정", "database-degraded": "데이터베이스 장애 중 처리" };
 const ALERT_BASIS = { "new-tool": ["POL-O-01", "POL-O-17"], "call-burst": ["POL-E-17", "POL-O-17"], "unapproved-endpoint-mcp": ["POL-E-06"],
   "unapproved-connection": ["POL-R-01"], "endpoint-quarantined": ["POL-E-06", "POL-R-18"], "endpoint-report-lost": ["POL-E-25", "POL-O-16"],
   "package-vulnerability": ["POL-O-07", "POL-O-08"], "policy-exception": ["POL-R-02", "POL-R-03"], "incident-deadline": ["POL-O-18"],
-  "policy-self-test-failed": ["POL-O-16"], "policy-engine-degraded": ["POL-E-02"] };
+  "policy-self-test-failed": ["POL-O-16"], "policy-engine-degraded": ["POL-E-02"], "database-degraded": ["POL-E-02", "POL-E-25"] };
 
 export function alertCallsHref(a) {
   const e = a.evidence || {};
