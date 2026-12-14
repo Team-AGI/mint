@@ -3179,6 +3179,11 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
     with tracer.start_as_current_span("mcp.gateway.call", record_exception=False, set_status_on_exception=False) as span:
         trace_id = f"{span.get_span_context().trace_id:032x}"
         cls = classify.classify(server_id, tool, arguments, user_token)
+        # The database is down: approved reads run on the snapshot (db_outage), everything else is refused there.
+        # An add-on asks for a decision only and an administrator's approval lives in the database: neither applies.
+        outage = not payload.get("_decide_only") and not approval_id
+        if outage and db_outage.down():
+            return await db_outage.call(payload, cls, request_id, trace_id, laps)
         suspension_error = None
         suspend_module = globals().get("user_suspend")
         expire_suspension = getattr(suspend_module, "expire", None)
@@ -3187,10 +3192,7 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                 await expire_suspension(user_token, server_id)
             except Exception as exc:
                 suspension_error = exc
-        # The database is down: approved reads run on the snapshot (db_outage), everything else is refused there.
-        # An add-on asks for a decision only and an administrator's approval lives in the database: neither applies.
-        outage = not payload.get("_decide_only") and not approval_id
-        if suspension_error and outage and db_outage.is_outage(suspension_error):
+        if outage and suspension_error and db_outage.is_outage(suspension_error):
             return await db_outage.call(payload, cls, request_id, trace_id, laps)
         # An administrator's stop and a live automatic stop share the same state row.
         try:

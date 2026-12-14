@@ -190,6 +190,9 @@ async def authenticated_user(authorization: str | None, require_scope: str | Non
     if require_scope and require_scope not in token_scopes(claims):
         raise HTTPException(403, "이 작업에는 Console 로그인으로 받은 인증이 필요합니다. "
                                  "하네스에 배포된 MCP 토큰으로는 할 수 없습니다.")
+    from . import db_outage
+    if (require_mcp or "mcp" in token_scopes(claims)) and db_outage.down():
+        return db_outage.authenticate(user, claims)
     try:
         revoked = await db.fetch_one("SELECT jti FROM agent_revoked_tokens WHERE jti=%s", (claims["jti"],))
         row = await db.fetch_one(

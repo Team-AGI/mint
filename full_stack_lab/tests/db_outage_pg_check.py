@@ -104,6 +104,7 @@ async def main() -> int:
         db_outage._snapshot.clear()
         db_outage.keep(snapshot(now - timedelta(minutes=2)))
         db_outage._calls.clear()
+        db_outage._down["since"] = 0.0
 
         claims = {"sub": "emp-a", "jti": str(uuid.uuid4()), "scope": "mcp"}
         user = db_outage.authenticate({"sub": "emp-a"}, claims)
@@ -190,6 +191,8 @@ async def main() -> int:
                   appended == 5 and after - before == 5 and not db_outage.journal_path().exists(), appended=appended)
         CHECKS.ok("the hash chain still verifies", chain.get("intact") is True and chain.get("checked") == after, chain=str(chain)[:200])
         CHECKS.ok("a second replay appends nothing", await db_outage.replay() == 0)
+        CHECKS.ok("after the first unreachable query, requests go to the snapshot at once", db_outage.down())
+        CHECKS.ok("a probe that reaches the database clears it", await db_outage.probe() and not db_outage.down())
     return CHECKS.finish()
 
 

@@ -1049,10 +1049,10 @@
           "rule": "P-HIGH-IMPACT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3568,
-          "end": 3576,
+          "start": 3570,
+          "end": 3578,
           "refs": [
-            3572
+            3574
           ],
           "code": "        if (tool_review.get(\"high_impact\") or payload.get(\"impact_scope_sha256\")) and result[\"decision\"] != \"Block\":\n            approved = await db.fetch_one(\"SELECT * FROM approvals WHERE id=%s\", (approval_id,)) if approval_id else None\n            if not (high_impact.bound(approved, payload, tool_review, canonical_hash)\n                    and high_impact.live(approved, datetime.now(UTC))):\n                result = local_verdict(\"P-HIGH-IMPACT-001\", \"Approval\", \"중대 영향 호출은 개별 사람 승인이 필요합니다.\",\n                                       conflicts=[policy_basis])\n                base_event.update(result)\n                span.set_attribute(\"mcp.decision\", result[\"decision\"])\n                span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -3059,10 +3059,10 @@
           "rule": "P-CONSENT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3553,
-          "end": 3566,
+          "start": 3555,
+          "end": 3568,
           "refs": [
-            3562
+            3564
           ],
           "code": "        if result[\"decision\"] in {\"Allow\", \"Alert\", \"Restrict\"} and tool_review.get(\"consent\"):\n            try:\n                reason = await consent.missing(user_token, server_id, tool, cls.data_class, tool_review,\n                                               principal=principal)\n            except Exception as exc:\n                result = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"동의 요청을 확인할 수 없어 실행하지 않았습니다.\",\n                                       error=_root_cause(exc))\n            else:\n                if reason:\n                    result = local_verdict(\"P-CONSENT-001\", \"Block\", reason,\n                                           conditions={\"matched\": [\"tool_reviews.consent\"], \"violated\": [\"user_consents\"]})\n            base_event.update(result)\n            span.set_attribute(\"mcp.decision\", result[\"decision\"])\n            span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -3156,10 +3156,10 @@
           "rule": "P-CONSENT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3553,
-          "end": 3566,
+          "start": 3555,
+          "end": 3568,
           "refs": [
-            3562
+            3564
           ],
           "code": "        if result[\"decision\"] in {\"Allow\", \"Alert\", \"Restrict\"} and tool_review.get(\"consent\"):\n            try:\n                reason = await consent.missing(user_token, server_id, tool, cls.data_class, tool_review,\n                                               principal=principal)\n            except Exception as exc:\n                result = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"동의 요청을 확인할 수 없어 실행하지 않았습니다.\",\n                                       error=_root_cause(exc))\n            else:\n                if reason:\n                    result = local_verdict(\"P-CONSENT-001\", \"Block\", reason,\n                                           conditions={\"matched\": [\"tool_reviews.consent\"], \"violated\": [\"user_consents\"]})\n            base_event.update(result)\n            span.set_attribute(\"mcp.decision\", result[\"decision\"])\n            span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -3398,10 +3398,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3230,
-          "end": 3234,
+          "start": 3232,
+          "end": 3236,
           "refs": [
-            3232
+            3234
           ],
           "code": "        if suspension_error:\n            base_event.update(local_verdict(\n                \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"사용자 중지 상태를 확인할 수 없어 실행하지 않았습니다.\",\n                error=_root_cause(suspension_error)))\n            return await _decision_payload(base_event, laps)"
         },
@@ -3410,10 +3410,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3293,
-          "end": 3299,
+          "start": 3295,
+          "end": 3301,
           "refs": [
-            3297
+            3299
           ],
           "code": "        try:\n            context = await _reserve_call(request_id, user_token, server_id, tool, arguments, cls.data_class, cls.action)\n        except Exception as exc:\n            base_event.update(local_verdict(\n                \"P-CONTROL-FAIL-CLOSED\", \"Block\",\n                \"호출 예약 상태 저장소를 사용할 수 없어 실행하지 않았습니다.\", error=_root_cause(exc)))\n            return await _decision_payload(base_event, laps)"
         },
@@ -3422,10 +3422,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3306,
-          "end": 3323,
+          "start": 3308,
+          "end": 3325,
           "refs": [
-            3311
+            3313
           ],
           "code": "        if replay_key and cls.action in {\"w\", \"x\"}:\n            try:\n                kind, stored = await call_replay.lookup(user_token, replay_fingerprint, replay_key)\n            except Exception:\n                logging.getLogger(__name__).warning(\"replay lookup failed\", exc_info=True)\n                base_event.update(local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\",\n                                                \"이전 요청 결과 저장소를 확인할 수 없어 실행하지 않았습니다.\"))\n                return await _decision_payload(base_event, laps)\n            if kind == \"conflict\":\n                base_event.update(local_verdict(\"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON))\n                return await _decision_payload(base_event, laps)\n            if kind == \"replay\":\n                masked = list(stored[\"masked_types\"] or [])\n                base_event.update(local_verdict(\n                    \"POL-E-22\", \"Allow\", call_replay.REPLAY_REASON, result=stored[\"result\"], replayed=True,\n                    result_evidence={**response_evidence(stored[\"result\"], \"masked\" if masked else \"returned\", masked),\n                                     \"replay_of\": str(stored[\"request_id\"])}))\n                return await _decision_payload(base_event, laps)"
         },
@@ -3434,10 +3434,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3489,
-          "end": 3496,
+          "start": 3491,
+          "end": 3498,
           "refs": [
-            3493
+            3495
           ],
           "code": "        try:\n            result = await _policy(policy_input)\n        except Exception as exc:\n            result = await degraded_verdict(policy_input, exc) or local_verdict(\n                \"P-CONTROL-FAIL-CLOSED\", \"Block\", \"OPA 정책 결정에 실패하여 기본 차단했습니다.\")\n            base_event[\"error\"] = _root_cause(exc)\n        else:\n            await policy_engine_answered()"
         },
@@ -3446,10 +3446,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3553,
-          "end": 3566,
+          "start": 3555,
+          "end": 3568,
           "refs": [
-            3558
+            3560
           ],
           "code": "        if result[\"decision\"] in {\"Allow\", \"Alert\", \"Restrict\"} and tool_review.get(\"consent\"):\n            try:\n                reason = await consent.missing(user_token, server_id, tool, cls.data_class, tool_review,\n                                               principal=principal)\n            except Exception as exc:\n                result = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"동의 요청을 확인할 수 없어 실행하지 않았습니다.\",\n                                       error=_root_cause(exc))\n            else:\n                if reason:\n                    result = local_verdict(\"P-CONSENT-001\", \"Block\", reason,\n                                           conditions={\"matched\": [\"tool_reviews.consent\"], \"violated\": [\"user_consents\"]})\n            base_event.update(result)\n            span.set_attribute(\"mcp.decision\", result[\"decision\"])\n            span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -3458,10 +3458,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3580,
-          "end": 3593,
+          "start": 3582,
+          "end": 3595,
           "refs": [
-            3584
+            3586
           ],
           "code": "        if result[\"decision\"] in {\"Allow\", \"Alert\", \"Restrict\"}:\n            try:\n                state, confirmation_id = await self_confirm.gate(user_token, cls, tool_review, arguments)\n            except Exception as exc:\n                result = local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\", \"본인 확인 상태를 확인할 수 없어 실행하지 않았습니다.\",\n                                       error=_root_cause(exc))\n            else:\n                if state in {\"pending\", \"mismatch\"}:\n                    result = local_verdict(self_confirm.POLICY_ID, \"Block\", self_confirm.REASON[state],\n                                           confirmation_id=confirmation_id, conflicts=[policy_basis])\n            if result[\"decision\"] == \"Block\":\n                base_event.update(result)\n                span.set_attribute(\"mcp.decision\", result[\"decision\"])\n                span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -3470,10 +3470,10 @@
           "rule": "P-CONTROL-FAIL-CLOSED",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3707,
-          "end": 3718,
+          "start": 3709,
+          "end": 3720,
           "refs": [
-            3709
+            3711
           ],
           "code": "            except (DispatchRejected, upstream.CredentialUnavailable) as exc:\n                base_event.update(exc.verdict if isinstance(exc, DispatchRejected) and exc.verdict else local_verdict(\n                    \"P-CONTROL-FAIL-CLOSED\", \"Block\",\n                    \"실행 직전 계약 또는 승인 재검증에 실패하여 도구 호출을 전달하지 않았습니다.\",\n                    upstream_attempted=False, error=str(exc),\n                ))\n                span.record_exception(RuntimeError(_root_cause(exc)))\n                # Record the drift now so the next call is refused up front.\n                try:\n                    await refresh_catalog(server_id)\n                except Exception:\n                    pass"
         },
@@ -3703,10 +3703,10 @@
           "rule": "MCP-OUTPUT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3726,
-          "end": 3736,
+          "start": 3728,
+          "end": 3738,
           "refs": [
-            3729
+            3731
           ],
           "code": "            except ResultRejected as exc:\n                # The call did run upstream; only the answer is withheld.\n                base_event.update(local_verdict(\n                    \"MCP-OUTPUT-001\", \"Block\",\n                    \"upstream 결과가 출력 통제에 걸려 반환하지 않았습니다. 호출 자체는 실행됐습니다.\",\n                    restrictions=base_event.get(\"restrictions\") or {},\n                    exception=base_event.get(\"exception\"),\n                    upstream_executed=True, result=None, error=str(exc),\n                    result_evidence=exc.evidence or {\"disposition\": \"withheld\"},\n                ))\n                span.record_exception(RuntimeError(_root_cause(exc)))"
         },
@@ -3826,10 +3826,10 @@
           "rule": "P-INPUT-FIELD-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3360,
-          "end": 3363,
+          "start": 3362,
+          "end": 3365,
           "refs": [
-            3362
+            3364
           ],
           "code": "        if tool_review.get(\"inputs\") is not None and (outside := sorted(set(arguments) - set(tool_review[\"inputs\"]))):\n            base_event.update(local_verdict(\n                \"P-INPUT-FIELD-001\", \"Block\", f\"승인된 입력 항목 밖의 인자는 보내지 않습니다: {', '.join(outside[:10])}\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4295,10 +4295,10 @@
           "rule": "POL-E-09",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3368,
-          "end": 3376,
+          "start": 3370,
+          "end": 3378,
           "refs": [
-            3370
+            3372
           ],
           "code": "        try:\n            reason = file_scope.check(scope_spec, principal, cls, tool_row, arguments)\n            policy_id = \"POL-E-09\"\n            if not reason:\n                reason = await requester_acl.check(scope_spec, principal, cls, tool_row, arguments)\n                policy_id = \"POL-E-18\"\n        except Exception as exc:\n            reason, policy_id = \"요청 대상의 권한을 확인하지 못해 실행하지 않았습니다.\", \"POL-E-18\"\n            base_event[\"error\"] = _root_cause(exc)"
         },
@@ -4650,10 +4650,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3327,
-          "end": 3330,
+          "start": 3329,
+          "end": 3332,
           "refs": [
-            3329
+            3331
           ],
           "code": "        if len(json.dumps(arguments, ensure_ascii=False).encode()) > MAX_ARGUMENT_BYTES:\n            base_event.update(local_verdict(\n                \"P-INPUT-SCHEMA-001\", \"Block\", f\"도구 인자가 {MAX_ARGUMENT_BYTES // 1024}KB를 넘어 보내지 않았습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4662,10 +4662,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3333,
-          "end": 3336,
+          "start": 3335,
+          "end": 3338,
           "refs": [
-            3335
+            3337
           ],
           "code": "        if any(\"\\x00\" in value for value in _decoded_strings(arguments)):\n            base_event.update(local_verdict(\n                \"P-INPUT-SCHEMA-001\", \"Block\", \"도구 인자에 기록할 수 없는 NUL 문자가 있어 보내지 않았습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4674,10 +4674,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3341,
-          "end": 3345,
+          "start": 3343,
+          "end": 3347,
           "refs": [
-            3344
+            3346
           ],
           "code": "        if tool_row and tool_row.get(\"input_schema\") and tool_row[\"enabled\"]:\n            if not Draft202012Validator(tool_row[\"input_schema\"]).is_valid(arguments):\n                base_event.update(local_verdict(\n                    \"P-INPUT-SCHEMA-001\", \"Block\", \"도구 인자가 승인된 입력 형식과 다릅니다.\"))\n                return await _decision_payload(base_event, laps)"
         },
@@ -4870,10 +4870,10 @@
           "rule": "P-INPUT-FIELD-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3360,
-          "end": 3363,
+          "start": 3362,
+          "end": 3365,
           "refs": [
-            3362
+            3364
           ],
           "code": "        if tool_review.get(\"inputs\") is not None and (outside := sorted(set(arguments) - set(tool_review[\"inputs\"]))):\n            base_event.update(local_verdict(\n                \"P-INPUT-FIELD-001\", \"Block\", f\"승인된 입력 항목 밖의 인자는 보내지 않습니다: {', '.join(outside[:10])}\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4882,10 +4882,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3327,
-          "end": 3330,
+          "start": 3329,
+          "end": 3332,
           "refs": [
-            3329
+            3331
           ],
           "code": "        if len(json.dumps(arguments, ensure_ascii=False).encode()) > MAX_ARGUMENT_BYTES:\n            base_event.update(local_verdict(\n                \"P-INPUT-SCHEMA-001\", \"Block\", f\"도구 인자가 {MAX_ARGUMENT_BYTES // 1024}KB를 넘어 보내지 않았습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4894,10 +4894,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3333,
-          "end": 3336,
+          "start": 3335,
+          "end": 3338,
           "refs": [
-            3335
+            3337
           ],
           "code": "        if any(\"\\x00\" in value for value in _decoded_strings(arguments)):\n            base_event.update(local_verdict(\n                \"P-INPUT-SCHEMA-001\", \"Block\", \"도구 인자에 기록할 수 없는 NUL 문자가 있어 보내지 않았습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -4906,10 +4906,10 @@
           "rule": "P-INPUT-SCHEMA-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3341,
-          "end": 3345,
+          "start": 3343,
+          "end": 3347,
           "refs": [
-            3344
+            3346
           ],
           "code": "        if tool_row and tool_row.get(\"input_schema\") and tool_row[\"enabled\"]:\n            if not Draft202012Validator(tool_row[\"input_schema\"]).is_valid(arguments):\n                base_event.update(local_verdict(\n                    \"P-INPUT-SCHEMA-001\", \"Block\", \"도구 인자가 승인된 입력 형식과 다릅니다.\"))\n                return await _decision_payload(base_event, laps)"
         },
@@ -5005,10 +5005,10 @@
           "rule": "MCP-OUTPUT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3726,
-          "end": 3736,
+          "start": 3728,
+          "end": 3738,
           "refs": [
-            3729
+            3731
           ],
           "code": "            except ResultRejected as exc:\n                # The call did run upstream; only the answer is withheld.\n                base_event.update(local_verdict(\n                    \"MCP-OUTPUT-001\", \"Block\",\n                    \"upstream 결과가 출력 통제에 걸려 반환하지 않았습니다. 호출 자체는 실행됐습니다.\",\n                    restrictions=base_event.get(\"restrictions\") or {},\n                    exception=base_event.get(\"exception\"),\n                    upstream_executed=True, result=None, error=str(exc),\n                    result_evidence=exc.evidence or {\"disposition\": \"withheld\"},\n                ))\n                span.record_exception(RuntimeError(_root_cause(exc)))"
         },
@@ -5017,10 +5017,10 @@
           "rule": "P-VOLUME-002",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3381,
-          "end": 3383,
+          "start": 3383,
+          "end": 3385,
           "refs": [
-            3382
+            3384
           ],
           "code": "        if cls.action == \"r\" and (reason := classify.bulk_read_reason(server_id, tool, arguments, MAX_RESULT_ITEMS)):\n            base_event.update(local_verdict(\"P-VOLUME-002\", \"Block\", reason))\n            return await _decision_payload(base_event, laps)"
         },
@@ -5124,11 +5124,11 @@
           "rule": "POL-E-17",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3388,
-          "end": 3404,
+          "start": 3390,
+          "end": 3406,
           "refs": [
-            3400,
-            3403
+            3402,
+            3405
           ],
           "code": "        if cls.action == \"r\":\n            try:\n                if window_exception := await policy_exceptions.live(user_token, server_id, tool):\n                    window_limit = window_exception[\"limit\"]\n                    base_event[\"policy_exception\"] = {\"id\": window_exception[\"id\"]}\n            except Exception:\n                pass  # an unreadable exception table leaves the reviewed limit in force\n            try:\n                window_used = await volume.used(user_token, server_id, tool, window_minutes)\n            except Exception as exc:\n                window_used = None\n                if volume.fails_closed(cls.data_class):\n                    base_event.update(local_verdict(\"POL-E-17\", \"Block\", volume.UNAVAILABLE, error=_root_cause(exc)))\n                    return await _decision_payload(base_event, laps)\n            if window_used is not None and window_used >= window_limit:\n                base_event.update(local_verdict(\"POL-E-17\", \"Block\", volume.full_reason(window_used, window_limit, window_minutes)))\n                return await _decision_payload(base_event, laps)"
         },
@@ -5137,10 +5137,10 @@
           "rule": "POL-E-17",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3719,
-          "end": 3725,
+          "start": 3721,
+          "end": 3727,
           "refs": [
-            3722
+            3724
           ],
           "code": "            except VolumeRejected as exc:\n                # The call ran upstream; its answer is not handed over, and it adds nothing to the window.\n                base_event.update(local_verdict(\n                    \"POL-E-17\", \"Block\", exc.reason, restrictions=base_event.get(\"restrictions\") or {},\n                    upstream_executed=True, result=None, error=None,\n                    result_evidence=exc.evidence or {\"disposition\": \"withheld\"}))\n                span.record_exception(RuntimeError(_root_cause(exc)))"
         },
@@ -5250,10 +5250,10 @@
           "rule": "MCP-CREDENTIAL-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3279,
-          "end": 3286,
+          "start": 3281,
+          "end": 3288,
           "refs": [
-            3284
+            3286
           ],
           "code": "        if user_credentials.service_for(own_spec) and (await db.fetch_one(\n                \"SELECT 1 FROM mcp_servers WHERE id=%s AND COALESCE(lifecycle,'OPERATING')='OPERATING'\", (server_id,))):\n            if await upstream.missing_connection(own_spec, user_token):\n                label = user_credentials.service_for(own_spec)[\"label\"]\n                base_event.update(local_verdict(\n                    \"MCP-CREDENTIAL-001\", \"Block\",\n                    f\"{label} 계정 연결이 없거나 만료되어 호출하지 않았습니다. MINT 콘솔 『내 연결』에서 {label} 계정을 연결하세요.\"))\n                return await _decision_payload(base_event, laps)"
         },
@@ -5262,11 +5262,11 @@
           "rule": "POL-E-18",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3368,
-          "end": 3376,
+          "start": 3370,
+          "end": 3378,
           "refs": [
-            3373,
-            3375
+            3375,
+            3377
           ],
           "code": "        try:\n            reason = file_scope.check(scope_spec, principal, cls, tool_row, arguments)\n            policy_id = \"POL-E-09\"\n            if not reason:\n                reason = await requester_acl.check(scope_spec, principal, cls, tool_row, arguments)\n                policy_id = \"POL-E-18\"\n        except Exception as exc:\n            reason, policy_id = \"요청 대상의 권한을 확인하지 못해 실행하지 않았습니다.\", \"POL-E-18\"\n            base_event[\"error\"] = _root_cause(exc)"
         },
@@ -5454,10 +5454,10 @@
           "rule": "P-HIGH-IMPACT-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3568,
-          "end": 3576,
+          "start": 3570,
+          "end": 3578,
           "refs": [
-            3572
+            3574
           ],
           "code": "        if (tool_review.get(\"high_impact\") or payload.get(\"impact_scope_sha256\")) and result[\"decision\"] != \"Block\":\n            approved = await db.fetch_one(\"SELECT * FROM approvals WHERE id=%s\", (approval_id,)) if approval_id else None\n            if not (high_impact.bound(approved, payload, tool_review, canonical_hash)\n                    and high_impact.live(approved, datetime.now(UTC))):\n                result = local_verdict(\"P-HIGH-IMPACT-001\", \"Approval\", \"중대 영향 호출은 개별 사람 승인이 필요합니다.\",\n                                       conflicts=[policy_basis])\n                base_event.update(result)\n                span.set_attribute(\"mcp.decision\", result[\"decision\"])\n                span.set_attribute(\"mcp.policy_id\", result[\"policy_id\"])"
         },
@@ -5705,11 +5705,11 @@
           "rule": "POL-E-22",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3306,
-          "end": 3323,
+          "start": 3308,
+          "end": 3325,
           "refs": [
-            3315,
-            3320
+            3317,
+            3322
           ],
           "code": "        if replay_key and cls.action in {\"w\", \"x\"}:\n            try:\n                kind, stored = await call_replay.lookup(user_token, replay_fingerprint, replay_key)\n            except Exception:\n                logging.getLogger(__name__).warning(\"replay lookup failed\", exc_info=True)\n                base_event.update(local_verdict(\"P-CONTROL-FAIL-CLOSED\", \"Block\",\n                                                \"이전 요청 결과 저장소를 확인할 수 없어 실행하지 않았습니다.\"))\n                return await _decision_payload(base_event, laps)\n            if kind == \"conflict\":\n                base_event.update(local_verdict(\"POL-E-22\", \"Block\", call_replay.CONFLICT_REASON))\n                return await _decision_payload(base_event, laps)\n            if kind == \"replay\":\n                masked = list(stored[\"masked_types\"] or [])\n                base_event.update(local_verdict(\n                    \"POL-E-22\", \"Allow\", call_replay.REPLAY_REASON, result=stored[\"result\"], replayed=True,\n                    result_evidence={**response_evidence(stored[\"result\"], \"masked\" if masked else \"returned\", masked),\n                                     \"replay_of\": str(stored[\"request_id\"])}))\n                return await _decision_payload(base_event, laps)"
         },
@@ -7102,10 +7102,10 @@
           "rule": "POL-O-09",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3447,
-          "end": 3451,
+          "start": 3449,
+          "end": 3453,
           "refs": [
-            3449
+            3451
           ],
           "code": "        if contract.get(\"baseline_changes\"):\n            base_event.update(local_verdict(\n                \"POL-O-09\", \"Block\",\n                f\"승인 기준과 달라진 서버입니다({' / '.join(contract.get('baseline_changes'))}). 관리자가 변경 내용을 검토해 승인하기 전에는 이 서버를 사용할 수 없습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },
@@ -7889,10 +7889,10 @@
           "rule": "P-SUSPEND-001",
           "function": "execute_call",
           "file": "full_stack_lab/gateway/app/core.py",
-          "start": 3268,
-          "end": 3271,
+          "start": 3270,
+          "end": 3273,
           "refs": [
-            3270
+            3272
           ],
           "code": "        if principal.get(\"server_suspended\"):\n            base_event.update(local_verdict(\n                \"P-SUSPEND-001\", \"Block\", \"관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.\"))\n            return await _decision_payload(base_event, laps)"
         },

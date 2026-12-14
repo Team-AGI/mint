@@ -143,10 +143,12 @@ def _client_context(ctx: Any, user: dict) -> dict:
 
 async def _approved_tools(role: str, server: str | None = None, principal: str = "",
                           protocol_version: str | None = None) -> list[types.Tool]:
+    from . import db_outage
+    if db_outage.down():
+        return _tool_entries(db_outage.approved_tools(server, principal), server, protocol_version)
     try:
         return await _listed_tools(role, server, principal, protocol_version)
     except Exception as exc:
-        from . import db_outage
         if not db_outage.is_outage(exc):
             raise
         return _tool_entries(db_outage.approved_tools(server, principal), server, protocol_version)

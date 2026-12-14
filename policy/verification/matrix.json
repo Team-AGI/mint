@@ -402,13 +402,13 @@
    "_call_upstream (full_stack_lab/gateway/app/core.py:2634)",
    "_call_upstream (full_stack_lab/gateway/app/core.py:2652)",
    "_call_upstream (full_stack_lab/gateway/app/core.py:2695)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3230)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3293)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3306)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3489)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3553)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3580)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3707)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3232)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3295)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3308)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3491)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3555)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3582)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3709)",
    "call_verdict (full_stack_lab/gateway/app/tool_sunset.py:53)",
    "PAC-04 (full_stack_lab/opa/pac15.rego:147)",
    "PAC-04 (full_stack_lab/opa/pac15.rego:437)"
@@ -489,7 +489,7 @@
   ],
   "runtime_locations": [
    "_upstream_failure (full_stack_lab/gateway/app/core.py:2825)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3726)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3728)",
    "verdict (full_stack_lab/gateway/app/transfer_controls.py:71)",
    "P-UNTRUSTED-CONTENT-001 (full_stack_lab/opa/policy.rego:637)"
   ],
@@ -531,7 +531,7 @@
    "call.rego:297"
   ],
   "runtime_locations": [
-   "execute_call (full_stack_lab/gateway/app/core.py:3360)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3362)",
    "P-DLP-001 (full_stack_lab/opa/policy.rego:504)"
   ],
   "tests": {
@@ -690,7 +690,7 @@
    "call.rego:392"
   ],
   "runtime_locations": [
-   "execute_call (full_stack_lab/gateway/app/core.py:3368)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3370)",
    "PAC-10 (full_stack_lab/opa/pac15.rego:237)",
    "PAC-10 (full_stack_lab/opa/pac15.rego:451)"
   ],
@@ -873,9 +873,9 @@
    "call.rego:315"
   ],
   "runtime_locations": [
-   "execute_call (full_stack_lab/gateway/app/core.py:3327)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3333)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3341)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3329)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3335)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3343)",
    "PAC-10 (full_stack_lab/opa/pac15.rego:237)",
    "PAC-10 (full_stack_lab/opa/pac15.rego:451)"
   ],
@@ -951,10 +951,10 @@
    "call.rego:332"
   ],
   "runtime_locations": [
-   "execute_call (full_stack_lab/gateway/app/core.py:3360)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3327)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3333)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3341)"
+   "execute_call (full_stack_lab/gateway/app/core.py:3362)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3329)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3335)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3343)"
   ],
   "tests": {
    "block": 5,
@@ -994,8 +994,8 @@
   ],
   "runtime_locations": [
    "_upstream_failure (full_stack_lab/gateway/app/core.py:2825)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3726)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3381)"
+   "execute_call (full_stack_lab/gateway/app/core.py:3728)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3383)"
   ],
   "tests": {
    "block": 13,
@@ -1032,8 +1032,8 @@
    "call.rego:526"
   ],
   "runtime_locations": [
-   "execute_call (full_stack_lab/gateway/app/core.py:3388)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3719)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3390)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3721)",
    "POL-E-17 (full_stack_lab/gateway/app/exceptions.py:17)",
    "P-ANOMALY-001 (full_stack_lab/opa/policy.rego:660)",
    "P-VOLUME-001 (full_stack_lab/opa/policy.rego:453)"
@@ -1073,8 +1073,8 @@
    "call.rego:575"
   ],
   "runtime_locations": [
-   "execute_call (full_stack_lab/gateway/app/core.py:3279)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3368)"
+   "execute_call (full_stack_lab/gateway/app/core.py:3281)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3370)"
   ],
   "tests": {
    "block": 7,
@@ -1149,7 +1149,7 @@
   "runtime_locations": [
    "_call_upstream (full_stack_lab/gateway/app/core.py:2574)",
    "_call_upstream (full_stack_lab/gateway/app/core.py:2695)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3568)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3570)",
    "explanation (full_stack_lab/gateway/app/high_impact.py:25)",
    "bound (full_stack_lab/gateway/app/high_impact.py:65)",
    "POL-E-20 (full_stack_lab/gateway/app/self_confirm.py:21)",
@@ -1232,7 +1232,7 @@
   ],
   "runtime_locations": [
    "_call_upstream (full_stack_lab/gateway/app/core.py:2695)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3306)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3308)",
    "P-RATE-003 (full_stack_lab/opa/policy.rego:426)"
   ],
   "tests": {
@@ -1904,7 +1904,7 @@
   "runtime_locations": [
    "_call_upstream (full_stack_lab/gateway/app/core.py:2574)",
    "_call_upstream (full_stack_lab/gateway/app/core.py:2695)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3568)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3570)",
    "explanation (full_stack_lab/gateway/app/high_impact.py:25)",
    "bound (full_stack_lab/gateway/app/high_impact.py:65)",
    "_evaluate (full_stack_lab/gateway/app/scorecard.py:44)",
@@ -2298,7 +2298,7 @@
   "runtime_locations": [
    "POL-O-09 (full_stack_lab/gateway/app/core.py:85)",
    "_call_upstream (full_stack_lab/gateway/app/core.py:2625)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3447)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3449)",
    "_evaluate (full_stack_lab/gateway/app/scorecard.py:44)"
   ],
   "tests": {
@@ -2692,7 +2692,7 @@
   ],
   "runtime_locations": [
    "_call_upstream (full_stack_lab/gateway/app/core.py:2695)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3268)",
+   "execute_call (full_stack_lab/gateway/app/core.py:3270)",
    "_evaluate (full_stack_lab/gateway/app/scorecard.py:44)",
    "MCP-DECOMM-001 (full_stack_lab/opa/policy.rego:331)"
   ],
@@ -3511,7 +3511,7 @@
   ],
   "runtime_locations": [
    "_call_upstream (full_stack_lab/gateway/app/core.py:2695)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3553)"
+   "execute_call (full_stack_lab/gateway/app/core.py:3555)"
   ],
   "tests": {
    "block": 8,
@@ -3554,7 +3554,7 @@
   ],
   "runtime_locations": [
    "_call_upstream (full_stack_lab/gateway/app/core.py:2695)",
-   "execute_call (full_stack_lab/gateway/app/core.py:3553)"
+   "execute_call (full_stack_lab/gateway/app/core.py:3555)"
   ],
   "tests": {
    "block": 11,

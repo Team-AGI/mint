@@ -211,6 +211,12 @@ async def device_enroll(request: DeviceEnrollment, x_endpoint_key: str | None = 
 @router.post("/oauth/device-token")
 async def device_token(x_endpoint_key: str | None = Header(default=None)):
     from .endpoint_plane import REPORT_EXPIRED, authenticate_device, managed_event, managed_failure, managed_policy
+    from . import db_outage
+    if db_outage.down():
+        try:
+            return JSONResponse(db_outage.device_token(x_endpoint_key), headers={"Cache-Control": "no-store"})
+        except PermissionError as refused:
+            return _error("invalid_client", str(refused), 503)
     try:
         device = await authenticate_device(x_endpoint_key, "enforcement")
         row = await db.fetch_one("SELECT token,user_id,status,managed_required FROM principals WHERE token=%s", (device["owner_token"],))
