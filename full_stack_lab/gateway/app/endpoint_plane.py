@@ -503,14 +503,17 @@ async def agents(endpoint=None, q=None, state=None) -> list[dict]:
     by_device = {}
     if rows:
         health = await db.fetch_all(
-            """SELECT DISTINCT ON (endpoint_id,details->>'sensor',details->>'cause')
+            """SELECT * FROM (
+               SELECT DISTINCT ON (endpoint_id,details->>'sensor',details->>'cause')
                       endpoint_id,id,observed_at,details
                  FROM endpoint_os_events WHERE kind='watch-health' AND endpoint_id=ANY(%s)
                   AND details->>'sensor' IN ('kernel_watch','windows_watch')
                   AND details->>'cause' IN ('ringbuf_drop','watcher_stall','etw_lost','scan_fallback')
                   AND details->>'state' IN ('degraded','recovered')
                 ORDER BY endpoint_id,details->>'sensor',details->>'cause',observed_at DESC,
-                         (details->>'state'='recovered') DESC,id DESC""", ([r["endpoint_id"] for r in rows],))
+                         (details->>'state'='recovered') DESC,id DESC
+               ) AS latest
+               ORDER BY observed_at DESC, (details->>'sensor_state'='ok') DESC NULLS LAST, id DESC""", ([r["endpoint_id"] for r in rows],))
         for event in health:
             by_device.setdefault(event["endpoint_id"], []).append(event)
     result = []

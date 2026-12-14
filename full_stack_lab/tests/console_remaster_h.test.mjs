@@ -162,6 +162,10 @@ test("monitor health separates record loss, enforcement and recovery", () => {
   assert.equal(osEventKind(event), "감시 복구");
   assert.equal(osEventTone(event), "allow");
   assert.equal(Object.fromEntries(watchDetails(event.details))["구간 손실"], 0);
+  Object.assign(event.details, {sensor_state: "degraded", open_causes: "scan_fallback"});
+  assert.equal(osEventKind(event), "감시 일부 복구");
+  assert.equal(osEventTone(event), "alert");
+  assert.equal(Object.fromEntries(watchDetails(event.details))["다른 미복구 원인"], "주기 검사로 전환");
   for (const mode of ["simple", "isolated"]) assert.doesNotMatch(translate(modeCoverage(mode)), HANGUL);
 });
 

@@ -16,15 +16,34 @@ export const reportState = (agent, now = Date.now()) => {
   return gap <= freshLimit(agent) ? "fresh" : gap <= DAY ? "delayed" : "stale";
 };
 
+// The API orders by observation time, with a full recovery first for a
+// simultaneous recovery of multiple causes. Older sensors report per cause.
+export function currentHealth(agent) {
+  const latest = new Map();
+  return (agent.watch_health || []).filter(({details: d}) => {
+    if (!d) return false;
+    if (!latest.has(d.sensor)) {
+      latest.set(d.sensor, d);
+      return true;
+    }
+    const head = latest.get(d.sensor);
+    if (head.sensor_state === "ok") return false;
+    if (head.sensor_state !== "degraded") return true;
+    return d.state === "degraded" && String(head.open_causes || "").split(",").includes(d.cause);
+  });
+}
+
+const impaired = (d) => d?.sensor_state === "degraded" || d?.state === "degraded";
+
 // Health updates are expected at most once a minute during loss. Never
 // turn a missing recovery into a silent success, or invent a report alert.
 export function watchStale(event, now = Date.now()) {
-  return event.details?.state === "degraded" && age(event.details.until || event.observed_at, now) > REPORT_LIMIT_MS;
+  return impaired(event.details) && age(event.details.until || event.observed_at, now) > REPORT_LIMIT_MS;
 }
 
 export function monitorBadges(agent, now = Date.now(), includeHealth = true) {
   const result = [];
-  const open = (agent.watch_health || []).filter((event) => event.details?.state === "degraded");
+  const open = currentHealth(agent).filter((event) => impaired(event.details));
   if (includeHealth && open.length)
     result.push(["alert", open.some((event) => watchStale(event, now)) ? "감시 이상 · 갱신 지연" : "감시 이상"]);
   if ((agent.enforcement_checks?.kernel_watch ?? agent.device?.checks?.kernel_watch) === false)

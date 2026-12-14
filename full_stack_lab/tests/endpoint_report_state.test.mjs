@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reportState, isSilent, monitorBadges, watchStale } from "../gateway/app/agent_static/screens.mjs";
+import { reportState, isSilent, currentHealth, monitorBadges, watchStale } from "../gateway/app/agent_static/screens.mjs";
 
 const now = Date.parse("2026-12-02T10:00:00Z");
 const at = (secondsAgo) => new Date(now - secondsAgo * 1000).toISOString();
@@ -38,4 +38,19 @@ test("unconfirmed recovery, failed check and open alert remain distinct", () => 
   assert.equal(watchStale(event, now), false);
   assert.deepEqual(monitorBadges(pc, now), monitorBadges(pc, now, false));
   assert.deepEqual(monitorBadges(managed(300), now), []);
+});
+
+test("a partial recovery keeps the sensor impaired until the full recovery", () => {
+  const event = (sensor_state, cause) => ({details: {sensor: "kernel_watch", cause, sensor_state,
+    state: "recovered", until: at(10)}});
+  const partial = event("degraded", "watcher_stall");
+  partial.details.open_causes = "ringbuf_drop";
+  const pc = {watch_health: [partial]};
+  assert.deepEqual(monitorBadges(pc, now), [["alert", "감시 이상"]]);
+  const full = event("ok", "ringbuf_drop");
+  pc.watch_health.unshift(full);
+  assert.deepEqual(currentHealth(pc), [full]);
+  assert.deepEqual(monitorBadges(pc, now), []);
+  pc.watch_health.push({details: {sensor: "windows_watch", state: "degraded", until: at(20)}});
+  assert.deepEqual(monitorBadges(pc, now), [["alert", "감시 이상"]]);
 });

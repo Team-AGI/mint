@@ -1,4 +1,7 @@
 export const EN = {
+  "감시 일부 복구": "Monitoring partially restored",
+  "다른 미복구 원인": "Other unresolved causes",
+  "복구 원인 집행 상태": "Enforcement for resolved cause",
   "장치 등록 충돌 · 기존 등록 유지": "Registration conflict \u00b7 Existing registration retained",
   "감시 이상 · 갱신 지연": "Monitoring impaired \u00b7 Update overdue",
   "감시 점검 실패": "Monitor check failed",

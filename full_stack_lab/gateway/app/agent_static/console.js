@@ -4,7 +4,7 @@ import { mergeRows, harnessLabel, DECISIONS, EVIDENCE,
   msText, pctText, LATENCY_STAGE, timingRows, privacyText,
   originLabel, denialClass, provenanceView, countView, pager, denialCount,
   splitConnections, reliesTone, connectionPast, feedStale as analysisStale } from "./console-state.mjs";
-import { scanSummary, intakeLights, shadowGroups, shadowPcs, seriesRows, impactRows, serverOrder, daysLeft, blockRate, caseDone, caseDue, reportState, seenAt, monitorBadges, watchStale, endpointCards, endpointRows, filterEndpoints, userCards, topBlocked, peopleStats, userRows } from "./screens.mjs";
+import { scanSummary, intakeLights, shadowGroups, shadowPcs, seriesRows, impactRows, serverOrder, daysLeft, blockRate, caseDone, caseDue, reportState, seenAt, currentHealth, monitorBadges, watchStale, endpointCards, endpointRows, filterEndpoints, userCards, topBlocked, peopleStats, userRows } from "./screens.mjs";
 import * as charts from "./charts.mjs";
 import * as motion from "./motion.mjs";
 import { inboxRoute, inboxActions, loadInbox, alertCallsHref, waitText } from "./inbox.mjs";
@@ -2204,7 +2204,7 @@ function checksChip(checks) {
 }
 const MCP_TRANSPORT = { stdio: "stdio", "streamable-http": "Streamable HTTP", sse: "SSE", "llm-api": "모델 API 원격 MCP" };
 function osEventTone(e) {
-  if (e.kind === "watch-health") return e.details?.state === "recovered" ? "allow" : "alert";
+  if (e.kind === "watch-health") return e.details?.state === "recovered" && e.details.sensor_state !== "degraded" ? "allow" : "alert";
   if (e.kind !== "mcp-intercepted") return "block";
   return e.details?.action === "block_failed" ? "block" : "outline";
 }
@@ -2214,7 +2214,10 @@ function osEventResult(action) {
   return "활동을 관측했습니다. 이 기록만으로 게이트웨이 경유 여부를 판단할 수 없습니다.";
 }
 function osEventKind(e) {
-  if (e.kind === "watch-health") return e.details?.state === "recovered" ? "감시 복구" : "감시 이상";
+  if (e.kind === "watch-health") {
+    if (e.details?.state !== "recovered") return "감시 이상";
+    return e.details.sensor_state === "degraded" ? "감시 일부 복구" : "감시 복구";
+  }
   if (e.kind === "mcp-intercepted") {
     if (e.details?.action === "block_failed") return "MCP 차단 요청 실패";
     if (e.details?.action === "blocked") return "MCP 종료 요청 수락";
@@ -2241,7 +2244,10 @@ function watchDetails(d, stale = false) {
   const count = (v) => Number.isSafeInteger(v) && v >= 0 ? v : "—";
   const time = (v) => v && Number.isFinite(Date.parse(v)) ? when(v, { seconds: true }) : "—";
   return [["센서", d.sensor === "kernel_watch" ? "Linux" : d.sensor === "windows_watch" ? "Windows" : "—"],
-    ["원인", watchCause(d)], [stale ? "마지막 집행 상태" : "집행 상태", watchEnforcement(d)], ["구간 손실", count(d.dropped)],
+    ["원인", watchCause(d)],
+    ...(d.open_causes ? [["다른 미복구 원인", String(d.open_causes).split(",").map((cause) => watchCause({cause})).join(" · ")]] : []),
+    [stale ? "마지막 집행 상태" : d.sensor_state === "degraded" && d.state === "recovered" ? "복구 원인 집행 상태" : "집행 상태", watchEnforcement(d)],
+    ["구간 손실", count(d.dropped)],
     ["기동 후 누적 손실", count(d.dropped_total)], ["시작", time(d.since)], ["최근 관측", time(d.until)],
     ["마지막 정상", time(d.last_ok_at)]];
 }
@@ -2533,7 +2539,7 @@ async function showEndpoint(id) {
     { key: "checks", label: "통제 점검", body: html`<div class="stack">${quarantineNotice(r, events)}
       ${r.detail?.registration_conflict && r.managed_state === "pending" ? html`<div role="status">${chip("alert", "장치 등록 충돌 · 기존 등록 유지")}</div>` : ""}
       ${monitorBadges(r, Date.now(), false).map((item) => chip(...item))}
-      ${(r.watch_health || []).map((entry) => {
+      ${currentHealth(r).map((entry) => {
         const event = { ...entry, kind: "watch-health" }, stale = watchStale(entry);
         return html`<div class="stack">${chip(osEventTone(event), stale ? "감시 이상 · 갱신 지연" : osEventKind(event))}
           ${kv(watchDetails(entry.details, stale))}</div>`;
