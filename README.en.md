@@ -26,36 +26,13 @@ MINT supports the Claude Code, Codex, GitHub Copilot, OpenCode, Cursor and Grok 
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    Employee["Employee and AI client"] --> Kit["MINT kit on employee PC"]
-    Employee -->|Requests and call history| HTTPS
-    Admin["Administrator"] -->|Review and operations| HTTPS
-    Kit -->|MCP calls and device status| HTTPS
+<p align="center">
+  <img src="assets/architecture.png" alt="MINT architecture: the AI agent and kit on employee PCs, MCP intake and approval, the call path through the MCP gateway, records and monitoring, external services" width="100%">
+</p>
 
-    subgraph MINT["MINT Standalone · Docker Compose"]
-        HTTPS["Caddy · HTTPS entry point"]
-        Console["Web console · sign-in · device API"]
-        Gateway["MCP gateway · pre- and post-call enforcement"]
-        Intake["Intake checks · supply-chain worker"]
-        Policy["OPA · execution policy"]
-        Privacy["Presidio · personal data inspection"]
-        Store["PostgreSQL · approvals · audit records"]
-
-        HTTPS --> Console
-        HTTPS --> Gateway
-        Console -->|Requests and approval records| Store
-        Intake <-->|Pending requests and findings| Store
-        Console -->|Apply approval| Gateway
-        Gateway -->|Execution decision| Policy
-        Gateway --> Privacy
-        Gateway --> Store
-    end
-
-    Gateway -->|Allowed remote call| Remote["Remote MCP server"]
-    Gateway -.->|Managed execution request| Kit
-    Kit -->|Approved local execution| Local["Local MCP server"]
-```
+- **MCP intake and approval**: request → automated review → approval → policy rollout → lifecycle. Approved policy and state reach the endpoint kit on employee PCs.
+- **Call path and MCP gateway**: an AI agent's request passes device authentication, approval check, policy decision and tool contract comparison before it reaches the remote MCP server; the response passes personal data masking, secret scanning and decision recording on the way back. Model requests go only to allowed destinations.
+- **Records and monitoring**: audit records, call traces, PC state and quarantine, and operational alerts, sent on to SIEM and alert recipients.
 
 Administrator approval connects the gateway's registration and policy state to the employee PC's allowlist. Operators can merge their own rules with the shipped policy or replace the execution policy. See [Organization execution policy](policy/ORGANIZATION.md) for validation and rollout.
 
@@ -84,13 +61,16 @@ For a remote MCP server, MINT collects the tools it offers and its terms of use.
 | Supply chain scan | Syft (components), Trivy (vulnerabilities), Semgrep (code patterns), Gitleaks (secrets) |
 | Package reputation and malware check | GuardDog malware detection, OSV malicious package records, deps.dev reputation (first release, deprecation, attestations, OpenSSF Scorecard) |
 | Supplier reputation | Checks the official MCP registry listing and publisher, the TLS certificate, the domain registration date and the GitHub publisher, and rates the supplier high, medium, low or unknown |
+| Risk per tool | For each tool: action (read, write, delete/send/execute), risk level, findings (model instructions in the tool description, command, file path and credential arguments, external transfer, deletion, personal data) and the policy numbers. For MCP servers taken as source, the tools declared in the code are read at scan time without running it |
 | Onboarding checklist | Shows, for each organization policy that applies to the request, whether it is met, needs review or is not met |
 
 With provisional approval on, a request that passes every check opens before an administrator approves it, and the administrator reviews it afterwards. For a remote MCP, the requested read tools open for the requester alone when the supplier reputation is high, the tool descriptions have no findings, the data class is public or internal and the risk tier is medium or lower. For a source or package MCP, the source is approved when the scans found nothing High or above, no known malicious package and a high package reputation. Provisional approval closes after three days unless an administrator approves it formally or withdraws it first.
 
 ### 2. Approval and deployment
 
-In intake review, the administrator checks the scan results and approves or rejects the request once. Approval triggers registration and delivery to employee PCs and allows the server's tools by default. Administrators can then block individual tools and manage the audience and expiry. When a department is the audience, joiners, leavers and suspended accounts are reflected automatically.
+In intake review, the administrator checks the scan results and the risk of each tool, and approves or rejects the request once. Approval triggers registration and delivery to employee PCs and allows the server's tools by default. Administrators can then block individual tools and manage the audience (all employees, organizations, named employees) and expiry.
+
+Users are managed by organization. When an organization is the audience, people who join it can use the server at once; people who move to another organization are refused from their next call, and the sessions and call approvals they held through the old organization are revoked. An organization's use of a given MCP server can be suspended and resumed in one step, separately from personal suspensions.
 
 Approved MCP servers reach the managed settings of Claude Code and Codex CLI through the MINT kit installed on employee PCs.
 The kit configures the AI client connection, and the gateway holds the credentials needed to use remote MCP servers.
@@ -189,7 +169,7 @@ For options such as a domain name or a public certificate, see [Gateway installa
 1. Register the root certificate `deploy/ca/root.crt` on the administrator PC. Before registering it, obtain the fingerprint in `deploy/ca/root.sha256` through a separate channel and check that it matches.
 2. Open `https://<internal IPv4>/` in a browser and sign in as `root`.
 3. The initial password is in `deploy/initial-admin-password`. Change it right after signing in, from Change password at the top of the console.
-4. In User, add the administrator accounts that will share approvals and the employee accounts.
+4. Create organizations under People & endpoints › Organization, then invite employees from User › Invite user with their organization. root invites the administrators who share approvals by choosing the administrator role.
 
 ### 3. Connect employee PCs
 
@@ -216,13 +196,14 @@ Administrators handle most operations in the web console. The console menu is gr
 | Search calls, review alerts, export audit evidence and OCSF events | Record › Calls & audit |
 | Review and approve onboarding requests, review provisional approvals | MCP › Intake review |
 | Per-server audience and tools, policy checklist, definition change review, emergency stop, termination and disposal | MCP › MCP servers |
-| Add accounts, suspend use, set gateway-only use without the kit | People & endpoints › User |
+| Invite accounts, change organization, suspend use, set gateway-only use without the kit | People & endpoints › User |
+| Add and rename organizations, move members in bulk, suspend an organization's use of an MCP server | People & endpoints › Organization |
 | Activate or isolate employee PCs and check their status | People & endpoints › Endpoint |
 | Policy content, rationale and code, coverage, exceptions, adjustable values | Control › Policy |
 | Unregistered MCP, built-in features and connectors, stored credentials | Control › Connection control |
 | Enforcement mode, provisional approval, alert recipients, retention, system status, SSO | Manage › Settings |
 
-Employees use My MCP for requests and usage consent, My calls for their own call records, and PC connection setup for installers.
+Employees use My MCP for the MCP servers they can use, requests and usage consent, My calls for their own call records, and PC connection setup for installers. A suspension on their organization or on them is shown in My MCP.
 
 Gateway status, backup and restore, upgrades and the LiteLLM integration are handled with `deploy/mint.sh` on the gateway host.
 If the console is unreachable, run `./mint.sh status` and `./mint.sh logs gateway` in `deploy/`, and reset the administrator password with `./mint.sh set-password root`.
