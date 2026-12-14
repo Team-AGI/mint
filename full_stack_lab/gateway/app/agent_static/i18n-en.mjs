@@ -1,4 +1,9 @@
 export const EN = {
+  "신규 PC 등록 제한 중": "New PC registration restricted",
+  "전체 조직 · Windows/Linux": "All organizations · Windows/Linux",
+  "현재 계정으로 신규 등록 허용": "Allow new registrations with the current account",
+  "신규 PC 등록 제한 해제": "New PC registration restriction lifted",
+  "신규 PC 등록 허용됨": "New PC registration allowed",
   "소속 조직 이용 중지": "Suspended for your organization",
   "현재 조직": "Current organization",
   "권한 반영 대기": "Permission update pending",

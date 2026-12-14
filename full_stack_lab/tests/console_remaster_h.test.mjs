@@ -178,3 +178,18 @@ test("only reported protections appear and the OS determines the sensor label", 
   assert.equal(show("macos", {}), "—");
   for (const os of ["Windows", "Linux"]) assert.doesNotMatch(translate(show(os)), HANGUL);
 });
+
+test("registration migration appears only for an explicit legacy restriction", () => {
+  const body = source.slice(source.indexOf("function registrationNotice("), source.indexOf("const endpointActivatable"));
+  const html = (strings, ...args) => String.raw({ raw: strings }, ...args);
+  const view = new Function("html", "chip", body + "\nreturn registrationNotice;")(html, (_, label) => label);
+  for (const inv of [{}, {registration_restricted: false}, {registration_restricted: "true"}]) {
+    assert.equal(view(inv), "");
+  }
+  const notice = view({registration_restricted: true});
+  assert.equal(notice.match(/<button /g).length, 1);
+  for (const label of ["신규 PC 등록 제한 중", "전체 조직 · Windows/Linux", "현재 계정으로 신규 등록 허용"]) {
+    assert.ok(notice.includes(label));
+    assert.doesNotMatch(translate(label), HANGUL);
+  }
+});
