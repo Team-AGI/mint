@@ -944,8 +944,12 @@ async def register_server(request: dict, actor: str) -> dict:
     if evidence.get("provisional"):
         spec["provisional"] = {key: evidence["provisional"][key] for key in ("basis", "executed_by", "valid_until")
                                if key in evidence["provisional"]}
-    if evidence.get("audience_departments"):
-        spec["allowed_departments"] = sorted(evidence["audience_departments"])
+    if evidence.get("audience_org_ids") or evidence.get("audience_departments"):
+        # An approval for organisation units holds their ids; names are for display. Earlier approvals named
+        # departments only: the refresh below maps them to the units migrated from those names.
+        spec["allowed_departments"] = sorted(evidence.get("audience_departments") or [])
+        if evidence.get("audience_org_ids"):
+            spec["allowed_org_ids"] = sorted(evidence["audience_org_ids"])
     if local:
         spec.update(local=local, deployment="local")
     contract = {"package": f"{package}@{version}", "server_name": found["advertised_name"],
@@ -1392,18 +1396,42 @@ async def set_tool_window_volume(server_id: str, tool: str, limit: int | None, m
     return {"server_id": server_id, "tool": tool, "window_document_limit": limit, "window_minutes": minutes}
 
 
-async def refresh_department_audiences() -> list[str]:
-    """Servers approved for departments follow the departments' current members (joiners, leavers, suspensions)."""
+async def _write_org_audience(server_id: str, org_ids: list[str] | None) -> None:
+    """The database copy of a server's organisation audience, read by the final dispatch check and local runs."""
+    async with db.transaction() as connection:
+        await connection.execute("DELETE FROM server_org_audiences WHERE server_id=%s", (server_id,))
+        for org_id in org_ids or []:
+            await connection.execute(
+                "INSERT INTO server_org_audiences(server_id, org_unit_id) VALUES (%s, %s::uuid) ON CONFLICT DO NOTHING",
+                (server_id, org_id))
+
+
+async def refresh_department_audiences(server_ids: list[str] | None = None) -> list[str]:
+    """Servers approved for organisation units follow the units' current members (joiners, leavers, suspensions,
+    renamed units). Called after every membership change and periodically; the database copy keeps the final
+    dispatch check exact even before this has run."""
+    from . import org_units
     changed = []
     async with REGISTER_LOCK:
         doc = registry.runtime()
         for server_id, spec in doc["servers"].items():
-            if not spec.get("allowed_departments"):
+            if server_ids is not None and server_id not in server_ids:
                 continue
-            tokens, _ = await review.department_principals(spec["allowed_departments"])
-            if tokens != spec.get("allowed_principals"):
-                spec["allowed_principals"] = tokens
+            if not spec.get("allowed_org_ids") and not spec.get("allowed_departments"):
+                continue
+            try:
+                units = await org_units.resolve(spec.get("allowed_org_ids") or [],
+                                                [] if spec.get("allowed_org_ids") else spec.get("allowed_departments") or [])
+            except ValueError:
+                units = [{"id": i, "name": n} for i, n in zip(spec.get("allowed_org_ids") or [], spec.get("allowed_departments") or [])
+                         if i]  # a unit retired since: keep what was approved, nobody new gets in
+            ids = sorted(u["id"] for u in units)
+            names = sorted(u["name"] for u in units)
+            tokens = await org_units.members_of(ids)
+            if (tokens, ids, names) != (spec.get("allowed_principals"), spec.get("allowed_org_ids"), spec.get("allowed_departments")):
+                spec.update(allowed_principals=tokens, allowed_org_ids=ids, allowed_departments=names)
                 changed.append(server_id)
+            await _write_org_audience(server_id, ids)
         if changed:
             registry.save_runtime(doc)
             await registry.sync()
@@ -1411,16 +1439,17 @@ async def refresh_department_audiences() -> list[str]:
 
 
 async def update_server_audience(server_id: str, audience: str, users: list[str], actor: str,
-                                 departments: list[str] | None = None) -> dict:
+                                 departments: list[str] | None = None, org_ids: list[str] | None = None) -> dict:
     """Widen or narrow who may use an approved server. The reviewed tools, actions and argument
     constraints stay as approved; only the people change. Narrowing takes effect on the next call."""
+    from . import org_units
     async with REGISTER_LOCK:
         doc = registry.runtime()
         spec = doc["servers"].get(server_id)
         if not spec or not spec.get("intake_id"):
             raise LookupError(server_id)
         intake = await db.fetch_one("SELECT submitted_by FROM mcp_intake_requests WHERE id=%s::uuid", (spec["intake_id"],))
-        named = None
+        units = None
         if audience == "all":
             principals = [registry.ALL_PRINCIPALS]
         elif audience == "requester":
@@ -1428,10 +1457,8 @@ async def update_server_audience(server_id: str, audience: str, users: list[str]
                 raise ValueError("도입 신청자를 확인할 수 없습니다.")
             principals = [intake["submitted_by"]]
         elif audience == "departments":
-            principals, missing = await review.department_principals(departments or [])
-            if missing:
-                raise ValueError(f"활성 직원이 없는 부서: {', '.join(missing)}")
-            named = sorted({d.strip() for d in departments})
+            units = await org_units.resolve(org_ids, departments)
+            principals = await org_units.members_of([u["id"] for u in units])
         else:
             wanted = sorted({u.strip() for u in users if u.strip()})
             rows = await db.fetch_all("SELECT token, user_id FROM principals WHERE status='active' AND user_id=ANY(%s::text[])",
@@ -1442,20 +1469,23 @@ async def update_server_audience(server_id: str, audience: str, users: list[str]
             principals = sorted(r["token"] for r in rows)
         previous = spec.get("allowed_principals")
         at = datetime.now(UTC).isoformat(timespec="seconds")
+        org_scope = {"org_ids": [u["id"] for u in units], "departments": [u["name"] for u in units]} if units else {}
         await review.record_event("server-audience", "approved", "server", server_id, actor,
                                   applicant=intake["submitted_by"] if intake else None,
-                                  scope={"audience": audience, "principals": principals, "previous": previous,
-                                         **({"departments": named} if named else {})})
+                                  scope={"audience": audience, "principals": principals, "previous": previous, **org_scope})
         spec["allowed_principals"] = principals
-        if named:
-            spec["allowed_departments"] = named
+        if units:
+            spec["allowed_departments"] = [u["name"] for u in units]
+            spec["allowed_org_ids"] = sorted(u["id"] for u in units)
         else:
             spec.pop("allowed_departments", None)
+            spec.pop("allowed_org_ids", None)
+        await _write_org_audience(server_id, spec.get("allowed_org_ids"))
         doc["history"].append({"type": "audience-changed", "server_id": server_id, "actor": actor, "at": at,
                                "principals": principals, "previous": previous})
         registry.save_runtime(doc)
         await registry.sync()
-    return {"server_id": server_id, "audience": audience, "principals": principals, **({"departments": named} if named else {})}
+    return {"server_id": server_id, "audience": audience, "principals": principals, **org_scope}
 
 
 async def review_server_residency(server_id: str, location: dict, actor: str) -> dict:
@@ -2436,6 +2466,12 @@ async def _call_upstream(server_id: str, tool: str, arguments: dict, approval_id
                 elif refused == "user-suspended":
                     problem, blocked_verdict = "Use suspended before dispatch", local_verdict(
                         "P-SUSPEND-001", "Block", "관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다.")
+                elif refused == "org-suspended":
+                    problem, blocked_verdict = "Organisation use suspended before dispatch", local_verdict(
+                        "P-SUSPEND-002", "Block", "관리자가 소속 조직의 이 서버 이용을 중지했습니다. 재개되면 다시 사용할 수 있습니다.")
+                elif refused == "org-audience":
+                    problem, blocked_verdict = "Organisation changed before dispatch", local_verdict(
+                        "MCP-REGISTRY-003", "Block", "이 서비스는 다른 조직에 승인되었습니다. 소속 조직을 확인하세요.")
                 elif refused == "contract":
                     problem, blocked_verdict = "Tool restricted before dispatch", local_verdict(
                         "MCP-CATALOG-001", "Block", "요청한 도구의 승인 계약을 확인할 수 없습니다.")
@@ -2890,8 +2926,13 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
         # An administrator's stop and a live automatic stop share the same state row.
         principal = (None if suspension_error else await db.fetch_one(
             """SELECT p.*, EXISTS (SELECT 1 FROM user_server_suspensions u WHERE u.user_token=p.token
-                                    AND u.server_id=%s AND u.resumed_at IS NULL) AS server_suspended
-                 FROM principals p WHERE p.token=%s""", (server_id, user_token)))
+                                    AND u.server_id=%s AND u.resumed_at IS NULL) AS server_suspended,
+                      EXISTS (SELECT 1 FROM org_server_suspensions o WHERE o.org_unit_id=p.org_unit_id
+                                    AND o.server_id=%s AND o.resumed_at IS NULL) AS org_suspended,
+                      (NOT EXISTS (SELECT 1 FROM server_org_audiences g WHERE g.server_id=%s)
+                       OR EXISTS (SELECT 1 FROM server_org_audiences g WHERE g.server_id=%s
+                                    AND g.org_unit_id=p.org_unit_id)) AS org_permitted
+                 FROM principals p WHERE p.token=%s""", (server_id, server_id, server_id, server_id, user_token)))
         role = principal["role"] if principal else "unknown"
         for key, value in (("mcp.server", server_id), ("mcp.tool", tool), ("mcp.role", role),
                            ("mcp.data_class", cls.data_class), ("mcp.action", cls.action)):
@@ -2934,7 +2975,13 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
             base_event.update(local_verdict("ENDPOINT-MANAGED-001", "Block", failure))
             return await _decision_payload(base_event, laps)
         allowed = registry.allowed_principals(server_id)
-        if not registry.permits(allowed, user_token):
+        # An approval for organisation units is decided by the person's current unit (database), not by the
+        # registry's member list, which follows a move only once it has been refreshed.
+        org_audience = bool((registry.server(server_id) or {}).get("allowed_org_ids"))
+        if org_audience and not principal.get("org_permitted"):
+            base_event.update(local_verdict("MCP-REGISTRY-003", "Block", "이 서비스는 다른 조직에 승인되었습니다. 소속 조직을 확인하세요."))
+            return await _decision_payload(base_event, laps)
+        if not org_audience and not registry.permits(allowed, user_token):
             base_event.update(local_verdict("MCP-REGISTRY-003", "Block",
                 "이 서비스의 도입 승인 사용 주체에 포함되지 않습니다." if allowed else
                 "도입 신청·승인 기록이 없는 직접 등록입니다. 도입 신청으로 다시 등록해야 실행합니다."))
@@ -2947,6 +2994,10 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
         if principal.get("server_suspended"):
             base_event.update(local_verdict(
                 "P-SUSPEND-001", "Block", "관리자가 이 사용자의 이 서버 이용을 중지했습니다. 계정은 그대로이며 재개되면 다시 사용할 수 있습니다."))
+            return await _decision_payload(base_event, laps)
+        if principal.get("org_suspended"):
+            base_event.update(local_verdict(
+                "P-SUSPEND-002", "Block", "관리자가 소속 조직의 이 서버 이용을 중지했습니다. 재개되면 다시 사용할 수 있습니다."))
             return await _decision_payload(base_event, laps)
         # A service that must see the employee's own account (GitHub) is not called with someone else's
         # credential or none at all. A server already in termination keeps MCP-DECOMM-001 as its reason.

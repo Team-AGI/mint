@@ -1,7 +1,9 @@
 """POL-E-18 through core.execute_call: a shared server account opens an internal document only for a requester who may."""
 from __future__ import annotations
 
+
 import os
+import uuid
 from unittest.mock import patch
 
 import httpx
@@ -30,6 +32,9 @@ async def main() -> int:
     lab.add("wiki-named", {"deployment": "provider", "allowed_principals": ["emp-a"], "server_held_credentials": [{"id": "k"}]},
             {"read_doc": "r"}, {"read_doc": DOC_SCHEMA})
     lab.add("wiki-open", {"deployment": "provider", "allowed_principals": ["*"], "server_held_credentials": [{"id": "k"}]},
+            {"read_doc": "r"}, {"read_doc": DOC_SCHEMA})
+    lab.add("wiki-org", {"deployment": "provider", "allowed_principals": ["emp-a"], "allowed_org_ids": [str(uuid.uuid4())],
+                         "allowed_departments": ["lab-unit"], "server_held_credentials": [{"id": "k"}]},
             {"read_doc": "r"}, {"read_doc": DOC_SCHEMA})
     levels = {("emp-a@lab.test", "mint/payment-service"): "read", ("emp-b@lab.test", "mint/payment-service"): "none",
               ("emp-c@lab.test", "mint/payment-service"): "write", ("emp-a@lab.test", "mint/infra-secrets"): None}
@@ -81,6 +86,8 @@ async def main() -> int:
         await allowed("reviewer-named requester opens a shared-account document", "emp-a", "wiki-named", "read_doc", {"doc_id": "d1"})
         await refused("shared-account document without an id", "emp-a", "wiki-named", "read_doc", {"q": "x"}, "대상 문서를 지정")
         await refused("audience open to everyone proves no individual permission", "emp-a", "wiki-open", "read_doc",
+                      {"doc_id": "d1"}, "확인하지 못해")
+        await refused("membership of an approved organisation unit proves no individual permission", "emp-a", "wiki-org", "read_doc",
                       {"doc_id": "d1"}, "확인하지 못해")
 
     # The lookup itself, against a double of the Git service's permission endpoint.

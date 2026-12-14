@@ -29,7 +29,7 @@ from starlette.background import BackgroundTask
 from pydantic import Field, field_validator
 from psycopg.types.json import Jsonb
 
-from . import artifact_provenance, connections, consent, db, idp, oidc, provenance, registry, review, upstream, user_credentials
+from . import artifact_provenance, connections, consent, db, idp, oidc, org_units, provenance, registry, review, upstream, user_credentials
 from . import alert_store, intake_proposal, local_jobs, provisional, residency, risk_tier, sbom_impact, self_confirm, supplier_assurance, supplier_reputation
 from .release import build_info
 from .system_metrics import SystemMetrics
@@ -71,11 +71,20 @@ async def bootstrap_field_accounts() -> None:
     # Keep the fixture in its own volume to avoid affecting field data.
     await db.execute("UPDATE principals SET status='disabled' WHERE email LIKE '%@mint.local'")
     # A second approver is a real administrator invited by root; no extra default administrators are created.
-    # Earlier installs created admin1~3: those nobody ever signed in with (password still the name) are removed.
-    await db.execute(
-        """UPDATE principals SET status='deleted', status_changed_by='install', status_changed_at=now()
-           WHERE token = ANY(%s) AND status <> 'deleted' AND password_hash = crypt(token, password_hash)""",
+    # Earlier installs created admin1~3 (token, login and name all the account name). Those still exactly as created
+    # (password the name) and never used (no recorded action, no call, no session) are removed and signed out.
+    unused = await db.fetch_all(
+        """SELECT token, user_id FROM principals p
+            WHERE token = ANY(%s) AND status <> 'deleted' AND user_id = token AND email = token AND display_name = token
+              AND role = 'admin' AND password_hash = crypt(token, password_hash)
+              AND NOT EXISTS (SELECT 1 FROM approval_events e WHERE e.actor = p.token OR e.applicant = p.token)
+              AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.user_token = p.token)
+              AND NOT EXISTS (SELECT 1 FROM console_sessions c WHERE c.user_id = p.user_id)""",
         (["admin1", "admin2", "admin3"],))
+    for row in unused:
+        await db.execute("""UPDATE principals SET status='deleted', status_changed_by='install', status_changed_at=now()
+                             WHERE token=%s AND status <> 'deleted'""", (row["token"],))
+        await idp.revoke_principal_tokens(row["user_id"])
     for username, role in (("root", "admin"), ("user", "employee")):
         await db.execute(
             """INSERT INTO principals(token, user_id, email, display_name, role, password_hash)
@@ -109,6 +118,10 @@ async def lifespan(_: FastAPI):
     await disposal.reconcile()
     await bootstrap_passwords()
     await bootstrap_field_accounts()
+    try:
+        await org_units.migrate_departments()
+    except Exception:  # the console starts; the next start tries again, and accounts keep their department text
+        LOG.exception("department to organisation unit migration failed")
     try:
         await review.record_solo_mode_observation()
     except Exception:  # A ledger write that fails is logged and does not stop the console from starting.
@@ -222,16 +235,20 @@ async def request_signup(request: Signup, http_request: Request):
             invitation = await (await connection.execute(
                 """UPDATE account_invitations SET consumed_at=now()
                    WHERE token_sha256=%s AND username=%s AND consumed_at IS NULL AND revoked_at IS NULL
-                     AND expires_at > now() RETURNING id,department,issued_by""",
+                     AND expires_at > now() RETURNING id,department,org_unit_id,role,issued_by""",
                 (hashlib.sha256(request.invitation_token.encode()).hexdigest(), username))).fetchone()
             if not invitation:
                 raise HTTPException(409, "초대가 만료·회수·사용되었거나 지정한 아이디와 다릅니다.")
+            admin = invitation["role"] == "admin"
+            if admin and len(request.password) < 12:
+                raise HTTPException(422, "관리자 비밀번호는 12자 이상이어야 합니다.")
             created = await (await connection.execute(
-                """INSERT INTO principals(token,user_id,email,display_name,role,department,password_hash,managed_required)
-                   VALUES (%s,%s,%s,%s,'employee',%s,crypt(%s,gen_salt('bf',12)),true)
+                """INSERT INTO principals(token,user_id,email,display_name,role,department,org_unit_id,password_hash,managed_required)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,crypt(%s,gen_salt('bf',12)),%s)
                    ON CONFLICT DO NOTHING RETURNING user_id""",
-                (f"emp-{username}", username, username, request.display_name.strip(),
-                 invitation["department"], request.password))).fetchone()
+                (f"{'adm' if admin else 'emp'}-{username}", username, username, request.display_name.strip(),
+                 "admin" if admin else "employee", invitation["department"] or None, invitation["org_unit_id"],
+                 request.password, not admin))).fetchone()
             if not created:
                 raise HTTPException(409, "이미 사용 중인 아이디입니다.")
             await connection.execute(
@@ -797,7 +814,9 @@ class AccountStatus(StrictModel):
 
 class AccountInvitations(StrictModel):
     usernames: list[str] = Field(min_length=1, max_length=50)
-    department: str = Field(min_length=2, max_length=80)
+    org_unit_id: UUID | None = None
+    department: str = Field(default="", max_length=80)  # earlier clients: a unit name
+    role: Literal["employee", "admin"] = "employee"
 
 
 @app.post("/api/account-invitations", status_code=201)
@@ -806,6 +825,16 @@ async def invite_accounts(request: AccountInvitations, http_request: Request,
     user = await current_identity(authorization)
     if "admin" not in user["roles"]:
         raise HTTPException(403, "조직 초대는 관리자만 만들 수 있습니다.")
+    if request.role == "admin" and user.get("user_id") != ROOT_ACCOUNT:
+        raise HTTPException(403, "관리자 초대는 root만 할 수 있습니다.")
+    try:
+        unit = (await org_units.resolve([str(request.org_unit_id)] if request.org_unit_id else [],
+                                        [request.department] if request.department and not request.org_unit_id else []))[0]
+    except ValueError:
+        if request.role == "admin" and not request.org_unit_id and not request.department:
+            unit = None  # an administrator need not belong to a unit
+        else:
+            raise HTTPException(422, "초대할 조직을 고르세요. 조직이 없으면 사용자 › 조직에서 먼저 만듭니다.") from None
     names = [name.strip().lower() for name in request.usernames]
     if len(set(names)) != len(names) or any(
         not re.fullmatch(r"[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*", name)
@@ -822,8 +851,10 @@ async def invite_accounts(request: AccountInvitations, http_request: Request,
             await connection.execute("UPDATE account_invitations SET revoked_at=now() WHERE username=%s AND consumed_at IS NULL AND revoked_at IS NULL", (name,))
             secret = secrets.token_urlsafe(32)
             await connection.execute(
-                "INSERT INTO account_invitations(id,username,department,token_sha256,issued_by,expires_at) VALUES (%s,%s,%s,%s,%s,%s)",
-                (uuid4(), name, request.department.strip(), hashlib.sha256(secret.encode()).hexdigest(), user["principal"], expires))
+                """INSERT INTO account_invitations(id,username,department,org_unit_id,role,token_sha256,issued_by,expires_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (uuid4(), name, unit["name"] if unit else "", unit["id"] if unit else None, request.role,
+                 hashlib.sha256(secret.encode()).hexdigest(), user["principal"], expires))
             issued.append({"username": name, "url": f"{str(http_request.base_url).rstrip('/')}/signup#invite={secret}&username={quote(name)}", "expires_at": expires})
     return {"invitations": issued, "message": "초대 링크를 만들었습니다."}
 
@@ -833,7 +864,7 @@ async def list_invitations(authorization: str | None = Header(default=None)):
     user = await current_identity(authorization)
     if "admin" not in user["roles"]:
         raise HTTPException(403, "조직 초대는 관리자만 볼 수 있습니다.")
-    return {"invitations": await db.fetch_all("SELECT id,username,department,issued_by,issued_at,expires_at,consumed_at,revoked_at FROM account_invitations ORDER BY issued_at DESC LIMIT 100")}
+    return {"invitations": await db.fetch_all("SELECT id,username,department,org_unit_id::text,role,issued_by,issued_at,expires_at,consumed_at,revoked_at FROM account_invitations ORDER BY issued_at DESC LIMIT 100")}
 
 
 @app.delete("/api/account-invitations/{invitation_id}")
@@ -847,6 +878,121 @@ async def revoke_invitation(invitation_id: UUID, authorization: str | None = Hea
     return {"status": "revoked"}
 
 
+class OrgUnitName(StrictModel):
+    name: str = Field(min_length=2, max_length=80)
+
+
+class OrgMembers(StrictModel):
+    user_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class AccountOrg(StrictModel):
+    org_unit_id: UUID | None = None
+
+
+async def admin_identity(authorization: str | None) -> dict:
+    user = await current_identity(authorization)
+    if "admin" not in user["roles"]:
+        raise HTTPException(403, "조직 관리는 관리자만 할 수 있습니다.")
+    return user
+
+
+async def membership_changed(authorization: str | None, moved: list[dict]) -> dict:
+    """The gateway rewrites unit-approved member lists and takes back what a person's old unit gave them. The next
+    call is refused by the database check either way; a failure here is reported, never hidden."""
+    try:
+        return await gateway_proxy("/api/org-units/membership-changed", authorization, "POST",
+                                   {"moved": [{"token": m["token"], "from": m["from"], "to": m["to"]} for m in moved]}, timeout=60)
+    except HTTPException as exc:
+        return {"error": exc.detail}
+
+
+@app.get("/api/org-units")
+async def list_org_units(include_retired: bool = False, authorization: str | None = Header(default=None)):
+    await admin_identity(authorization)
+    return {"units": await org_units.units(include_retired)}
+
+
+@app.post("/api/org-units", status_code=201)
+async def create_org_unit(request: OrgUnitName, authorization: str | None = Header(default=None)):
+    user = await admin_identity(authorization)
+    try:
+        return await org_units.create(request.name, user["principal"])
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.put("/api/org-units/{org_id}")
+async def rename_org_unit(org_id: UUID, request: OrgUnitName, authorization: str | None = Header(default=None)):
+    user = await admin_identity(authorization)
+    try:
+        result = await org_units.rename(str(org_id), request.name, user["principal"])
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {**result, "propagation": await membership_changed(authorization, [])}
+
+
+@app.delete("/api/org-units/{org_id}")
+async def retire_org_unit(org_id: UUID, authorization: str | None = Header(default=None)):
+    user = await admin_identity(authorization)
+    try:
+        return await org_units.retire(str(org_id), user["principal"])
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+async def move_accounts(user_ids: list[str], org_id: str | None, user: dict, authorization: str | None) -> dict:
+    if ROOT_ACCOUNT in user_ids:
+        raise HTTPException(409, "root 계정은 조직에 넣지 않습니다.")
+    try:
+        result = await org_units.move(user_ids, org_id, user["principal"])
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {**result, "propagation": await membership_changed(authorization, result["moved"]) if result["moved"] else {}}
+
+
+@app.post("/api/org-units/{org_id}/members")
+async def add_org_members(org_id: UUID, request: OrgMembers, authorization: str | None = Header(default=None)):
+    user = await admin_identity(authorization)
+    return await move_accounts(request.user_ids, str(org_id), user, authorization)
+
+
+@app.put("/api/accounts/{user_id}/org-unit")
+async def set_account_org(user_id: str, request: AccountOrg, authorization: str | None = Header(default=None)):
+    user = await admin_identity(authorization)
+    return await move_accounts([user_id], str(request.org_unit_id) if request.org_unit_id else None, user, authorization)
+
+
+@app.get("/api/org-units/{org_id}/servers")
+async def org_unit_servers(org_id: UUID, authorization: str | None = Header(default=None)):
+    """What one unit may use: servers approved for every employee, servers approved for this unit, and the stops
+    in force for the unit. A person's own approvals are not the unit's and are not listed."""
+    await admin_identity(authorization)
+    unit = await org_units.unit(str(org_id))
+    if not unit:
+        raise HTTPException(404, "조직이 없습니다.")
+    operating = {r["id"]: r for r in await db.fetch_all(
+        "SELECT id, status, lifecycle FROM mcp_servers WHERE status IN ('READY','DRIFT') AND COALESCE(lifecycle,'OPERATING')='OPERATING'")}
+    stops = {s["server_id"]: s for s in await org_units.suspended_servers(str(org_id))}
+    rows = []
+    for server_id, spec in sorted(registry.servers().items()):
+        if server_id not in operating or not spec.get("intake_id"):
+            continue
+        principals, org_ids = spec.get("allowed_principals") or [], spec.get("allowed_org_ids") or []
+        basis = ("all" if ALL_PRINCIPALS in principals else "org" if str(org_id) in org_ids
+                 else "other-org" if org_ids else "people")
+        rows.append({"server_id": server_id, "display_name": spec.get("display_name") or server_id, "basis": basis,
+                     "available": basis in ("all", "org") and server_id not in stops,
+                     "suspension": stops.get(server_id), "orgs": spec.get("allowed_departments") or []})
+    return {"unit": {**unit, "id": str(unit["id"])}, "servers": rows}
+
+
 @app.get("/api/accounts")
 async def list_accounts(authorization: str | None = Header(default=None)):
     """신원 관리대장. 관리자만 본다. 비밀번호 해시는 응답에 넣지 않는다."""
@@ -855,7 +1001,7 @@ async def list_accounts(authorization: str | None = Header(default=None)):
         raise HTTPException(403, "신원 관리대장은 관리자만 볼 수 있습니다.")
     field_filter = " AND email NOT LIKE '%@mint.local'" if os.getenv("MCP_FIELD_MODE") == "1" else ""
     return {"accounts": await db.fetch_all(
-        """SELECT token, user_id, email, display_name, role, department, employee_no, job_title,
+        """SELECT token, user_id, email, display_name, role, department, org_unit_id::text AS org_unit_id, employee_no, job_title,
                   status, status_changed_by, status_changed_at, ai_gateway_only,
                   (password_hash IS NOT NULL) AS has_password
            FROM principals WHERE status <> 'deleted'""" + field_filter + " ORDER BY role, email")}
@@ -880,22 +1026,27 @@ async def list_signup_requests(authorization: str | None = Header(default=None),
             "total": total, "pending_total": int(counts["pending_total"]), "page": current_page, "page_size": 100}
 
 
+class SignupApproval(StrictModel):
+    org_unit_id: UUID | None = None
+
+
 @app.post("/api/signup-requests/{request_id}/approve")
-async def approve_signup(request_id: UUID, authorization: str | None = Header(default=None)):
+async def approve_signup(request_id: UUID, body: SignupApproval | None = None, authorization: str | None = Header(default=None)):
     user = await current_identity(authorization)
     if "admin" not in user["roles"]:
         raise HTTPException(403, "가입 승인은 관리자만 할 수 있습니다.")
+    unit = (await resolve_units([body.org_unit_id], None))[0] if body and body.org_unit_id else None
     async with db.transaction() as connection:
         row = await (await connection.execute(
             "SELECT * FROM signup_requests WHERE id=%s FOR UPDATE", (request_id,))).fetchone()
         if not row or row["status"] != "pending":
             raise HTTPException(409, "대기 중인 가입 신청이 아닙니다.")
         created = await (await connection.execute(
-            """INSERT INTO principals(token,user_id,email,display_name,role,password_hash,managed_required)
-               VALUES (%s,%s,%s,%s,'employee',%s,true)
+            """INSERT INTO principals(token,user_id,email,display_name,role,department,org_unit_id,password_hash,managed_required)
+               VALUES (%s,%s,%s,%s,'employee',%s,%s,%s,true)
                ON CONFLICT DO NOTHING RETURNING user_id""",
             (f"emp-{row['username']}", row["username"], row["username"],
-             row["display_name"], row["password_hash"]),
+             row["display_name"], unit["name"] if unit else None, unit["id"] if unit else None, row["password_hash"]),
         )).fetchone()
         if not created:
             raise HTTPException(409, "이미 등록된 아이디입니다.")
@@ -2496,7 +2647,8 @@ class OneClickApproval(StrictModel):
     # 사용 대상: 기본은 전체 직원. 신청자만 또는 지정한 직원(로그인 아이디)으로 좁힐 수 있다.
     audience: Literal["all", "requester", "selected", "departments"] = "all"
     audience_users: list[str] = Field(default_factory=list, max_length=100)
-    audience_departments: list[str] = Field(default_factory=list, max_length=50)
+    audience_departments: list[str] = Field(default_factory=list, max_length=50)  # earlier clients: unit names
+    audience_org_ids: list[UUID] = Field(default_factory=list, max_length=50)
     # 주소 인자가 있는 도구의 허용 호스트. 제안값과 다를 때만 범위에 남는다.
     destinations: dict[str, list[str]] = Field(default_factory=dict, max_length=300)
 
@@ -2504,21 +2656,25 @@ class OneClickApproval(StrictModel):
 ALL_PRINCIPALS = "*"  # The wildcard represents every active employee; this service does not load the registry.
 
 
+async def resolve_units(org_ids: list | None, names: list[str] | None, connection=None) -> list[dict]:
+    """The organisation units an approval names (ids, or names from earlier clients); every one must be active.
+    A unit without members is a valid audience: whoever joins it may use the server."""
+    try:
+        return await org_units.resolve([str(i) for i in org_ids or []], names, connection=connection)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 async def resolve_audience(audience: str, users: list[str], requester: str, *, connection=None,
-                           departments: list[str] | None = None) -> list[str]:
+                           departments: list[str] | None = None, org_ids: list | None = None) -> list[str]:
     """The approval's audience in principal tokens; "*" is every active employee."""
     if audience == "all":
         return [ALL_PRINCIPALS]
     if audience == "requester":
         return [requester]
     if audience == "departments":
-        try:
-            tokens, missing = await review.department_principals(departments or [], connection=connection)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from exc
-        if missing:
-            raise HTTPException(422, f"활성 직원이 없는 부서: {', '.join(missing)}")
-        return tokens
+        units = await resolve_units(org_ids, departments, connection=connection)
+        return await org_units.members_of([u["id"] for u in units], connection=connection)
     wanted = sorted({u.strip() for u in users if u.strip()})
     if not wanted:
         raise HTTPException(422, "사용 대상 직원을 한 명 이상 지정하세요.")
@@ -3020,8 +3176,11 @@ async def approve_and_register(request_id: UUID, request: OneClickApproval, user
                 raise HTTPException(422, "허용 주소는 주소 인자가 있는 선택 도구에 호스트 이름 10개 이하로 적으세요.")
             # 두 번째 관리자까지 가기 전에, 첫 클릭에서 사용 대상을 확인한다.
             audience = await resolve_audience(request.audience, request.audience_users, row["submitted_by"], connection=lock,
-                                              departments=request.audience_departments)
-            named_departments = sorted({d.strip() for d in request.audience_departments}) if request.audience == "departments" else []
+                                              departments=request.audience_departments, org_ids=request.audience_org_ids)
+            units = (await resolve_units(request.audience_org_ids, request.audience_departments, connection=lock)
+                     if request.audience == "departments" else [])
+            named_departments = [u["name"] for u in units]
+            named_org_ids = sorted(u["id"] for u in units)
             assurance = {**proposal["supplier_assurance"], **request.supplier_assurance}
             if set(assurance) - set(supplier_assurance.ASSURANCE_FIELDS):
                 raise HTTPException(422, "공급자 정보 항목을 확인하세요.")
@@ -3038,7 +3197,7 @@ async def approve_and_register(request_id: UUID, request: OneClickApproval, user
                      "valid_days": request.valid_days,
                      **({"audience": request.audience, "audience_users": sorted(request.audience_users)}
                         if request.audience != "all" else {}),
-                     **({"audience_departments": named_departments} if named_departments else {}),
+                     **({"audience_departments": named_departments, "audience_org_ids": named_org_ids} if named_org_ids else {}),
                      "supplier_assurance": assurance, "residency": location,
                      "valid_until": pending["scope"]["valid_until"] if pending else (
                          datetime.now(UTC) + timedelta(days=request.valid_days)).isoformat()}
@@ -3115,9 +3274,10 @@ async def approve_and_register(request_id: UUID, request: OneClickApproval, user
                 poisoning_ack=True, tool_reviews=reviews, residency=location, local=proposal.get("local"))
             risk_record = {**assessed, "approvers": approvers, "written_reason": len(risk_reason) >= risk_tier.MIN_REASON,
                            "reasons": risk_reasons, "solo_mode": solo_mode, "solo_operator": solo}
-            updated = {**{k: v for k, v in evidence.items() if k != "audience_departments"},
+            updated = {**{k: v for k, v in evidence.items() if k not in ("audience_departments", "audience_org_ids")},
                        "supplier_assurance": assurance, "risk_assessment": risk_record, "one_click_scope": scope,
-                       "audience_principals": audience, **({"audience_departments": named_departments} if named_departments else {}),
+                       "audience_principals": audience,
+                       **({"audience_departments": named_departments, "audience_org_ids": named_org_ids} if named_org_ids else {}),
                        "supplier_assurance_unconfirmed": supplier_assurance.unconfirmed(assurance),
                        "one_click_pending": {"scope": scope, "approvers": approvers, "critical_reason": reason,
                                              "risk_reasons": risk_reasons}}

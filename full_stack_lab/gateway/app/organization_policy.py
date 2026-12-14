@@ -19,6 +19,7 @@ def behaviors() -> dict:
 
 # Runtime rules the team catalogue does not list under any policy, mapped to the policy each one carries out.
 RULE_BASIS = {
+    "P-SUSPEND-002": ["POL-O-19"],
     "P-X-APPROVAL-001": ["POL-I-10", "POL-E-20"], "P-X-RESTRICT-001": ["POL-E-07", "POL-E-08"], "P-IMPORTANT-ALERT-001": ["POL-E-17"],
     "P-CONTROL-INPUT-001": ["POL-E-02"], "P-CONTROL-DEFAULT-001": ["POL-E-01"], "P-CONTROL-LEDGER-001": ["POL-E-02"],
     "P-INPUT-001": ["POL-E-03"], "P-MONITOR-001": ["POL-E-25"], "MCP-UPSTREAM-001": ["POL-E-27", "POL-E-24"],
@@ -52,7 +53,9 @@ EVENT_BASIS = {
     "runtime-rollback-request-refused": ["POL-O-10"], "runtime-failed": ["POL-E-27"], "runtime-stopped": ["POL-O-19"],
     "runtime-egress": ["POL-E-07", "POL-E-14"], "runtime-image-scan": ["POL-O-07"], "solo-mode": ["POL-R-03"],
     "ledger-retention": ["POL-D-08", "POL-E-25"], "audit-annotate": ["POL-E-26"], "addon-result": ["POL-E-25"], "litellm-sync": ["POL-E-25"],
-    "user-server-suspend": ["POL-O-19"], "user-server-resume": ["POL-O-19"], "account-restore": ["POL-R-15"], "account-status": ["POL-R-15"],
+    "user-server-suspend": ["POL-O-19"], "user-server-resume": ["POL-O-19"],
+    "org-server-suspend": ["POL-O-19"], "org-server-resume": ["POL-O-19"],
+    "org-unit-create": ["POL-R-15"], "org-unit-rename": ["POL-R-15"], "org-unit-retire": ["POL-R-15"], "account-org": ["POL-R-15", "POL-E-01"], "account-restore": ["POL-R-15"], "account-status": ["POL-R-15"],
     "server-audience": ["POL-R-15", "POL-E-01"], "account-kit-mode": ["POL-E-06"],
     "upstream-credential-connect": ["POL-R-13", "POL-R-14"], "upstream-credential-disconnect": ["POL-R-13", "POL-D-03"],
     "call-request": ["POL-I-10", "POL-E-20"], "call-explanation-view": ["POL-E-20"], "call-approve": ["POL-E-20", "POL-E-21"],

@@ -77,6 +77,10 @@ _INSERT = f"""INSERT INTO dispatch_intents(request_id, user_token, server_id, to
               AND NOT EXISTS (SELECT 1 FROM ops_suspensions x WHERE x.server_id=s.id AND x.resumed_at IS NULL)
               AND NOT EXISTS (SELECT 1 FROM user_server_suspensions x WHERE x.user_token=r.user_token
                               AND x.server_id=s.id AND x.resumed_at IS NULL)
+              AND NOT EXISTS (SELECT 1 FROM org_server_suspensions x WHERE x.org_unit_id=p.org_unit_id
+                              AND x.server_id=s.id AND x.resumed_at IS NULL)
+              AND (NOT EXISTS (SELECT 1 FROM server_org_audiences g WHERE g.server_id=s.id)
+                   OR EXISTS (SELECT 1 FROM server_org_audiences g WHERE g.server_id=s.id AND g.org_unit_id=p.org_unit_id))
               AND NOT EXISTS (SELECT 1 FROM disposal_blocks x WHERE x.server_id=s.id AND x.kind IN ('server','credential'))
               AND {CATALOG_OK}
               AND (%s::bigint IS NULL OR EXISTS (SELECT 1 FROM user_consents c
@@ -188,7 +192,12 @@ async def record(request_id: str, action: str, approval_id: str | None = None, *
                   s.status AS server_status, {CATALOG_OK} AS catalog_ok,
                   EXISTS (SELECT 1 FROM user_server_suspensions x WHERE x.user_token=r.user_token
                            AND x.server_id=s.id AND x.resumed_at IS NULL
-                           AND (x.expires_at IS NULL OR x.expires_at > clock_timestamp())) AS user_suspended
+                           AND (x.expires_at IS NULL OR x.expires_at > clock_timestamp())) AS user_suspended,
+                  EXISTS (SELECT 1 FROM org_server_suspensions x JOIN principals p ON p.token=r.user_token
+                           WHERE x.org_unit_id=p.org_unit_id AND x.server_id=s.id AND x.resumed_at IS NULL) AS org_suspended,
+                  (EXISTS (SELECT 1 FROM server_org_audiences g WHERE g.server_id=s.id)
+                   AND NOT EXISTS (SELECT 1 FROM server_org_audiences g JOIN principals p ON p.token=r.user_token
+                                    WHERE g.server_id=s.id AND g.org_unit_id=p.org_unit_id)) AS org_outside
              FROM call_reservations r JOIN mcp_servers s ON s.id=r.server_id
              WHERE r.request_id = %s AND r.released_at IS NULL AND r.expires_at > now()""",
         (request_id,))
@@ -202,6 +211,10 @@ async def record(request_id: str, action: str, approval_id: str | None = None, *
         return "suspended"
     if why.get("user_suspended"):
         return "user-suspended"
+    if why.get("org_suspended"):
+        return "org-suspended"
+    if why.get("org_outside"):
+        return "org-audience"
     if not why["catalog_ok"]:
         return "contract"
     return fallback

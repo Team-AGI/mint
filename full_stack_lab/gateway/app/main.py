@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from psycopg.errors import ObjectNotInPrerequisiteState
 from psycopg.types.json import Jsonb
 
-from . import addon, cache, connections, credential_inventory, connectors, core, db, decommission, dispatch, disposal, endpoint_plane, local_jobs, ops_response, privacy, secret_scan, upstream, user_suspend
+from . import addon, cache, connections, credential_inventory, connectors, core, db, decommission, dispatch, disposal, endpoint_plane, local_jobs, mcp_sessions, ops_response, org_suspend, privacy, secret_scan, upstream, user_suspend
 from .core import (
     OPA_URL,
     approve_request,
@@ -423,6 +423,72 @@ async def resume_use(suspension_id: int, request: OpsResume, user: dict = Depend
         return await user_suspend.resume(suspension_id, user["principal"], request.note)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+class OrgSuspendRequest(StrictModel):
+    org_id: uuid.UUID
+    server_ids: list[str] = Field(min_length=1, max_length=100)
+    reason: str = Field(min_length=4, max_length=500)
+
+
+class OrgResumeRequest(StrictModel):
+    org_id: uuid.UUID
+    server_ids: list[str] | None = Field(default=None, max_length=100)
+    note: str = Field(min_length=4, max_length=500)
+
+
+@app.get("/api/org-suspensions")
+async def org_suspensions(org_id: uuid.UUID | None = None, _: dict = Depends(admin_caller)) -> dict:
+    return {"suspensions": await org_suspend.listing(str(org_id) if org_id else None)}
+
+
+@app.post("/api/org-suspensions")
+async def suspend_org_use(request: OrgSuspendRequest, user: dict = Depends(admin_caller)) -> dict:
+    return await org_suspend.suspend_many(str(request.org_id), request.server_ids, user["principal"], request.reason)
+
+
+@app.post("/api/org-suspensions/resume")
+async def resume_org_use(request: OrgResumeRequest, user: dict = Depends(admin_caller)) -> dict:
+    return await org_suspend.resume_many(str(request.org_id), request.server_ids, user["principal"], request.note)
+
+
+class Move(StrictModel):
+    token: str = Field(min_length=1, max_length=200)
+    from_: uuid.UUID | None = Field(default=None, alias="from")
+    to: uuid.UUID | None = None
+
+
+class MembershipChanged(StrictModel):
+    moved: list[Move] = Field(default_factory=list, max_length=500)
+
+
+@app.post("/api/org-units/membership-changed")
+async def org_membership_changed(request: MembershipChanged, user: dict = Depends(admin_caller)) -> dict:
+    """After accounts change unit: rewrite the member lists of unit-approved servers, then take back what the old
+    unit gave each person (MCP sessions, call approvals not yet used, running local work). The next call is already
+    refused by the database check; this makes harnesses, PCs and the console catch up."""
+    refreshed = await core.refresh_department_audiences()
+    revoked = []
+    for move in request.moved:
+        old, new = (str(move.from_) if move.from_ else None), (str(move.to) if move.to else None)
+        lost = sorted(server_id for server_id, spec in registry.servers().items()
+                      if old and old in (spec.get("allowed_org_ids") or []) and new not in (spec.get("allowed_org_ids") or []))
+        if not lost:
+            continue
+        sessions = 0
+        for server_id in lost:
+            sessions += await mcp_sessions.terminate(reason="org-moved", principal=move.token, server_id=server_id)
+        async with db.transaction() as connection:
+            approvals = (await connection.execute(
+                """UPDATE approvals SET status = CASE WHEN status='PENDING' THEN 'EXPIRED' ELSE status END,
+                          revoked_at = CASE WHEN status='APPROVED' THEN now() ELSE revoked_at END
+                    WHERE requested_by=%s AND status IN ('PENDING','APPROVED') AND revoked_at IS NULL
+                      AND request_payload->>'server_id' = ANY(%s::text[])""", (move.token, lost))).rowcount
+            jobs = (await connection.execute(
+                """UPDATE local_jobs SET stop_requested=true WHERE user_token=%s AND server_id = ANY(%s::text[])
+                     AND started_at IS NOT NULL AND stopped_at IS NULL""", (move.token, lost))).rowcount
+        revoked.append({"token": move.token, "servers": lost, "sessions": sessions, "approvals": approvals, "local_jobs": jobs})
+    return {"refreshed": refreshed, "revoked": revoked}
 
 
 class UserSuspendAllRequest(StrictModel):
@@ -1313,7 +1379,8 @@ async def registry_tool_window_volume(server_id: str, tool: str, request: ToolWi
 class ServerAudience(StrictModel):
     audience: Literal["all", "requester", "selected", "departments"]
     users: list[str] = Field(default_factory=list, max_length=100)
-    departments: list[str] = Field(default_factory=list, max_length=50)
+    departments: list[str] = Field(default_factory=list, max_length=50)  # earlier clients: unit names
+    org_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
 
 
 class ToolBlock(StrictModel):
@@ -1384,7 +1451,8 @@ async def registry_tool_block(server_id: str, tool: str, request: ToolBlock, use
 async def registry_server_audience(server_id: str, request: ServerAudience,
                                    user: dict = Depends(admin_caller)) -> dict:
     try:
-        return await core.update_server_audience(server_id, request.audience, request.users, user["principal"], request.departments)
+        return await core.update_server_audience(server_id, request.audience, request.users, user["principal"], request.departments,
+                                                 [str(i) for i in request.org_ids])
     except LookupError as exc:
         raise HTTPException(404, "도입 승인으로 Console에서 등록한 서버가 아닙니다.") from exc
     except ValueError as exc:

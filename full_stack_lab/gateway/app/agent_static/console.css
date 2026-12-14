@@ -720,3 +720,5 @@ input::placeholder,textarea::placeholder{color:var(--ink-3);opacity:1}
  .intake-review td:nth-child(5){grid-row:1;grid-column:2}
  .intake-review td:last-child{grid-row:2;grid-column:2}
 }
+.check-list{display:grid;gap:2px;max-height:min(50vh,360px);overflow:auto;padding:2px 4px}.check-list label.check{min-height:34px}.check-list label.check .muted{margin-left:auto}
+.inline-filter{display:inline-flex;flex-direction:row;align-items:center;gap:8px;font-size:13px;color:var(--ink-2);font-weight:600}.inline-filter select{min-width:200px}

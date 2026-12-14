@@ -513,6 +513,10 @@ async def authorized(connection, device, server, digest, method, *, generation=N
         e.managed_state,e.status AS device_status,e.policy_hash,e.device_epoch,e.owner_token,e.local_uid,
         EXISTS(SELECT 1 FROM user_server_suspensions x WHERE x.user_token=e.owner_token
                AND x.server_id=a.server_id AND x.resumed_at IS NULL) AS suspended,
+        EXISTS(SELECT 1 FROM org_server_suspensions x WHERE x.org_unit_id=p.org_unit_id
+               AND x.server_id=a.server_id AND x.resumed_at IS NULL) AS org_suspended,
+        (NOT EXISTS(SELECT 1 FROM server_org_audiences g WHERE g.server_id=a.server_id)
+         OR EXISTS(SELECT 1 FROM server_org_audiences g WHERE g.server_id=a.server_id AND g.org_unit_id=p.org_unit_id)) AS org_permitted,
         EXISTS(SELECT 1 FROM local_run_stops x WHERE (x.server_id='' OR x.server_id=a.server_id)
                AND (x.user_token='' OR x.user_token=e.owner_token) AND (x.device_id='' OR x.device_id=e.endpoint_id)) AS stopped,
         EXISTS(SELECT 1 FROM disposal_blocks x WHERE x.server_id=a.server_id AND x.kind IN ('server','credential')) AS disposed,
@@ -535,7 +539,8 @@ async def authorized(connection, device, server, digest, method, *, generation=N
     if not row or row['revoked'] or row['withdrawn'] or row['expires_at']<=datetime.now(UTC) or row['manifest_sha256']!=digest:
         return None
     if (row['account_status']!='active' or row['device_status']!='active' or row['managed_state']!='active'
-            or row['suspended'] or row['stopped'] or row['disposed'] or row['policy_hash']!=device['policy_hash']
+            or row['suspended'] or row['org_suspended'] or not row['org_permitted']
+            or row['stopped'] or row['disposed'] or row['policy_hash']!=device['policy_hash']
             or row['device_epoch']!=device['device_epoch'] or row['owner_token']!=device['owner_token']
             or row['local_uid']!=device['local_uid'] or (generation is not None and row['policy_generation']!=generation)):
         return None

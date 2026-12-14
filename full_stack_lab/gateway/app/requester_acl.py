@@ -101,6 +101,11 @@ async def check(spec: dict, principal: dict, cls: classify.Classification, tool_
             return REASONS["unknown"]
         return None if LEVEL[level] >= (1 if cls.action == "r" else 2) else REASONS["denied"]
     audience = registry.allowed_principals(cls.server)
+    approved = registry.server(cls.server) or spec
+    if approved.get("allowed_org_ids") or approved.get("allowed_departments"):
+        # An approval for organisation units names nobody: membership of a unit is not a grant to the documents a
+        # shared server account can open.
+        return REASONS["unknown"]
     if isinstance(audience, list) and principal["token"] in audience:
         return None  # the reviewer named this person for this server
     return REASONS["unknown"]
