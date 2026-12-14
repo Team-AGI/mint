@@ -117,9 +117,9 @@ def device_state(device: dict, now: datetime) -> dict:
     elif simple:
         fresh = managed == "active" and age is not None and age < HEARTBEAT_SECONDS
         state = "observed_only"
-        evidence = ("간편 모드 · 게이트웨이 판정 적용" if fresh else
-                    "간편 모드 · 활성화 대기" if managed == "pending" else
-                    "간편 모드 · 격리" if managed == "quarantined" else "간편 모드 · 점검 보고 만료")
+        evidence = ("게이트웨이 판정 적용" if fresh else
+                    "활성화 대기" if managed == "pending" else
+                    "격리" if managed == "quarantined" else "점검 보고 만료")
     elif platform != "linux" and not managed_windows and not managed_macos:
         state, evidence = "observed_only", f"{PLATFORM_LABEL[platform]} 엔드포인트 통제 미지원"
     elif (managed == "active" and age is not None and age < HEARTBEAT_SECONDS
@@ -181,7 +181,7 @@ def holder_gap(person: dict | None, has_device: bool) -> str:
     if person and person.get("ai_gateway_only"):
         return "키트 없이 게이트웨이만 사용 · PC의 직접 연결은 막지 않음"
     if has_device:
-        return "간편 모드 엔드포인트 · PC의 직접 연결은 막지 않음"
+        return "PC 외부 통신 제한 미확인"
     if person and person.get("role") == "admin":
         return "관리자 계정 · 관리형 엔드포인트 대상 아님"
     return "관리형 엔드포인트 미등록"
@@ -410,6 +410,6 @@ if __name__ == "__main__":
               "detail": {"local_sid": "S-1-5-21-1-2-3-1001", "mode": "simple", **host([{"name": "other", "uid": 1002}])}}
     healthy = device_state(simple, now)
     assert healthy["state"] == healthy["account_state"] == "observed_only" and healthy["mode"] == "simple", healthy
-    assert healthy["evidence"] == "간편 모드 · 게이트웨이 판정 적용" and healthy["bypass"], healthy
-    assert device_state({**simple, "managed_state": "pending"}, now)["evidence"] == "간편 모드 · 활성화 대기"
+    assert healthy["evidence"] == "게이트웨이 판정 적용" and healthy["bypass"], healthy
+    assert device_state({**simple, "managed_state": "pending"}, now)["evidence"] == "활성화 대기"
     print("integrations self-check OK")

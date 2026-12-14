@@ -170,7 +170,7 @@ class DeviceEnrollment(StrictModel):
     # relays through managed-windows.py bridge, derived from helper_command.
     relay_command: str | None = Field(default=None, max_length=400,
                                       pattern=r'^"[A-Za-z]:\\[^"]+\\pythonw?\.exe" -I -S "[A-Za-z]:\\[^"]+\\mcp_relay\.py"$')
-    # simple: the employee's own account, no kernel confinement. A kit that sends no mode installs isolated, the default.
+    # Omitted mode is the legacy account protocol, also used by macOS.
     mode: Literal["simple", "isolated"] = "isolated"
 
     @model_validator(mode="after")

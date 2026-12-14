@@ -2206,11 +2206,6 @@ class ListenerReport(StrictModel):
         return self
 
 
-class EndpointSettingsUpdate(StrictModel):
-    auto_activate: bool = False
-    simple_allowed: bool | None = None
-
-
 class ScanPolicyUpdate(StrictModel):
     enabled: bool | None = None
     allowed_cidrs: list[str] | None = Field(default=None, max_length=16)
@@ -2528,20 +2523,6 @@ async def endpoint_scan_policy_update(request: ScanPolicyUpdate,
         raise HTTPException(422, str(exc)) from exc
 
 
-@app.get("/api/endpoint/settings")
-async def endpoint_settings_read(user: dict = Depends(admin_caller)) -> dict:
-    return await endpoint_plane.endpoint_settings()
-
-
-@app.put("/api/endpoint/settings")
-async def endpoint_settings_update(request: EndpointSettingsUpdate, user: dict = Depends(admin_caller)) -> dict:
-    try:
-        return await endpoint_plane.set_endpoint_settings(user["principal"], request.auto_activate,
-                                                          simple_allowed=request.simple_allowed)
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-
-
 @app.post("/api/endpoint/inventory")
 async def endpoint_report(request: EndpointReport,
                           device: dict = Depends(endpoint_device("inventory"))) -> dict:
@@ -2623,7 +2604,6 @@ async def endpoint_inventory(classification: str | None = None,
         "entries": entries["rows"],
         "listeners": listeners["rows"],
         "scan_policy": await endpoint_plane.scan_policy(),
-        "settings": await endpoint_plane.endpoint_settings(),
         "os_events": events["rows"],
         "managed_events": managed,
         "pages": {name: {key: page[key] for key in ("total", "limit", "next_cursor")}

@@ -292,7 +292,7 @@ def install(employee, enrollment):
     uid = existing.pw_uid if existing else max(500, *[p.pw_uid for p in pwd.getpwall() if 500 <= p.pw_uid < 60000]) + 1
     credentials = [bundle.get('enrollment_token'), bundle.get('device_key')]
     try:
-        config, policy, enrolled = core.enroll(bundle, account, uid, platform='macos')
+        config, policy, enrolled = core.enroll(bundle, account, uid, mode='isolated', platform='macos')
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
         core.diagnostic('enroll', exc, credentials)
         raise ValueError('연결 등록·정책 수신에 실패했습니다. ' + core.preparation_error(exc)

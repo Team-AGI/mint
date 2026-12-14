@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Administrator-installed enrollment, policy service and header broker.
 
-Two modes . simple (default): the employee's own account keeps running its own harnesses;
-the installer writes the managed settings, the header helper and this service, and nothing else.
-isolated: an ordinary account confined by AppArmor and a UID nftables table (needs AppArmor, nft
-and native ELF Codex/Claude). Only the root service holds the device key. SO_PEERCRED and, in the
+New installations run in the employee's own account. Existing installations
+can retain AppArmor and UID-based network rules on their original account.
+Only the root service holds the device key. SO_PEERCRED and, in the
 isolated enforcement stage, SO_PEERSEC bind the token socket to the enrolled UID and AppArmor identity.
 This is not remote attestation against compromised root.
 """
@@ -311,7 +310,7 @@ def legacy_linux_preflight(mode):
     if release.get("ID") != "ubuntu" or version not in {"16.04", "18.04"}:
         return
     if mode == "isolated":
-        raise ValueError(f"Ubuntu {version}에서는 간편 모드 키트로 연결하세요. 이 판본의 격리 계정 구성은 지원하지 않습니다")
+        raise ValueError(f"Ubuntu {version}에서는 이전 격리 계정을 갱신할 수 없습니다. 기존 설치를 유지합니다.")
     try:
         service = subprocess.run(["systemctl", "show", "--property=Version"],
                                  capture_output=True, text=True, timeout=5)
@@ -754,6 +753,8 @@ def enroll(bundle, username, uid, mode="isolated", platform="linux"):
     machine = machine_id() if platform == "linux" else None
     access = load_module("kit_access", Path(__file__).with_name("kit_access.py"))
     previous = access.previous_install(bundle, [STATE / username / "config.json"])
+    if platform == "linux" and mode == "isolated" and not previous:
+        raise ValueError("기존 설치의 등록 정보를 확인하지 못했습니다. 기존 보호 설정을 유지합니다.")
     try:
         enrolled = preparation_request(previous or bundle, "/oauth/device-enroll", {"enrollment_token": bundle["enrollment_token"],
             "device_key": bundle["device_key"], "hostname": socket.gethostname(), "local_username": username,
@@ -783,8 +784,13 @@ def install(args, prepared=None):
     if os.geteuid() != 0:
         raise ValueError("조직 관리자가 root로 설치해야 합니다")
     python = managed_python()
-    # A manual install without --mode  is the isolated one.
-    args.mode = getattr(args, "mode", "isolated")
+    # Direct installs never select a companion. Only bootstrap can supply
+    # the authenticated renewal of a previously isolated registration.
+    if prepared is None:
+        config_path = STATE / args.user / "config.json"
+        if config_path.exists() and json.loads(config_path.read_text()).get("mode") != "simple":
+            raise ValueError("기존 설치는 install.sh로 갱신하세요.")
+        args.mode = "simple"
     simple = args.mode == "simple"
     if prepared is None:
         legacy_linux_preflight(args.mode)
@@ -917,7 +923,6 @@ def install(args, prepared=None):
 
 STATE_LABEL = {"active": "활성", "pending": "활성화 대기", "quarantined": "중지 (점검에서 격리됨)",
                "revoked": "중지 (등록 해제됨)", "unknown": "확인 안 됨"}
-MODE_LABEL = {"simple": "간편 모드 (게이트웨이 판정)", "isolated": "격리 계정"}
 
 
 def status_path(user, suffix):
@@ -968,7 +973,7 @@ def render_status(summary, now, environment=None):
     local = summary.get("local") or {}
     prepared = f"{local['ready']}/{local['total']}" if local.get("total") else "—"
     lines = [f"장치 상태: {STATE_LABEL.get(state, STATE_LABEL['unknown'])}",
-             "연결 방식: " + MODE_LABEL.get(summary.get("mode"), MODE_LABEL["isolated"]),
+             "보호 점검: " + kit_screen.protection(summary),
              f"게이트웨이: {'연결됨' if summary.get('connected') and not silent else '연결 안 됨'}",
              "마지막 보고: " + (f"{clock(last)} ({max(0, int(now - last))}초 전)" if last else "—"),
              "승인 서버: " + (f"{servers}개" if servers is not None else "—"),
@@ -1471,7 +1476,7 @@ def serve(args):
                            names=sorted(policy["servers"]), harnesses=dict(HARNESS_VERSIONS),
                            # What the employee reads (Hugging Face), as Windows shows it; the ids stay for the checks.
                            server_names=[policy.get("server_names", {}).get(s) or s for s in sorted(policy["servers"])],
-                           protected_configs=health.get("protected_configs"),
+                           protected_configs=health.get("protected_configs"), checks=health, platform="linux",
                            claude_ca="NODE_EXTRA_CA_CERTS" in policy["files"]["managed-settings.json"])
             print(json.dumps({"endpoint_id": config["endpoint_id"], "state": report["state"], "checks": health}), flush=True)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
@@ -1606,8 +1611,6 @@ def main():
     setup.add_argument("--enrollment", type=Path, default=Path(__file__).with_name("enrollment.json"))
     setup.add_argument("--client", action="append", default=[])
     setup.add_argument("--broker-binding", choices=("warn", "enforce"), default="warn")
-    setup.add_argument("--mode", choices=("simple", "isolated"), default="isolated",
-                       help="simple: 직원 계정 그대로(커널 격리 없음) · isolated: 관리 계정 격리")
     setup.set_defaults(run=install)
     service = commands.add_parser("serve")
     service.add_argument("--config", type=Path, required=True)

@@ -153,7 +153,7 @@ for version in ("16.04", "18.04"):
     try:
         legacy_probe("isolated")
     except ValueError as exc:
-        assert version in str(exc) and "간편 모드" in str(exc)
+        assert version in str(exc) and "기존 설치를 유지" in str(exc)
     else:
         raise AssertionError("legacy Ubuntu must reject isolated mode before enrollment")
 assert systemctl.call_count == 2
