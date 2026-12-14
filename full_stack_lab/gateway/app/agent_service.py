@@ -989,6 +989,21 @@ async def set_account_org(user_id: str, request: AccountOrg, authorization: str 
     return await move_accounts([user_id], str(request.org_unit_id) if request.org_unit_id else None, user, authorization)
 
 
+async def _approved_servers() -> list[tuple[str, dict]]:
+    """Operating servers registered through an approved intake, with their registry entry."""
+    operating = {r["id"] for r in await db.fetch_all(
+        "SELECT id FROM mcp_servers WHERE status IN ('READY','DRIFT') AND COALESCE(lifecycle,'OPERATING')='OPERATING'")}
+    return [(server_id, spec) for server_id, spec in sorted(registry.servers().items())
+            if server_id in operating and spec.get("intake_id")]
+
+
+def _audience(spec: dict) -> dict:
+    """Who an approval covers: every employee, named units, or named people."""
+    principals, org_ids = spec.get("allowed_principals") or [], [str(i) for i in spec.get("allowed_org_ids") or []]
+    basis = "all" if ALL_PRINCIPALS in principals else "org" if org_ids else "people"
+    return {"basis": basis, "org_ids": org_ids, "people": len(principals) if basis == "people" else 0}
+
+
 @app.get("/api/org-units/{org_id}/servers")
 async def org_unit_servers(org_id: UUID, authorization: str | None = Header(default=None)):
     """What one unit may use: servers approved for every employee, servers approved for this unit, and the stops
@@ -997,20 +1012,30 @@ async def org_unit_servers(org_id: UUID, authorization: str | None = Header(defa
     unit = await org_units.unit(str(org_id))
     if not unit:
         raise HTTPException(404, "조직이 없습니다.")
-    operating = {r["id"]: r for r in await db.fetch_all(
-        "SELECT id, status, lifecycle FROM mcp_servers WHERE status IN ('READY','DRIFT') AND COALESCE(lifecycle,'OPERATING')='OPERATING'")}
     stops = {s["server_id"]: s for s in await org_units.suspended_servers(str(org_id))}
     rows = []
-    for server_id, spec in sorted(registry.servers().items()):
-        if server_id not in operating or not spec.get("intake_id"):
-            continue
-        principals, org_ids = spec.get("allowed_principals") or [], spec.get("allowed_org_ids") or []
-        basis = ("all" if ALL_PRINCIPALS in principals else "org" if str(org_id) in org_ids
-                 else "other-org" if org_ids else "people")
+    for server_id, spec in await _approved_servers():
+        audience = _audience(spec)
+        basis = ("all" if audience["basis"] == "all" else "org" if str(org_id) in audience["org_ids"]
+                 else "other-org" if audience["org_ids"] else "people")
         rows.append({"server_id": server_id, "display_name": spec.get("display_name") or server_id, "basis": basis,
                      "available": basis in ("all", "org") and server_id not in stops,
-                     "suspension": stops.get(server_id), "orgs": spec.get("allowed_departments") or []})
+                     "suspension": stops.get(server_id), "orgs": spec.get("allowed_departments") or [],
+                     "org_ids": audience["org_ids"], "people": audience["people"]})
     return {"unit": {**unit, "id": str(unit["id"])}, "servers": rows}
+
+
+@app.get("/api/org-access")
+async def org_access(authorization: str | None = Header(default=None)):
+    """Every active unit against every approved server: whom each approval covers and the unit stops in force."""
+    await admin_identity(authorization)
+    units = await org_units.units()
+    stops = await db.fetch_all(
+        "SELECT org_unit_id::text AS org_unit_id, server_id FROM org_server_suspensions WHERE resumed_at IS NULL")
+    return {"units": [{"id": u["id"], "name": u["name"], "members": u["members"]} for u in units],
+            "servers": [{"server_id": server_id, "display_name": spec.get("display_name") or server_id, **_audience(spec)}
+                        for server_id, spec in await _approved_servers()],
+            "suspensions": [dict(r) for r in stops]}
 
 
 @app.get("/api/accounts")

@@ -824,3 +824,28 @@ input::placeholder,textarea::placeholder{color:var(--ink-3);opacity:1}
 .lane-strip .lane-name{font-size:14px;font-weight:650;color:var(--ink-2)}.lane-strip .lane-lead{color:var(--ink-2)}
 .lane-strip .lane.zero{background:var(--panel-2)}.lane-strip .lane.zero .lane-lead{color:var(--ink-3)}
 .lane-strip .lane:hover{border-color:var(--lane)}.lane-strip .lane.on{border-color:var(--lane);box-shadow:inset 0 0 0 1px var(--lane)}
+/* MCP 사용 범위: units across, approved servers down. The server column stays in view while the units scroll. */
+.access-scroll{overflow-x:auto}
+table.access-grid{width:auto;min-width:100%}
+table.access-grid th[scope="row"]{position:sticky;left:0;z-index:1;background:var(--panel);font-weight:500;text-align:left;min-width:180px;max-width:260px;padding:8px 12px;border-bottom:1px solid var(--line);color:var(--ink)}
+table.access-grid thead th:first-child{position:sticky;left:0;z-index:2}
+table.access-grid tr:last-child th[scope="row"]{border-bottom:0}
+table.access-grid th.access-org{text-align:center;min-width:96px;max-width:150px;white-space:normal;vertical-align:bottom}
+table.access-grid th.access-org span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+table.access-grid th.access-org .sub{font-weight:400;font-size:12.5px;color:var(--ink-3)}
+td.access-cell{text-align:center;padding:4px 6px}
+.access-toggle{width:64px;height:30px;border-radius:var(--r-xs);border:1px dashed var(--line-strong);background:transparent;color:var(--ink-3);font:inherit;font-size:13.5px;cursor:pointer;transition:background-color var(--t1),border-color var(--t1)}
+.access-toggle:hover{border-style:solid;border-color:var(--line-2)}
+.access-toggle.on{border:1px solid transparent;background:var(--allow-bg);color:var(--allow);font-weight:600}
+.access-toggle.on.stopped{background:var(--block-bg);color:var(--block)}
+.access-toggle.changed,.access-range.changed{outline:2px solid var(--info);outline-offset:1px}
+.access-mark{font-size:13px;color:var(--ink-3)}
+.access-mark.stopped{color:var(--block);font-weight:600}
+.access-range{border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:3px 10px;font:inherit;font-size:13.5px;color:var(--ink-2);cursor:pointer;white-space:nowrap}
+.access-range.all{color:var(--allow);border-color:transparent;background:var(--allow-bg)}
+.access-range.org{color:var(--approval);border-color:transparent;background:var(--approval-bg)}
+table.access-grid tr.changed th[scope="row"]{box-shadow:inset 3px 0 0 var(--info)}
+.access-bar{position:sticky;bottom:0;display:flex;align-items:center;gap:8px;padding:10px 14px;border-top:1px solid var(--line);background:var(--panel)}
+.access-bar span{margin-right:auto;color:var(--ink-2)}
+table.access-grid th.access-org button.link{display:block;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:0;background:none;padding:0;font:inherit;font-weight:600;color:var(--ink-2);cursor:pointer}
+table.access-grid th.access-org button.link:hover{color:var(--brand);text-decoration:underline}

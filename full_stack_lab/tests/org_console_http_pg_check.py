@@ -123,6 +123,18 @@ async def main_check() -> int:
                 (approval, f'{{"server_id": "{server}"}}', kim["token"]))
             visible = await call("GET", f"/api/org-units/{sales['id']}/servers")
             CHECKS.ok("조직 화면: 조직 지정 서버", any(s["server_id"] == server and s["basis"] == "org" for s in visible["servers"]))
+            row = next(s for s in visible["servers"] if s["server_id"] == server)
+            CHECKS.ok("조직 화면에 그 서버의 지정 조직 ID", row["org_ids"] == [sales["id"]] and row["people"] == 0)
+            access = await call("GET", "/api/org-access")
+            entry = next((s for s in access["servers"] if s["server_id"] == server), None)
+            CHECKS.ok("MCP 사용 범위 표: 조직·서버·지정 조직",
+                      {sales["id"], ops["id"]} <= {u["id"] for u in access["units"]}
+                      and entry and entry["basis"] == "org" and entry["org_ids"] == [sales["id"]]
+                      and isinstance(access["suspensions"], list), entry=entry)
+            await core.update_server_audience(server, "departments", [], "root", None, [sales["id"], ops["id"]])
+            widened = next(s for s in (await call("GET", "/api/org-access"))["servers"] if s["server_id"] == server)
+            CHECKS.ok("두 조직 지정이 표에 반영", sorted(widened["org_ids"]) == sorted([sales["id"], ops["id"]]))
+            await core.update_server_audience(server, "departments", [], "root", None, [sales["id"]])
 
             moved = await call("PUT", f"/api/accounts/kim{tag}/org-unit", {"org_unit_id": ops["id"]})
             revoked_rows = moved["propagation"].get("revoked") or []
