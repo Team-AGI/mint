@@ -213,9 +213,17 @@ async def device_token(x_endpoint_key: str | None = Header(default=None)):
     from .endpoint_plane import REPORT_EXPIRED, authenticate_device, managed_event, managed_failure, managed_policy
     try:
         device = await authenticate_device(x_endpoint_key, "enforcement")
+        row = await db.fetch_one("SELECT token,user_id,status,managed_required FROM principals WHERE token=%s", (device["owner_token"],))
     except PermissionError as exc:
         return _error("invalid_client", str(exc), 401)
-    row = await db.fetch_one("SELECT token,user_id,status,managed_required FROM principals WHERE token=%s", (device["owner_token"],))
+    except Exception as exc:
+        from . import db_outage
+        if not db_outage.is_outage(exc):
+            raise
+        try:
+            return JSONResponse(db_outage.device_token(x_endpoint_key), headers={"Cache-Control": "no-store"})
+        except PermissionError as refused:
+            return _error("invalid_client", str(refused), 503)
     if not row or row["status"] != "active":
         return _error("invalid_grant", "사용할 수 없는 계정입니다.", 403)
     claims = {"device_id": device["endpoint_id"], "device_epoch": device["device_epoch"]}

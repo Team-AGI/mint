@@ -269,7 +269,7 @@
 - 원문: Gateway는 이전 호출의 허용 결과를 재사용하지 않고 현재 사용자, 작업과 대상에 대한 접근 권한을 새로 판단하여야 한다.
 - 단계: 실행 · 집행 분류: 게이트웨이 규칙
 - 규칙 위치: call.rego:133
-- 실행 위치: _call_upstream (full_stack_lab/gateway/app/core.py:2634); _call_upstream (full_stack_lab/gateway/app/core.py:2652); _call_upstream (full_stack_lab/gateway/app/core.py:2695); execute_call (full_stack_lab/gateway/app/core.py:3210); execute_call (full_stack_lab/gateway/app/core.py:3273); execute_call (full_stack_lab/gateway/app/core.py:3286); execute_call (full_stack_lab/gateway/app/core.py:3469); execute_call (full_stack_lab/gateway/app/core.py:3533); execute_call (full_stack_lab/gateway/app/core.py:3560); execute_call (full_stack_lab/gateway/app/core.py:3687); call_verdict (full_stack_lab/gateway/app/tool_sunset.py:53); PAC-04 (full_stack_lab/opa/pac15.rego:147); PAC-04 (full_stack_lab/opa/pac15.rego:437)
+- 실행 위치: _call_upstream (full_stack_lab/gateway/app/core.py:2634); _call_upstream (full_stack_lab/gateway/app/core.py:2652); _call_upstream (full_stack_lab/gateway/app/core.py:2695); execute_call (full_stack_lab/gateway/app/core.py:3230); execute_call (full_stack_lab/gateway/app/core.py:3293); execute_call (full_stack_lab/gateway/app/core.py:3306); execute_call (full_stack_lab/gateway/app/core.py:3489); execute_call (full_stack_lab/gateway/app/core.py:3553); execute_call (full_stack_lab/gateway/app/core.py:3580); execute_call (full_stack_lab/gateway/app/core.py:3707); call_verdict (full_stack_lab/gateway/app/tool_sunset.py:53); PAC-04 (full_stack_lab/opa/pac15.rego:147); PAC-04 (full_stack_lab/opa/pac15.rego:437)
 - 잡는 입력:
   - [call] 권한 조회 결과가 없거나 상태가 ok가 아니거나 조회 요청 ID가 이번 호출 ID와 다른 호출.
 - 못 잡는 입력:
@@ -293,7 +293,7 @@
 - 원문: 외부 문서와 Tool 결과는 업무 자료로만 사용하고 그 안의 지시를 사용자 명령이나 권한 변경 요청으로 처리하지 않아야 한다.
 - 단계: 실행 · 집행 분류: 게이트웨이 규칙
 - 규칙 위치: call.rego:258, call.rego:264
-- 실행 위치: _upstream_failure (full_stack_lab/gateway/app/core.py:2825); execute_call (full_stack_lab/gateway/app/core.py:3706); verdict (full_stack_lab/gateway/app/transfer_controls.py:71); P-UNTRUSTED-CONTENT-001 (full_stack_lab/opa/policy.rego:637)
+- 실행 위치: _upstream_failure (full_stack_lab/gateway/app/core.py:2825); execute_call (full_stack_lab/gateway/app/core.py:3726); verdict (full_stack_lab/gateway/app/transfer_controls.py:71); P-UNTRUSTED-CONTENT-001 (full_stack_lab/opa/policy.rego:637)
 - 잡는 입력:
   - [call] 승인 또는 권한 변경을 뜻하는 요청(intent가 approval 또는 permission_change)에서 외부 내용이 없다는 관측(facts.provenance.external_content가 false)이 없는 호출, 그리고 intent가 call·approval·permission_change 밖의 값인 호출.
 - 못 잡는 입력:
@@ -305,7 +305,7 @@
 - 원문: 자유 형식 입력에서 인증정보와 개인정보를 찾고 업무에 필요하지 않은 내용은 Tool에 전달하기 전에 제거하거나 가려야 한다.
 - 단계: 실행 · 집행 분류: 게이트웨이 규칙
 - 규칙 위치: call.rego:276, call.rego:281, call.rego:292, call.rego:297
-- 실행 위치: execute_call (full_stack_lab/gateway/app/core.py:3340); P-DLP-001 (full_stack_lab/opa/policy.rego:504)
+- 실행 위치: execute_call (full_stack_lab/gateway/app/core.py:3360); P-DLP-001 (full_stack_lab/opa/policy.rego:504)
 - 잡는 입력:
   - [call] 입력 검사가 완료되지 않았거나 비밀정보·개인정보 결과 목록이 배열이 아닌 호출, 비밀정보가 1건 이상 남은 호출, Tool에 승인되지 않은 개인정보 항목이 있는 호출.
 - 못 잡는 입력:
@@ -353,7 +353,7 @@
 - 원문: 요청된 문서의 실제 위치를 확인하고 승인된 폴더 밖의 파일에 접근하려는 요청은 거부하여야 한다.
 - 단계: 실행 · 집행 분류: 게이트웨이 규칙
 - 규칙 위치: call.rego:392
-- 실행 위치: execute_call (full_stack_lab/gateway/app/core.py:3348); PAC-10 (full_stack_lab/opa/pac15.rego:237); PAC-10 (full_stack_lab/opa/pac15.rego:451)
+- 실행 위치: execute_call (full_stack_lab/gateway/app/core.py:3368); PAC-10 (full_stack_lab/opa/pac15.rego:237); PAC-10 (full_stack_lab/opa/pac15.rego:451)
 - 잡는 입력:
   - [call] 파일 Tool(승인 폴더가 있는 Tool)이거나 요청에 경로가 있는 호출에서 요청 경로가 비어 있거나, 실제 경로(facts.path.resolved)가 없거나 문자열이 아니거나 역슬래시·상위 이동을 포함하거나 승인 폴더 밖인 호출.
 - 못 잡는 입력:
@@ -414,7 +414,7 @@
 - 원문: 문서명·검색어·경로 등 외부 입력을 명령에 그대로 붙이지 말고 승인된 동작과 입력값만 실행하도록 제한하여야 한다.
 - 단계: 실행 · 집행 분류: 게이트웨이 규칙
 - 규칙 위치: call.rego:309, call.rego:315
-- 실행 위치: execute_call (full_stack_lab/gateway/app/core.py:3307); execute_call (full_stack_lab/gateway/app/core.py:3313); execute_call (full_stack_lab/gateway/app/core.py:3321); PAC-10 (full_stack_lab/opa/pac15.rego:237); PAC-10 (full_stack_lab/opa/pac15.rego:451)
+- 실행 위치: execute_call (full_stack_lab/gateway/app/core.py:3327); execute_call (full_stack_lab/gateway/app/core.py:3333); execute_call (full_stack_lab/gateway/app/core.py:3341); PAC-10 (full_stack_lab/opa/pac15.rego:237); PAC-10 (full_stack_lab/opa/pac15.rego:451)
 - 잡는 입력:
   - [call] 작업이 execute인데 Tool 종류(kind)가 command 또는 api가 아닌 호출, Tool 종류가 command 또는 api인데 요청 작업이 승인 작업 목록에 없거나 인자 검증(arguments_validated)이 true가 아닌 호출.
 - 못 잡는 입력:
@@ -438,7 +438,7 @@
 - 원문: 입력값이 정해진 항목·형식·범위에 맞는지 확인하고 정의되지 않은 항목이나 숨은 값은 거부하여야 한다.
 - 단계: 실행 · 집행 분류: 게이트웨이 규칙
 - 규칙 위치: call.rego:332
-- 실행 위치: execute_call (full_stack_lab/gateway/app/core.py:3340); execute_call (full_stack_lab/gateway/app/core.py:3307); execute_call (full_stack_lab/gateway/app/core.py:3313); execute_call (full_stack_lab/gateway/app/core.py:3321)
+- 실행 위치: execute_call (full_stack_lab/gateway/app/core.py:3360); execute_call (full_stack_lab/gateway/app/core.py:3327); execute_call (full_stack_lab/gateway/app/core.py:3333); execute_call (full_stack_lab/gateway/app/core.py:3341)
 - 잡는 입력:
   - [call] 스키마 검증 결과(facts.schema.valid)가 true가 아니거나 정의되지 않은 항목 목록(undeclared_fields)이 빈 배열이 아닌 호출.
 - 못 잡는 입력:
@@ -450,7 +450,7 @@
 - 원문: 한 요청에서 반환할 문서 수와 자료 크기에 상한을 두어 필요 이상의 자료가 한 번에 노출되지 않도록 하여야 한다.
 - 단계: 실행 · 집행 분류: 게이트웨이 규칙
 - 규칙 위치: call.rego:482, call.rego:489, call.rego:494
-- 실행 위치: _upstream_failure (full_stack_lab/gateway/app/core.py:2825); execute_call (full_stack_lab/gateway/app/core.py:3706); execute_call (full_stack_lab/gateway/app/core.py:3361)
+- 실행 위치: _upstream_failure (full_stack_lab/gateway/app/core.py:2825); execute_call (full_stack_lab/gateway/app/core.py:3726); execute_call (full_stack_lab/gateway/app/core.py:3381)
 - 잡는 입력:
   - [call] 결과 반환 단계에서 반환 건수 또는 크기가 Tool 한도(없으면 기본 한도)를 넘는 경우(한도까지 제한), 반환 건수·크기나 한도가 0 이상의 정수가 아니어서 확인되지 않는 경우(차단).
 - 못 잡는 입력:
@@ -462,7 +462,7 @@
 - 원문: 짧은 시간의 반복 조회와 대량 자료 추출을 탐지하고 승인된 사용 범위를 넘으면 조회를 중단하여야 한다.
 - 단계: 실행 · 집행 분류: 게이트웨이 규칙
 - 규칙 위치: call.rego:526
-- 실행 위치: execute_call (full_stack_lab/gateway/app/core.py:3368); execute_call (full_stack_lab/gateway/app/core.py:3699); POL-E-17 (full_stack_lab/gateway/app/exceptions.py:17); P-ANOMALY-001 (full_stack_lab/opa/policy.rego:660); P-VOLUME-001 (full_stack_lab/opa/policy.rego:453)
+- 실행 위치: execute_call (full_stack_lab/gateway/app/core.py:3388); execute_call (full_stack_lab/gateway/app/core.py:3719); POL-E-17 (full_stack_lab/gateway/app/exceptions.py:17); P-ANOMALY-001 (full_stack_lab/opa/policy.rego:660); P-VOLUME-001 (full_stack_lab/opa/policy.rego:453)
 - 잡는 입력:
   - [call] 작업이 read일 때 시간창 조회 문서 수가 Tool 한도를 넘거나, 차단 패턴이 관측되었거나 관측되지 않았거나, 문서 수나 한도가 0 이상의 정수가 아닌 호출.
 - 못 잡는 입력:
@@ -474,7 +474,7 @@
 - 원문: 서버 계정의 권한과 별개로 요청한 사용자에게 해당 문서의 접근 권한이 있는지 확인하여야 한다.
 - 단계: 실행 · 집행 분류: 게이트웨이 규칙
 - 규칙 위치: call.rego:575
-- 실행 위치: execute_call (full_stack_lab/gateway/app/core.py:3259); execute_call (full_stack_lab/gateway/app/core.py:3348)
+- 실행 위치: execute_call (full_stack_lab/gateway/app/core.py:3279); execute_call (full_stack_lab/gateway/app/core.py:3368)
 - 잡는 입력:
   - [call] 서버 계정을 쓰거나 쓰는지 알 수 없는 호출에서 ACL 조회 결과가 이번 사용자·문서에 대해 권한 있음(user_can이 true)으로 확인되지 않는 경우.
 - 못 잡는 입력:
@@ -498,7 +498,7 @@
 - 원문: 삭제·공유·외부 전송 Tool은 실행할 대상·내용·수신처를 사용자에게 표시하고 해당 실행에 대한 명시적 확인을 받은 경우에만 실행하여야 한다.
 - 단계: 실행 · 집행 분류: 게이트웨이 규칙
 - 규칙 위치: call.rego:642, call.rego:648
-- 실행 위치: _call_upstream (full_stack_lab/gateway/app/core.py:2574); _call_upstream (full_stack_lab/gateway/app/core.py:2695); execute_call (full_stack_lab/gateway/app/core.py:3548); explanation (full_stack_lab/gateway/app/high_impact.py:25); bound (full_stack_lab/gateway/app/high_impact.py:65); POL-E-20 (full_stack_lab/gateway/app/self_confirm.py:21); PAC-13 (full_stack_lab/opa/pac15.rego:454); PAC-13 (full_stack_lab/opa/pac15.rego:459); PAC-13 (full_stack_lab/opa/pac15.rego:464)
+- 실행 위치: _call_upstream (full_stack_lab/gateway/app/core.py:2574); _call_upstream (full_stack_lab/gateway/app/core.py:2695); execute_call (full_stack_lab/gateway/app/core.py:3568); explanation (full_stack_lab/gateway/app/high_impact.py:25); bound (full_stack_lab/gateway/app/high_impact.py:65); POL-E-20 (full_stack_lab/gateway/app/self_confirm.py:21); PAC-13 (full_stack_lab/opa/pac15.rego:454); PAC-13 (full_stack_lab/opa/pac15.rego:459); PAC-13 (full_stack_lab/opa/pac15.rego:464)
 - 잡는 입력:
   - [call] 민감 작업에서 확인이 없는 호출(사용자 확인 요구), 확인에 적힌 서버·Tool·작업·대상·수신자·인자 해시 중 하나라도 실제 호출 값과 다른 호출(차단).
 - 못 잡는 입력:
@@ -522,7 +522,7 @@
 - 원문: 같은 요청이 두 번 도착해도 문서 수정이나 삭제가 중복 실행되지 않도록 하여야 한다.
 - 단계: 실행 · 집행 분류: 제품 기능
 - 규칙 위치: evidence.rego:166
-- 실행 위치: _call_upstream (full_stack_lab/gateway/app/core.py:2695); execute_call (full_stack_lab/gateway/app/core.py:3286); P-RATE-003 (full_stack_lab/opa/policy.rego:426)
+- 실행 위치: _call_upstream (full_stack_lab/gateway/app/core.py:2695); execute_call (full_stack_lab/gateway/app/core.py:3306); P-RATE-003 (full_stack_lab/opa/policy.rego:426)
 - 잡는 입력:
   - [evidence] 중복 실행 방지 예약이 다른 요청의 것이거나, 이미 사용됐거나, 요청 ID가 비어 있는 경우.
 - 못 잡는 입력:
@@ -733,7 +733,7 @@
 - 원문: 삭제·공유·외부 전송 기능은 사용자를 확인해야 하는 대상에 반드시 포함하고, Tool의 권한 유형을 승인 목록에 기록하여야 한다.
 - 단계: 도입 검토 · 집행 분류: 게이트웨이 규칙
 - 규칙 위치: intake.rego:276, call.rego:623, call.rego:629
-- 실행 위치: _call_upstream (full_stack_lab/gateway/app/core.py:2574); _call_upstream (full_stack_lab/gateway/app/core.py:2695); execute_call (full_stack_lab/gateway/app/core.py:3548); explanation (full_stack_lab/gateway/app/high_impact.py:25); bound (full_stack_lab/gateway/app/high_impact.py:65); _evaluate (full_stack_lab/gateway/app/scorecard.py:44); PAC-13 (full_stack_lab/opa/pac15.rego:454); PAC-13 (full_stack_lab/opa/pac15.rego:459); PAC-13 (full_stack_lab/opa/pac15.rego:464)
+- 실행 위치: _call_upstream (full_stack_lab/gateway/app/core.py:2574); _call_upstream (full_stack_lab/gateway/app/core.py:2695); execute_call (full_stack_lab/gateway/app/core.py:3568); explanation (full_stack_lab/gateway/app/high_impact.py:25); bound (full_stack_lab/gateway/app/high_impact.py:65); _evaluate (full_stack_lab/gateway/app/scorecard.py:44); PAC-13 (full_stack_lab/opa/pac15.rego:454); PAC-13 (full_stack_lab/opa/pac15.rego:459); PAC-13 (full_stack_lab/opa/pac15.rego:464)
 - 잡는 입력:
   - [call] 삭제·공유·외부 전송 작업이거나 등록부의 sensitive가 false가 아닌 Tool이 사용자 확인 대상(requires_confirmation이 true)으로 분류되지 않은 호출(차단), 분류돼 있어도 이번 호출의 확인 객체가 없는 호출(사용자 확인 요구).
   - [intake] 선언한 기능이 delete·share·external_send이거나 시험에서 관측한 기능 중 하나가 그것인데 requires_confirmation이 true가 아닌 Tool을 막는다.
@@ -859,7 +859,7 @@
 - 원문: 서버마다 Tool 정의, 버전과 보안 설정을 승인된 기준과 비교해 서로 다른 설정으로 운영되지 않도록 하여야 한다.
 - 단계: 관리 · 집행 분류: 수동 점검
 - 규칙 위치: ops.rego:251, ops.rego:258
-- 실행 위치: POL-O-09 (full_stack_lab/gateway/app/core.py:85); _call_upstream (full_stack_lab/gateway/app/core.py:2625); execute_call (full_stack_lab/gateway/app/core.py:3427); _evaluate (full_stack_lab/gateway/app/scorecard.py:44)
+- 실행 위치: POL-O-09 (full_stack_lab/gateway/app/core.py:85); _call_upstream (full_stack_lab/gateway/app/core.py:2625); execute_call (full_stack_lab/gateway/app/core.py:3447); _evaluate (full_stack_lab/gateway/app/scorecard.py:44)
 - 잡는 입력:
   - [ops] periodic·config_change·update 사건에서 인스턴스의 설정 해시가 서버의 기준 해시와 다르거나 기준 해시가 비어 있는 인스턴스에 stop_traffic을 내고, 인스턴스 목록이 배열이 아니면 확인 불가로 stop_traffic을 낸다.
 - 못 잡는 입력:
@@ -987,7 +987,7 @@
 - 원문: 피해 확산을 막기 위해 해당 서버 또는 Tool을 즉시 사용 중지할 수 있어야 한다.
 - 단계: 관리 · 집행 분류: 게이트웨이 규칙
 - 규칙 위치: call.rego:755, resource.rego:155, ops.rego:399, ops.rego:408
-- 실행 위치: _call_upstream (full_stack_lab/gateway/app/core.py:2695); execute_call (full_stack_lab/gateway/app/core.py:3248); _evaluate (full_stack_lab/gateway/app/scorecard.py:44); MCP-DECOMM-001 (full_stack_lab/opa/policy.rego:331)
+- 실행 위치: _call_upstream (full_stack_lab/gateway/app/core.py:2695); execute_call (full_stack_lab/gateway/app/core.py:3268); _evaluate (full_stack_lab/gateway/app/scorecard.py:44); MCP-DECOMM-001 (full_stack_lab/opa/policy.rego:331)
 - 잡는 입력:
   - [call] 등록부에서 서버나 Tool의 상태가 suspended인 호출(모든 단계).
   - [ops] incident·periodic 사건에서 확정된(confirmed가 true) 사고의 심각도가 중지 기준(data.pol.stop_severities, 없으면 critical)에 들면 해당 Tool이나 서버 전체에 stop을 내고, 확정 여부가 불리언이 아니거나 심각도가 열거값(critical·high·medium·low) 밖이면 판정할 수 없어 stop을 낸다.
@@ -1255,7 +1255,7 @@
 - 원문: 연결할 서버의 제공자·주소와 사용할 수 있는 기능을 사용자에게 표시하고 동의를 받아야 한다.
 - 단계: 등록 및 연결 · 집행 분류: 게이트웨이 규칙
 - 규칙 위치: connect.rego:299
-- 실행 위치: _call_upstream (full_stack_lab/gateway/app/core.py:2695); execute_call (full_stack_lab/gateway/app/core.py:3533)
+- 실행 위치: _call_upstream (full_stack_lab/gateway/app/core.py:2695); execute_call (full_stack_lab/gateway/app/core.py:3553)
 - 잡는 입력:
   - [connect] connect 단계에서 동의 화면에 제공자, 주소, 기능 중 하나라도 비어 있거나, 사용자의 결정이 accept가 아니거나, 동의가 다른 서버에 대한 것인 연결을 막는다. consent 항목이 없는 연결도 막는다.
 - 못 잡는 입력:
@@ -1268,7 +1268,7 @@
 - 원문: 사용자 동의는 특정 서버, 허용 기능과 기간에만 적용하고 그 범위를 기록하여야 한다.
 - 단계: 등록 및 연결 · 집행 분류: 게이트웨이 규칙
 - 규칙 위치: connect.rego:319
-- 실행 위치: _call_upstream (full_stack_lab/gateway/app/core.py:2695); execute_call (full_stack_lab/gateway/app/core.py:3533)
+- 실행 위치: _call_upstream (full_stack_lab/gateway/app/core.py:2695); execute_call (full_stack_lab/gateway/app/core.py:3553)
 - 잡는 입력:
   - [connect] connect 단계에서 요청 사용자가 동의한 사용자와 다르거나, 동의의 서버가 이 서버가 아니거나, 요청 기능이 동의한 기능의 부분집합이 아니거나, 동의의 유효 기간(시작·종료)이 지난 재사용을 막는다.
 - 못 잡는 입력:

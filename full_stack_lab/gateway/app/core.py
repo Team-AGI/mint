@@ -33,7 +33,7 @@ from . import classify, connections, consent, db, dispatch, disposal, endpoint_p
 from .destination import DestinationBlocked, _endpoint_host, registration_endpoint, transport_secure
 from .outcomes import outcome_axes
 from .release import POLICY_DATA_FILES, POLICY_MODULE_FILES, policy_module_files
-from . import audit_minimize, baseline, call_replay, file_scope, flow_fingerprint, high_impact, output_contract, requester_acl, residency, selective, self_confirm, tool_sunset, transfer_controls, volume
+from . import audit_minimize, baseline, call_replay, db_outage, file_scope, flow_fingerprint, high_impact, output_contract, requester_acl, residency, selective, self_confirm, tool_sunset, transfer_controls, volume
 from . import exceptions as policy_exceptions
 from .contract import (  # re-exported: older callers import these from core
     AUDIT_COLUMNS, CHAIN_VERSION, GENESIS, POLICY_RESULT, canonical_hash,
@@ -2947,6 +2947,12 @@ def _audit_payload(payload: dict) -> dict:
 # That is the right trade for a single gateway; a multi-replica deployment wants one
 # chain per instance, anchored together.
 async def _record_decision(event: dict) -> int:
+    return await append_record(await ledger_record(event), event.get("timings"))
+
+
+async def ledger_record(event: dict) -> dict:
+    """The row the ledger keeps for this event, minimized and storable; no database needed (a call decided while the
+    database is down keeps exactly this in the outage journal and appends it on recovery)."""
     event["outcome"] = outcome_axes(event)
     # The caller still gets the inspected message (a device diagnostic, an administrator's stop);
     # only the append-only ledger is reduced to a fixed category.
@@ -2989,7 +2995,11 @@ async def _record_decision(event: dict) -> int:
     record = audit_minimize.record(record, (event.get("request_payload") or {}).get("arguments"))
     # An upstream answer or error text can carry U+0000, which PostgreSQL refuses: the row would be
     # lost after the call ran. It is replaced before the fingerprint, so the chain covers what is stored.
-    record = _storable(record)
+    return _storable(record)
+
+
+async def append_record(record: dict, timings: dict | None = None, created_at: datetime | None = None) -> int:
+    """Append one ledger record to the hash chain; created_at is given only for a journaled outage record."""
     async with db.transaction() as connection:
         # Use dispatch's principal lock before appending a qualifying denial. A
         # call reaching the threshold commits its suspension before the next
@@ -3003,7 +3013,7 @@ async def _record_decision(event: dict) -> int:
         cursor = await connection.execute("SELECT head_sha256 FROM audit_chain WHERE id=1 FOR UPDATE")
         head = await cursor.fetchone()
         previous = head["head_sha256"] if head else GENESIS
-        record["created_at"] = datetime.now(UTC)
+        record["created_at"] = created_at or datetime.now(UTC)
         entry = hashlib.sha256((previous + _audit_fingerprint(record)).encode()).hexdigest()
         cursor = await connection.execute(
             """INSERT INTO decisions(
@@ -3034,7 +3044,7 @@ async def _record_decision(event: dict) -> int:
                 Jsonb(record["policy_input"]) if record["policy_input"] is not None else None,
                 record["risk_score"], Jsonb(record["privacy_types"]), Jsonb(record["sequence_flags"]),
                 # Operational, outside the fingerprint: how long each stage took, not what was decided.
-                record["created_at"], Jsonb(event["timings"]) if event.get("timings") else None,
+                record["created_at"], Jsonb(timings) if timings else None,
                 Jsonb(record["outcome"]),
             ),
         )
@@ -3177,15 +3187,25 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                 await expire_suspension(user_token, server_id)
             except Exception as exc:
                 suspension_error = exc
+        # The database is down: approved reads run on the snapshot (db_outage), everything else is refused there.
+        # An add-on asks for a decision only and an administrator's approval lives in the database: neither applies.
+        outage = not payload.get("_decide_only") and not approval_id
+        if suspension_error and outage and db_outage.is_outage(suspension_error):
+            return await db_outage.call(payload, cls, request_id, trace_id, laps)
         # An administrator's stop and a live automatic stop share the same state row.
-        principal = (None if suspension_error else await db.fetch_one(
-            """SELECT p.*, EXISTS (SELECT 1 FROM user_server_suspensions u WHERE u.user_token=p.token
-                                    AND u.server_id=%s AND u.resumed_at IS NULL) AS server_suspended,
-                      EXISTS (SELECT 1 FROM org_server_suspensions o WHERE o.org_unit_id=p.org_unit_id
-                                    AND o.server_id=%s AND o.resumed_at IS NULL) AS org_suspended,
-                      EXISTS (SELECT 1 FROM server_org_audiences g WHERE g.server_id=%s
-                                    AND g.org_unit_id=p.org_unit_id) AS org_member
-                 FROM principals p WHERE p.token=%s""", (server_id, server_id, server_id, user_token)))
+        try:
+            principal = (None if suspension_error else await db.fetch_one(
+                """SELECT p.*, EXISTS (SELECT 1 FROM user_server_suspensions u WHERE u.user_token=p.token
+                                        AND u.server_id=%s AND u.resumed_at IS NULL) AS server_suspended,
+                          EXISTS (SELECT 1 FROM org_server_suspensions o WHERE o.org_unit_id=p.org_unit_id
+                                        AND o.server_id=%s AND o.resumed_at IS NULL) AS org_suspended,
+                          EXISTS (SELECT 1 FROM server_org_audiences g WHERE g.server_id=%s
+                                        AND g.org_unit_id=p.org_unit_id) AS org_member
+                     FROM principals p WHERE p.token=%s""", (server_id, server_id, server_id, user_token)))
+        except Exception as exc:
+            if outage and db_outage.is_outage(exc):
+                return await db_outage.call(payload, cls, request_id, trace_id, laps)
+            raise
         role = principal["role"] if principal else "unknown"
         for key, value in (("mcp.server", server_id), ("mcp.tool", tool), ("mcp.role", role),
                            ("mcp.data_class", cls.data_class), ("mcp.action", cls.action)):

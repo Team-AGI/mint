@@ -44,6 +44,9 @@ KINDS = {
                              "#/endpoints?t=devices"),
     "incident-deadline": ("사고 보고 기한 임박", "high",
                           "콘솔 → 호출·감사 → 사고 보고에서 기한과 필요한 증빙을 확인하십시오.", "#/activity?t=incidents"),
+    "database-degraded": ("데이터베이스 장애 중 처리", "high",
+                          "데이터베이스에 연결되지 않던 동안 승인 사본으로 처리한 호출을 감사 원장에 이어 썼습니다. 콘솔 → 호출·감사에서 "
+                          "정책 P-CONTROL-DEGRADED-002와 차단 기록을 확인하고 데이터베이스 장애 원인을 점검하십시오.", "#/activity?policy=P-CONTROL-DEGRADED-002&policy_exact=1"),
     "policy-engine-degraded": ("정책 엔진 저하 판정", "high",
                                "정책 엔진에 연결되지 않아 승인된 읽기 호출만 저하 판정으로 실행하고 있습니다. 콘솔 → 설정 → 시스템 상태에서 정책 엔진을 확인하고 복구하십시오. "
                                "정책 엔진이 다시 응답하면 경보가 해소되고, 저하 판정 시간이 지나면 모든 호출을 차단합니다.", "#/settings?s=status"),

@@ -319,6 +319,8 @@ async def lifespan(_: FastAPI):
     tombstones = asyncio.create_task(disposal.watch())
     delivery = asyncio.create_task(alert_delivery.watch())
     vulnerabilities = asyncio.create_task(vuln_scan.watch())
+    from . import db_outage
+    outage_snapshot = asyncio.create_task(db_outage.maintain())
     from . import litellm_sync
     synchronization = asyncio.create_task(litellm_sync.watch())
     try:
@@ -333,8 +335,9 @@ async def lifespan(_: FastAPI):
         delivery.cancel()
         vulnerabilities.cancel()
         synchronization.cancel()
+        outage_snapshot.cancel()
         await asyncio.gather(watcher, managed_sources, pool_watcher, operations, tombstones, delivery, vulnerabilities,
-                             synchronization, return_exceptions=True)
+                             synchronization, outage_snapshot, return_exceptions=True)
         await upstream.close_pool()
         await db.close()
 

@@ -190,11 +190,18 @@ async def authenticated_user(authorization: str | None, require_scope: str | Non
     if require_scope and require_scope not in token_scopes(claims):
         raise HTTPException(403, "이 작업에는 Console 로그인으로 받은 인증이 필요합니다. "
                                  "하네스에 배포된 MCP 토큰으로는 할 수 없습니다.")
-    if await db.fetch_one("SELECT jti FROM agent_revoked_tokens WHERE jti=%s", (claims["jti"],)):
+    try:
+        revoked = await db.fetch_one("SELECT jti FROM agent_revoked_tokens WHERE jti=%s", (claims["jti"],))
+        row = await db.fetch_one(
+            """SELECT token, user_id, email, display_name, role, department, job_title, status, managed_required
+               FROM principals WHERE user_id=%s""", (claims["sub"],))
+    except Exception as exc:
+        from . import db_outage
+        if (require_mcp or "mcp" in token_scopes(claims)) and db_outage.is_outage(exc):
+            return db_outage.authenticate(user, claims)  # MCP calls only; the console needs the database anyway
+        raise
+    if revoked:
         raise HTTPException(401, "로그아웃된 인증입니다.")
-    row = await db.fetch_one(
-        """SELECT token, user_id, email, display_name, role, department, job_title, status, managed_required
-           FROM principals WHERE user_id=%s""", (claims["sub"],))
     if not row:
         # 관리대장에서 사라진 신원은 토큰이 유효해도 신원이 아니다.
         raise HTTPException(401, "신원 관리대장에 없는 계정입니다.")
