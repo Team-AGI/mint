@@ -314,9 +314,10 @@ def authenticate(user: dict, claims: dict) -> dict:
         raise HTTPException(403, "사용할 수 없는 계정입니다.", headers={"X-Account-Status": row["status"]})
     if failure := managed_failure(snap, row, claims):
         raise HTTPException(403, failure, headers={"X-Endpoint-Policy": "ENDPOINT-MANAGED-001"})
+    # The same shape as authenticated_user: the MCP session binding and the call's managed-PC rule read "claims".
     return {**user, "principal": row["token"], "name": row["display_name"], "department": row["department"] or "미지정",
             "job_title": row["job_title"], "roles": [row["role"]], "status": row["status"],
-            "managed_required": row["managed_required"], "degraded": True}
+            "managed_required": row["managed_required"], "email": row["email"], "claims": claims, "degraded": True}
 
 
 def approved_tools(server: str | None, principal: str) -> list[dict]:
