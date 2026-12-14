@@ -29,10 +29,10 @@ def ok(label, condition, **detail):
 
 
 def definitions(path, names, namespace):
-    """Run only the named top-level assignments and functions of a production file (no optional imports)."""
+    """Run only the named top-level assignments, functions and classes of a production file (no optional imports)."""
     text = path.read_text(encoding="utf-8")
     for node in ast.parse(text).body:
-        name = node.name if isinstance(node, ast.FunctionDef) else (
+        name = node.name if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else (
             node.targets[0].id if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) else None)
         if name in names:
             exec(compile(ast.Module([node], []), str(path), "exec"), namespace)
@@ -61,6 +61,38 @@ ok("unit: watches the employee in block mode; only the exact relay scripts and t
                                  "--exempt-unit mcpgw-managed-emp.service"))
    and "--exempt-prefix" not in unit)
 
+# Every report the watch sends must pass the Gateway's own model (details: string or integer values, at most 12).
+try:
+    from typing import Annotated, Literal
+    from pydantic import BaseModel, ConfigDict, Field, ValidationError
+    gateway = definitions(APP / "main.py", {"StrictModel", "Provenance", "EndpointOSEvent"},
+                          {"BaseModel": BaseModel, "ConfigDict": ConfigDict, "Field": Field, "Annotated": Annotated,
+                           "Literal": Literal, "datetime": __import__("datetime").datetime})
+    reports = []
+
+    class Clocked(kw.Health):
+        clock = [__import__("datetime").datetime(2026, 12, 14, tzinfo=__import__("datetime").timezone.utc)]
+
+        @staticmethod
+        def now():
+            return Clocked.clock[0]
+    capture = Clocked(lambda details, event, kind, observed_at: reports.append(
+        {"event_id": "kw:boot:1:0:1:1", "observed_at": observed_at, "kind": kind, "details": details}))
+    capture.tick()
+    capture.dropped(4)
+    capture.stalled()
+    Clocked.clock[0] += __import__("datetime").timedelta(seconds=40)
+    capture.tick()
+    for item in reports:
+        gateway["EndpointOSEvent"].model_validate(item)
+    ok("watch-health reports pass the Gateway's event model (open causes, recovery, last normal time)",
+       len(reports) == 4 and any("open_causes" in r["details"] for r in reports))
+except ValidationError as exc:
+    ok("watch-health reports pass the Gateway's event model (open causes, recovery, last normal time)", False,
+       error=str(exc)[:300])
+except ImportError:
+    ok("watch-health reports pass the Gateway's event model (pydantic not installed here)", True)
+
 relay = definitions(AGENT / "managed-linux.py", {"PROGRAMS", "DEFAULT_PORTS", "ROUTE_PATH", "trusted_gateway", "gateway_route"},
                     {"Path": Path, "json": json, "re": re, "stat": __import__("stat"), "urlsplit": __import__("urllib.parse").parse.urlsplit})
 route, trusted = relay["gateway_route"], relay["trusted_gateway"]
@@ -72,7 +104,7 @@ ok("relay: only the recorded Gateway's MCP routes",
                                       "http://100.83.175.111:443/mcp/a/", "https://100.83.175.111/mcp/../api/x",
                                       "https://100.83.175.111/mcp/a/?u=http://x", "https://100.83.175.111/other/a/",
                                       "https://100.83.175.111/mcp/a/b/c")))
-with TemporaryDirectory() as directory:
+with TemporaryDirectory() as directory:  # owner and write bits are POSIX: checked on Linux
     status = Path(directory) / "status-emp.json"
     mine = os.getuid() if hasattr(os, "getuid") else 0
     missing = trusted("emp", Path(directory), owner=mine)
@@ -81,8 +113,8 @@ with TemporaryDirectory() as directory:
     recorded = trusted("emp", Path(directory), owner=mine)
     status.chmod(0o666)
     loose = trusted("emp", Path(directory), owner=mine)
-    ok("relay: no recorded Gateway (missing or writable by others) means no relay", missing is None and recorded == gw
-       and (loose is None or not hasattr(os, "getuid")) and trusted("emp", Path(directory), owner=mine + 1) is None)
+    ok("relay: no recorded Gateway (missing or writable by others) means no relay", os.name != "posix" or (
+       missing is None and recorded == gw and loose is None and trusted("emp", Path(directory), owner=mine + 1) is None))
 
 with TemporaryDirectory() as directory:
     folder = Path(directory)

@@ -302,7 +302,7 @@ class Health:
                    "enforcement": "degraded" if state == "degraded" and self.enforce else "unaffected",
                    "sensor_state": "degraded" if state == "degraded" or open_causes else "ok"}
         if open_causes:
-            details["open_causes"] = open_causes
+            details["open_causes"] = ",".join(open_causes)  # the Gateway takes string and integer detail values only
         if self.last_ok:
             details["last_ok_at"] = self.last_ok.isoformat()
         item["pending"], item["sent"] = 0, now
@@ -795,17 +795,17 @@ TRACE = os.environ.get("KW_TRACE") == "1"
 def self_check():
     # Exemption is the exact relay scripts only: a kit folder prefix, a "/../" path or another file there exempts nothing.
     import tempfile
-    with tempfile.TemporaryDirectory() as folder:
-        base = Path(folder)
-        (base / "mcpgw-emp").mkdir()
-        for name in ("mcp-bridge", "header-helper", "managed-linux.py"):
-            (base / "mcpgw-emp" / name).write_text("#!/bin/sh\n")
-            (base / "mcpgw-emp" / name).chmod(0o755)
-        mine = os.getuid() if hasattr(os, "getuid") else 0
-        found = relay_files([folder], owner=mine)
-        assert sorted(Path(p).name for p in found) == ["header-helper", "mcp-bridge"], found
-        (base / "mcpgw-emp" / "mcp-bridge").chmod(0o777)
-        if hasattr(os, "getuid"):
+    if os.name == "posix":  # owner and write bits are POSIX: the relay selection is checked on Linux
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            (base / "mcpgw-emp").mkdir()
+            for name in ("mcp-bridge", "header-helper", "managed-linux.py"):
+                (base / "mcpgw-emp" / name).write_text("#!/bin/sh\n")
+                (base / "mcpgw-emp" / name).chmod(0o755)
+            mine = os.getuid()
+            found = relay_files([folder], owner=mine)
+            assert sorted(Path(p).name for p in found) == ["header-helper", "mcp-bridge"], found
+            (base / "mcpgw-emp" / "mcp-bridge").chmod(0o777)
             assert [Path(p).name for p in relay_files([folder], owner=mine)] == ["header-helper"]  # writable by others
     # The Gateway is where the connection goes: its URL's address and port, or the addresses given.
     assert gateway_endpoints("https://100.83.175.111:443", []) == {("100.83.175.111", 443)}
@@ -834,12 +834,12 @@ def self_check():
     health.tick()  # 61 s after the first report, the 7 lost since are reported
     assert [(d["cause"], d["state"]) for _, d, _ in sent] == [("ringbuf_drop", "degraded"), ("watcher_stall", "degraded"),
                                                             ("ringbuf_drop", "degraded")], sent
-    assert sent[2][1]["dropped"] == 7 and sent[2][1]["dropped_total"] == 12 and sent[1][1]["open_causes"] == ["ringbuf_drop"]
+    assert sent[2][1]["dropped"] == 7 and sent[2][1]["dropped_total"] == 12 and sent[1][1]["open_causes"] == "ringbuf_drop"
     clock[0] += timedelta(seconds=34)
     health.tick()  # 30 s without either: both recover; the first one out still reports the other as open
     states = [(d["cause"], d["state"], d["sensor_state"], d["enforcement"]) for _, d, _ in sent[3:]]
     assert states == [("ringbuf_drop", "recovered", "degraded", "unaffected"), ("watcher_stall", "recovered", "ok", "unaffected")], states
-    assert sent[3][1]["open_causes"] == ["watcher_stall"] and sent[3][1]["since"] == sent[0][1]["since"]
+    assert sent[3][1]["open_causes"] == "watcher_stall" and sent[3][1]["since"] == sent[0][1]["since"]
     assert sent[4][1]["last_ok_at"] == sent[4][1]["until"] and sent[4][2].isoformat() == sent[4][1]["until"]
     quiet = []
     Clocked(lambda details, event, kind, observed_at: quiet.append(details), enforce=False).dropped(3)
