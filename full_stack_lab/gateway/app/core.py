@@ -81,7 +81,18 @@ DEFAULT_ENFORCEMENT = os.getenv("GATEWAY_ENFORCEMENT", "enforce")
 # ceiling at all for as long as observation lasts.
 # P-CHAIN- (PDF integration): a read-then-export chain is a disclosure, not a permission
 # opinion; observing it would let the export through while "measuring".
-ALWAYS_ENFORCED = ("MCP-", "PAC-", "INPUT_CONTRACT", "POLICY_BUNDLE", "P-CONTROL-", "P-INPUT-", "P-RATE-", "P-CHAIN-", "P-FLOW-", "P-HIGH-IMPACT-", "P-RESIDENCY-", "POL-O-09", "POL-R-16", "POL-E-")
+# P-APPROVAL-EXPIRY-: an approval's end date is part of the approval, not a rule under observation.
+ALWAYS_ENFORCED = ("MCP-", "PAC-", "INPUT_CONTRACT", "POLICY_BUNDLE", "P-CONTROL-", "P-INPUT-", "P-RATE-", "P-CHAIN-", "P-FLOW-", "P-HIGH-IMPACT-", "P-RESIDENCY-", "P-APPROVAL-EXPIRY-", "POL-O-09", "POL-R-16", "POL-E-")
+
+
+def monitor_lets_through(mode: str | None, result: dict) -> bool:
+    """Observation mode records what enforcement would have done and lets the call go, except for always-enforced
+    findings. The first decision and the recheck right before dispatch use this one rule, so a call observed on the
+    first pass is not blocked at dispatch by the same finding."""
+    enforced = [result["policy_id"], *(c.get("policy_id", "") for c in result.get("conflicts") or []
+                                       if c.get("decision") in {"Block", "Approval"})]
+    return (mode == "monitor" and result["decision"] != "Allow"
+            and not any(pid.startswith(ALWAYS_ENFORCED) for pid in enforced))
 CHAIN_WINDOW_MINUTES = int(os.getenv("CHAIN_WINDOW_MINUTES", "10"))
 
 
@@ -2254,19 +2265,21 @@ async def _reserve_call(request_id: str, user_token: str, server_id: str, tool: 
         # Count arrivals, including released/crashed calls. Moving a call from the
         # reservation table to the audit ledger must not create a gap or count it twice.
         # The second arm preserves the current window when upgrading an existing DB.
+        horizon = max(3600, RATE_LIMIT_WINDOW_SECONDS, IMPORTANT_BURST_MINUTES * 60)
         cursor = await connection.execute(
             """SELECT count(*) FILTER (WHERE created_at > now() - make_interval(secs => %s)) AS recent_calls,
                       count(*) FILTER (WHERE data_class='important' AND created_at > now() - make_interval(mins => %s)) AS recent_important
                FROM (
                  SELECT request_id, created_at, data_class FROM call_reservations
-                  WHERE user_token=%s AND created_at > now() - interval '1 hour'
+                  WHERE user_token=%s AND created_at > now() - make_interval(secs => %s)
                  UNION ALL
                  SELECT d.request_id, d.created_at, d.data_class FROM decisions d
-                  WHERE d.user_token=%s AND d.created_at > now() - interval '1 hour'
+                  WHERE d.user_token=%s AND d.created_at > now() - make_interval(secs => %s)
                     AND d.action <> 'connect'  -- a refused connection is not a call
                     AND NOT EXISTS (SELECT 1 FROM call_reservations r WHERE r.request_id=d.request_id)
                ) arrivals""",
-            (RATE_LIMIT_WINDOW_SECONDS, IMPORTANT_BURST_MINUTES, user_token, user_token))
+            # The rows read cover the longest window counted (a console window can be longer than an hour).
+            (RATE_LIMIT_WINDOW_SECONDS, IMPORTANT_BURST_MINUTES, user_token, horizon, user_token, horizon))
         arrivals = await cursor.fetchone()
         await connection.execute(
             """INSERT INTO call_reservations(request_id, user_token, server_id, tool_name, fingerprint, data_class, expires_at)
@@ -2546,6 +2559,11 @@ async def _call_upstream(server_id: str, tool: str, arguments: dict, approval_id
                         verdict = await _policy(final_input)
                     except Exception:
                         verdict = local_verdict("P-CONTROL-FAIL-CLOSED", "Block", "실행 직전 PAC 재검증에 실패했습니다.")
+                    if monitor_lets_through(dispatch_state.get("enforcement"), verdict):
+                        dispatch_state.setdefault("would_decision", None)
+                        if not dispatch_state["would_decision"]:
+                            dispatch_state["would_decision"], dispatch_state["would_policy_id"] = verdict["decision"], verdict["policy_id"]
+                        verdict = {**verdict, "decision": "Allow", "restrictions": {}}
                     if verdict["decision"] not in {"Allow", "Alert", "Restrict"}:
                         problem, blocked_verdict = "PAC changed before dispatch", verdict
                     elif verdict.get("restrictions", {}) != dispatch_state.get("restrictions", {}):
@@ -3353,10 +3371,7 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
         # A PAC denial or approval ranked below the selected policy is still in force:
         # monitoring relaxes only when no always-enforced Block/Approval is among the
         # findings. Alerts (MCP-SHADOW-*) are observations and do not switch it off.
-        enforced_findings = [result["policy_id"], *(c.get("policy_id", "") for c in result.get("conflicts") or []
-                                                    if c.get("decision") in {"Block", "Approval"})]
-        if (mode == "monitor" and result["decision"] != "Allow"
-                and not any(pid.startswith(ALWAYS_ENFORCED) for pid in enforced_findings)):
+        if monitor_lets_through(mode, result):
             base_event["would_decision"] = result["decision"]
             base_event["would_policy_id"] = result["policy_id"]
             span.set_attribute("mcp.would_decision", result["decision"])
@@ -3441,6 +3456,9 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
             # arguments by a keyed digest, so the original never has to be stored to recognise the approved retry.
             stored["arguments"] = await _masked_arguments(arguments, cls.dlp)
             stored["arguments_digest"] = audit_minimize.arguments_digest(arguments)
+            # The stored arguments may be masked; dispatch and the high-impact binding compare the call as it is sent
+            # with this, the same fingerprint the reservation and the dispatch intent already keep.
+            stored["call_fingerprint"] = canonical_hash({"server": server_id, "tool": tool, "arguments": arguments})
             # The reasons the approver is shown; a period approval later covers these and nothing else.
             stored["covered_policy_ids"] = sorted({result["policy_id"]} | (
                 {policy_basis["policy_id"]} if policy_basis.get("decision") == "Approval" else set()))
@@ -3622,9 +3640,14 @@ async def _open_grant(user_token: str, server_id: str, tool: str, review_item: d
     a period approval for any arguments, or a one-use approval for exactly the approved arguments."""
     try:
         rows = await db.fetch_all(
+            # Candidates are the period approvals and the one-use approvals for these very arguments (by the keyed
+            # digest; rows from before the digest compare below). Several unused one-use approvals for other arguments
+            # must not push the matching one out of the window.
             """SELECT * FROM approvals WHERE requested_by=%s AND status='APPROVED' AND revoked_at IS NULL
                  AND valid_until > now() AND request_payload->>'server_id'=%s AND request_payload->>'tool'=%s
-               ORDER BY reviewed_at DESC LIMIT 5""", (user_token, server_id, tool))
+                 AND (COALESCE(window_minutes, 0) > 0 OR request_payload->>'arguments_digest' = %s
+                      OR NOT (request_payload ? 'arguments_digest'))
+               ORDER BY reviewed_at DESC, id LIMIT 20""", (user_token, server_id, tool, audit_minimize.arguments_digest(arguments)))
     except Exception:
         return None  # not finding an approval only means asking for one again
     scope = canonical_hash(high_impact.terms(review_item)) if review_item.get("high_impact") else None

@@ -606,7 +606,28 @@ def reclaim_intake(connection) -> None:
         (VALIDATION_MAX_ATTEMPTS,))
 
 
+def reclaim_on_start(connection, started_at) -> int:
+    """A worker restarted in the middle of a scan (an upgrade, a crash) left its request VALIDATING under a lease of
+    about 87 minutes. The request goes back to the queue at once, and the interrupted try is not counted against it.
+    Only rows claimed before this process started, and only when no other intake worker reported recently, so a
+    second worker's scan in progress is never taken over."""
+    others = connection.execute(
+        """SELECT count(*) AS n FROM worker_heartbeats
+            WHERE role='intake' AND worker<>%s AND seen_at > now() - interval '2 minutes'""", (WORKER_ID,)).fetchone()
+    if others and others["n"]:
+        return 0
+    cursor = connection.execute(
+        """UPDATE mcp_intake_requests
+           SET status='VALIDATION_QUEUED', validation_attempts=GREATEST(validation_attempts-1, 0),
+               validation_lease_expires_at=NULL, updated_at=now(),
+               review_note='검증 워커가 다시 시작되어 검사를 다시 합니다.'
+           WHERE status='VALIDATING' AND updated_at < %s""", (started_at,))
+    return cursor.rowcount or 0
+
+
 def main() -> int:
+    started_at = datetime.now(UTC)
+    restarted = False
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     log("대기 중 · worker=%s" % WORKER_ID)
@@ -618,6 +639,10 @@ def main() -> int:
                     # 먼저 회수한다. 이 두 줄이 없으면 실패한 감사가 조용히 영구
                     # 대기 상태로 남는다.
                     heartbeat(connection)
+                    if not restarted:
+                        if n := reclaim_on_start(connection, started_at):
+                            log("다시 시작 전 검사 %d건을 대기열로 되돌림" % n)
+                        restarted = True
                     reclaim_intake(connection)
                     connection.commit()
 

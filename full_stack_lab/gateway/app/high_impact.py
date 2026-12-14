@@ -68,8 +68,17 @@ def bound(approval: dict | None, payload: dict, item: dict, digest) -> bool:
     stored = approval.get("request_payload") or {}
     if window(approval) and "P-HIGH-IMPACT-001" not in (stored.get("covered_policy_ids") or []):
         return False
-    keys = ("server_id", "tool", "user_token") if window(approval) else ("server_id", "tool", "arguments", "user_token")
+    keys = ("server_id", "tool", "user_token")
+    if window(approval) or payload is stored:
+        # A window covers any arguments. Dispatch checks the stored request against itself here and matches the
+        # call as sent through the intent fingerprint.
+        same_arguments = True
+    elif stored.get("call_fingerprint"):  # stored arguments may be masked: compare the call as it is sent
+        same_arguments = stored["call_fingerprint"] == digest(
+            {"server": payload.get("server_id"), "tool": payload.get("tool"), "arguments": payload.get("arguments")})
+    else:
+        same_arguments = stored.get("arguments") == payload.get("arguments")
     return (approval.get("request_fingerprint") == digest(stored)
             and stored.get("impact_scope_sha256") == digest(terms(item))
-            and all(stored.get(k) == payload.get(k) for k in keys)
+            and all(stored.get(k) == payload.get(k) for k in keys) and same_arguments
             and bool(approval.get("explanation")))
