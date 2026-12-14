@@ -3,10 +3,14 @@
 The snapshot is read from the real schema. With the database unreachable, the MCP ingress authenticates from the
 snapshot, an approved read runs on it and is journaled, and everything else (a write, a changed contract, a snapshot
 taken too long before the outage, an outage past its window, a revoked token) is refused. On recovery the journal is
-appended to the hash chain, the chain still verifies, and an intent whose call finished is not appended twice."""
+appended to the hash chain, the chain still verifies, and an intent whose call finished is not appended twice.
+MCP sessions stay bound while it is down and the ones opened then are written on recovery; a server that runs on a PC
+runs on the caller's own PC through the in-process queue, with the fields the PC runner checks (local-runner.py)."""
 from __future__ import annotations
 
+import asyncio
 import base64
+import importlib.util
 import os
 
 from cryptography.hazmat.primitives import serialization
@@ -31,12 +35,17 @@ from unittest.mock import AsyncMock, patch
 import psycopg
 from fastapi import HTTPException
 
-from app import core, db, db_outage, pac, registry, upstream
+from app import core, db, db_outage, local_jobs, mcp_sessions, pac, registry, upstream
 from app.contract import canonical_hash
 from read_scope_support import Lab, add_person
 from termination_lab_support import Checks, apply_schema, run
 
 CHECKS = Checks("database outage")
+_runner_spec = importlib.util.spec_from_file_location(
+    "local_runner", Path(__file__).resolve().parents[2] / "endpoint-agent" / "local-runner.py")
+RUNNER = importlib.util.module_from_spec(_runner_spec)
+_runner_spec.loader.exec_module(RUNNER)
+DIGEST = "d" * 64
 SCHEMA = {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"], "additionalProperties": False}
 DESCRIPTION = "Search the public docs."
 
@@ -193,7 +202,147 @@ async def main() -> int:
         CHECKS.ok("a second replay appends nothing", await db_outage.replay() == 0)
         CHECKS.ok("after the first unreachable query, requests go to the snapshot at once", db_outage.down())
         CHECKS.ok("a probe that reaches the database clears it", await db_outage.probe() and not db_outage.down())
+
+        await sessions_while_down()
+        await pc_runs_while_down(now)
     return CHECKS.finish()
+
+
+async def sessions_while_down() -> None:
+    jti = str(uuid.uuid4())
+    await mcp_sessions.register("sess-before", "emp-a", jti, "pc-1", "docs")
+    seen = await mcp_sessions.active("sess-before", "emp-a", "pc-1", "docs")
+    db_outage.mark_down()
+    try:
+        await mcp_sessions.register("sess-during", "emp-a", jti, "pc-1", "docs")
+        CHECKS.ok("while the database is down a session seen before and one opened then stay bound to their own caller",
+                  seen and await mcp_sessions.active("sess-before", "emp-a", "pc-1", "docs")
+                  and await mcp_sessions.active("sess-during", "emp-a", "pc-1", "docs")
+                  and not await mcp_sessions.active("sess-during", "emp-b", "pc-1", "docs")
+                  and not await mcp_sessions.active("sess-during", "emp-a", "pc-1", "other")
+                  and not await mcp_sessions.active("sess-never", "emp-a", "pc-1", "docs")
+                  and await mcp_sessions.refusal("sess-during") is None)
+    finally:
+        db_outage._down["since"] = 0.0
+    saved = await mcp_sessions.save_unsaved()
+    row = await db.fetch_one("SELECT principal, device_id FROM mcp_client_sessions WHERE session_hash=%s",
+                             (mcp_sessions._digest("sess-during"),))
+    CHECKS.ok("the session opened during the outage is written once the database answers",
+              saved == 1 and row and row["principal"] == "emp-a" and await mcp_sessions.active("sess-during", "emp-a", "pc-1", "docs"))
+    await mcp_sessions.terminate(reason="client-delete", session_id="sess-before")
+    db_outage.mark_down()
+    try:
+        CHECKS.ok("a terminated session is not trusted from memory", not await mcp_sessions.active("sess-before", "emp-a", "pc-1", "docs"))
+    finally:
+        db_outage._down["since"] = 0.0
+
+
+def pc_snapshot(now: datetime, *, expires: timedelta = timedelta(days=3)) -> dict:
+    snap = snapshot(now - timedelta(minutes=1))
+    snap["tools"] = [{**tool_row("search", "r"), "server_id": "pcdocs", "endpoint": "local:pcdocs"}]
+    snap["use_state"] = {"pcdocs/search": True}
+    snap["devices"] = [{"endpoint_id": "pc-1", "owner_token": "emp-a", "device_epoch": 3, "key_prefix": "x", "key_hash": "x",
+                        "scopes": ["enforcement"], "controls": ["ctl-1", "legacy"], "servers": ["pcdocs"], "local_uid": 1001,
+                        "runs_local": True}]
+    snap["local_grants"] = [{"device_id": "pc-1", "server_id": "pcdocs", "manifest_sha256": DIGEST, "policy_generation": 4,
+                             "signature_generation": 2, "expires_at": (now + expires).isoformat(), "lifecycle": "OPERATING"}]
+    snap["local_policy_version"] = "lpv-1"
+    return snap
+
+
+async def pc_runs_while_down(now: datetime) -> None:
+    manifest = {"server_id": "pcdocs", "approval": {"generation": 2}}
+    local = {"manifest_sha256": DIGEST, "manifest": manifest, "signature": "sig"}
+    spec = {"endpoint": "local:pcdocs", "local": local}
+    with patch.object(registry, "server", lambda sid: spec if sid == "pcdocs" else None), \
+            patch.object(registry, "pinned_protocol", lambda sid: "2025-06-18"), \
+            patch.object(local_jobs, "control_generation", lambda sid: "gen-1"), \
+            patch.object(local_jobs, "approval_window", lambda manifest: None):
+        snap = pc_snapshot(now)
+        db_outage.outage_over()
+        db_outage.keep(snap)
+        CHECKS.ok("a PC-run server is reachable only from a PC that held its approval",
+                  db_outage.local_grant(snap, "pc-1", "pcdocs", now) is not None
+                  and db_outage.local_grant(snap, "pc-9", "pcdocs", now) is None
+                  and db_outage.local_grant(pc_snapshot(now, expires=-timedelta(minutes=1)), "pc-1", "pcdocs", now) is None)
+
+        marker = db_outage.active.set({"snapshot": snap})
+        transport = local_jobs.transport_context.set({"_principal": "emp-a", "jti": "jti-1"})
+        try:
+            client = local_jobs.LocalClient("pc-1", local, 30, discovery=False)
+            client.principal = "emp-a"
+            listed = await client.list_tools()
+            call = asyncio.create_task(client.call_tool("search", {"q": "x"}))
+            job = await db_outage.local_claim("pc-1", 2, None)
+            second = await db_outage.local_claim("pc-1", 0.1, None)
+            control = db_outage.local_control("pc-1", job["id"])
+            started = db_outage.local_control("pc-1", job["id"], start=True)
+            try:
+                for granted in (control, started):
+                    RUNNER.check_control(job, granted)
+                fields_match = True
+            except ValueError:
+                fields_match = False
+            try:
+                db_outage.local_control("pc-1", job["id"], start=True)
+                restarted = True
+            except local_jobs.NotStarted:
+                restarted = False
+            try:
+                db_outage.local_control("pc-2", job["id"])
+                other_pc = True
+            except local_jobs.NotStarted:
+                other_pc = False
+            accepted = await db_outage.local_complete(
+                "pc-1", job["id"], {"content": [{"type": "text", "text": "ok"}], "isError": False}, None,
+                stopped=True, retained=False, diagnostics=None)
+            result = await asyncio.wait_for(call, 5)
+            CHECKS.ok("tools/list comes from the snapshot's approved contract", [t.name for t in listed.tools] == ["search"])
+            CHECKS.ok("the PC claims the queued call, one at a time, with the fields its runner checks",
+                      job["method"] == "tools/call" and job["account_uid"] == 1001 and job["device_policy"] == "ctl-1"
+                      and job["policy_generation"] == 4 and job["control_sha256"] == "gen-1" and second is None and fields_match,
+                      job=str(job)[:300])
+            CHECKS.ok("the start grant is given once and only to that PC", not restarted and not other_pc)
+            CHECKS.ok("the PC's answer reaches the call", accepted and result.content[0].text == "ok" and not result.is_error)
+            CHECKS.ok("a finished job takes no second answer",
+                      not await db_outage.local_complete("pc-1", job["id"], {"content": []}, None, stopped=True,
+                                                         retained=False, diagnostics=None))
+
+            refused = []
+            for name, device_id, method in (("another PC", "pc-9", "tools/call"), ("a tools/list job", "pc-1", "tools/list")):
+                try:
+                    await db_outage.local_exchange(device_id, local, method, {} if method == "tools/list" else
+                                                   {"name": "search", "arguments": {}}, 5)
+                    refused.append(False)
+                except local_jobs.NotStarted:
+                    refused.append(True)
+            CHECKS.ok("no job is queued for a PC without the approval, or for anything but a call", all(refused))
+
+            failing = asyncio.create_task(db_outage.local_exchange("pc-1", local, "tools/call",
+                                                                   {"name": "search", "arguments": {"q": "y"}}, 5))
+            job = await db_outage.local_claim("pc-1", 2, None)
+            db_outage.local_control("pc-1", job["id"], start=True)
+            await db_outage.local_complete("pc-1", job["id"], None, "failed", stopped=True, retained=False,
+                                           diagnostics={"kind": "exited", "exit_code": 1})
+            try:
+                await asyncio.wait_for(failing, 5)
+                failure = ""
+            except local_jobs.LocalExecutionError as exc:
+                failure = str(exc)
+            CHECKS.ok("a PC failure comes back as the runner's diagnostic", "종료 코드 1" in failure, failure=failure)
+
+            unclaimed = asyncio.create_task(db_outage.local_exchange("pc-1", local, "tools/call",
+                                                                     {"name": "search", "arguments": {"q": "z"}}, 0.3))
+            try:
+                await unclaimed
+                missed = False
+            except local_jobs.NotStarted:
+                missed = True
+            CHECKS.ok("a call no PC took ends as not started", missed)
+        finally:
+            local_jobs.transport_context.reset(transport)
+            db_outage.active.reset(marker)
+
 
 
 if __name__ == "__main__":

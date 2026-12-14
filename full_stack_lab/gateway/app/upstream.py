@@ -237,8 +237,13 @@ async def release_pool(endpoint: str | None, principal: str | None, reason: str)
 
 
 async def close_downstream(principal: str, conversation: tuple[str, str]) -> None:
+    from . import db_outage, mcp_sessions
     digest = upstream_sessions.conversation_id(conversation)
     await _sessions.close(principal=principal, conversation=digest)
+    if db_outage.down():
+        # The client closed it; nothing else can be recorded until the database answers.
+        mcp_sessions.forget(conversation[0])
+        return
     await db.execute("INSERT INTO upstream_pool_events(endpoint, principal, reason) VALUES (NULL,%s,%s)",
                      (principal, "downstream:" + digest))
     from . import mcp_sessions

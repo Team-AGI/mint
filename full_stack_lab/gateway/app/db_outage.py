@@ -10,8 +10,10 @@ P-CONTROL-DEGRADED-002: the account is active and its token not revoked, the ser
 registry file carries audiences and suspensions), the tool is approved, reviewed and in use, its live contract still
 matches the approved hashes, the arguments fit the approved schema, nothing in them names a destination or carries
 personal data, secrets or untrusted content, the tool needs no consent, approval or confirmation, no organisation
-rules are in force, and the person is within the call ceilings (counted here). Servers that run on a PC or that use
-each person's own credentials are not reachable this way. Everything else is refused as before.
+rules are in force, and the person is within the call ceilings (counted here). Servers that use each person's own
+credentials are not reachable this way. A server that runs on a PC runs on the caller's own PC, under the approval the
+snapshot holds for that PC, through a job queue kept in this process (the database one is down); the PC checks the
+live contract against the approved hashes as it does for every call. Everything else is refused as before.
 
 The snapshot must be from before the outage (at most SNAPSHOT_MAX_AGE_SECONDS older than its start) and the outage
 no older than DEGRADED_GRACE_SECONDS; its start is kept in a file so a restart does not extend it. Each decision is
@@ -26,8 +28,9 @@ import json
 import logging
 import os
 import time
+import uuid
 from collections import deque
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -102,7 +105,7 @@ def _write(path: Path, text: str) -> None:
 
 async def capture() -> dict:
     """Read what decides an approved call while the database answers."""
-    from . import core, endpoint_plane, tool_sunset
+    from . import core, endpoint_plane, local_jobs, registry, tool_sunset
     principals = await db.fetch_all(
         """SELECT token, user_id, email, display_name, role, department, job_title, status, managed_required, org_unit_id
              FROM principals""")
@@ -131,7 +134,7 @@ async def capture() -> dict:
         for name in names:
             state = states.get(name) or {}
             use_state[f"{server_id}/{name}"] = bool(state.get("available", True) and state.get("active"))
-    devices = []
+    devices, grants = [], []
     for device in await db.fetch_all(
             "SELECT * FROM endpoint_agents WHERE status='active' AND managed_state='active' AND device_epoch IS NOT NULL"):
         try:
@@ -140,11 +143,28 @@ async def capture() -> dict:
             continue
         if not endpoint_plane.policy_installed(policy, device["policy_hash"], device["configuration_hashes"]):
             continue
+        held = list(endpoint_plane.held_servers(device, policy))
+        heartbeat = device.get("heartbeat_at")
         devices.append({"endpoint_id": device["endpoint_id"], "owner_token": device["owner_token"],
                         "device_epoch": device["device_epoch"], "key_prefix": device["key_prefix"],
                         "key_hash": device["key_hash"], "scopes": list(device["scopes"] or []),
                         "controls": [policy["control_hash"], endpoint_plane.legacy_hash(policy)],
-                        "servers": list(endpoint_plane.held_servers(device, policy))})
+                        "servers": held, "local_uid": device.get("local_uid"),
+                        # local_jobs._device: a runner account and a fresh check report
+                        "runs_local": bool((device.get("local_uid") or (device.get("detail") or {}).get("local_sid"))
+                                           and heartbeat and (datetime.now(UTC) - heartbeat).total_seconds() < 180)})
+        for server_id in held:
+            local = (registry.server(server_id) or {}).get("local") or {}
+            if not local.get("manifest_sha256"):
+                continue
+            async with db.transaction() as connection:
+                row = await local_jobs.authorized(connection, device, server_id, local["manifest_sha256"], "tools/call")
+            if row and row["observed"] and not row["handover"]:
+                grants.append({"device_id": device["endpoint_id"], "server_id": server_id,
+                               "manifest_sha256": row["manifest_sha256"], "policy_generation": row["policy_generation"],
+                               "signature_generation": row["signature_generation"],
+                               "expires_at": row["expires_at"].isoformat(), "lifecycle": row["lifecycle"] or "OBSERVING"})
+    version = await db.fetch_one("SELECT local_execution_policy_version() AS version")
     editor = await db.fetch_one("SELECT active FROM policy_editor_state WHERE singleton")
     return {
         "taken_at": datetime.now(UTC).isoformat(),
@@ -154,6 +174,8 @@ async def capture() -> dict:
                   for row in tools],
         "use_state": use_state,
         "devices": devices,
+        "local_grants": grants,
+        "local_policy_version": version["version"] if version else None,
         "organisation_rules": bool(editor and editor["active"]),
         "enforcement": await core.enforcement_mode(),
     }
@@ -234,20 +256,37 @@ def managed_failure(snap: dict, row: dict, claims: dict, server: str | None = No
     return None
 
 
+def _device_by_key(snap: dict, key: str | None) -> dict | None:
+    import hmac
+    from .endpoint_plane import _hash_key
+    if not key or len(key) < 16:
+        return None
+    digest = _hash_key(key)
+    return next((d for d in snap.get("devices") or [] if d.get("key_prefix") == key[:8] and d.get("key_hash")
+                 and hmac.compare_digest(d["key_hash"], digest)), None)
+
+
+def device(key: str | None, scope: str) -> dict:
+    """endpoint_device while the database is down: a managed PC that was in order at the snapshot."""
+    snap, why = usable()
+    if not snap:
+        raise PermissionError(f"데이터베이스에 연결되지 않아 지금은 처리할 수 없습니다. ({why})")
+    found = _device_by_key(snap, key)
+    if not found or (scope and scope not in found.get("scopes", [])):
+        raise PermissionError("엔드포인트 장치 자격이 유효하지 않습니다.")
+    return {**found, "degraded": True}
+
+
 def device_token(key: str | None) -> dict:
     """/oauth/device-token while the database is down: a managed PC that was in order at the snapshot keeps getting
     its five-minute MCP token, so the outage window is not cut short by the token's lifetime."""
-    import hmac
     from .agent_contract import issue_token
-    from .endpoint_plane import _hash_key
     snap, why = usable()
     if not snap:
         raise PermissionError(f"데이터베이스에 연결되지 않아 지금은 발급할 수 없습니다. ({why})")
     if not key or len(key) < 16:
         raise PermissionError("엔드포인트 장치 자격이 필요합니다.")
-    digest = _hash_key(key)
-    device = next((d for d in snap.get("devices") or [] if d.get("key_prefix") == key[:8] and d.get("key_hash")
-                   and hmac.compare_digest(d["key_hash"], digest)), None)
+    device = _device_by_key(snap, key)
     if not device or "enforcement" not in device.get("scopes", []):
         raise PermissionError("엔드포인트 장치 자격이 유효하지 않습니다.")
     row = person(snap, token=device["owner_token"])
@@ -312,8 +351,10 @@ def gap(snap: dict, principal: dict | None, server_id: str, tool: str, arguments
     if snap.get("organisation_rules"):
         return "organisation rules in force"
     spec = registry.server(server_id) or {}
-    if not spec or spec.get("local") or str(spec.get("endpoint") or "").startswith("local:"):
-        return "runs on a PC"
+    if not spec:
+        return "not registered"
+    if str(spec.get("endpoint") or "").startswith("local:") and not (spec.get("local") or {}).get("manifest_sha256"):
+        return "no approved PC manifest"
     if user_credentials.service_for(spec):
         return "per-person credential"
     if not registry.usable(server_id, principal["token"]) or tool not in registry.reviewed_tools(server_id):
@@ -394,6 +435,8 @@ async def call(payload: dict, cls, request_id: str, trace_id: str, laps) -> dict
         claims = payload.get("transport_claims") or {}
         if failure := managed_failure(snap, principal, claims, server_id):
             reason = failure
+        elif runs_on_pc(server_id) and not local_grant(snap, claims.get("device_id"), server_id, now):
+            reason = "not approved to run on this PC"
     if not reason:
         try:
             found = await core.privacy.analyze(core._outbound_text(arguments), core._privacy_ignore(cls))
@@ -481,6 +524,181 @@ async def _send(snap: dict, server_id: str, tool: str, arguments: dict, token: s
     return await asyncio.to_thread(core._guarded_result, out, protocol, schema), ""
 
 
+# ── PC execution ────────────────────────────────────────────────────────────
+# The fields local_jobs.claim hands a runner and validate_job answers, kept here while the database is down.
+_local_jobs: dict[str, dict] = {}
+_local_wake: dict[str, asyncio.Event] = {}
+
+
+def runs_on_pc(server_id: str) -> bool:
+    from . import registry
+    return str((registry.server(server_id) or {}).get("endpoint") or "").startswith("local:")
+
+
+def local_grant(snap: dict, device_id: str | None, server_id: str, now: datetime | None = None) -> dict | None:
+    """The approval this PC held for the server's current manifest at the snapshot, still in force."""
+    from . import registry
+    now = now or datetime.now(UTC)
+    digest = ((registry.server(server_id) or {}).get("local") or {}).get("manifest_sha256")
+    device = next((d for d in snap.get("devices") or [] if d["endpoint_id"] == device_id), None)
+    if not digest or not device or not device.get("runs_local"):
+        return None
+    return next((g for g in snap.get("local_grants") or [] if g["device_id"] == device_id and g["server_id"] == server_id
+                 and g["manifest_sha256"] == digest and g["lifecycle"] == "OPERATING"
+                 and datetime.fromisoformat(g["expires_at"]) > now), None)
+
+
+def local_waiting(device_id: str) -> bool:
+    return any(j["device_id"] == device_id and j["state"] == "queued" for j in _local_jobs.values())
+
+
+def local_job(job_id: str) -> dict | None:
+    return _local_jobs.get(str(job_id))
+
+
+def _wake(device_id: str) -> None:
+    _local_wake.setdefault(device_id, asyncio.Event()).set()
+
+
+def _view(job: dict) -> dict:
+    return {key: (value.isoformat() if isinstance(value, datetime) else value)
+            for key, value in job.items() if not key.startswith("_")}
+
+
+async def local_exchange(device_id: str, local: dict, method: str, params: dict, timeout: float) -> dict:
+    """local_jobs.exchange for a call allowed on this path: queue it for the caller's own PC and wait for the answer."""
+    from . import local_jobs
+    local_jobs.validate_params(params)
+    snap = (active.get() or {}).get("snapshot") or {}
+    server = local["manifest"]["server_id"]
+    now = datetime.now(UTC)
+    grant = local_grant(snap, device_id, server, now)
+    device = next((d for d in snap.get("devices") or [] if d["endpoint_id"] == device_id), None)
+    transport = local_jobs.transport_context.get()
+    if method != "tools/call" or not grant or not device or transport.get("_principal") != device["owner_token"]:
+        raise local_jobs.NotStarted("데이터베이스에 연결되지 않아 이 엔드포인트의 로컬 실행 승인을 확인할 수 없습니다.")
+    local_jobs.approval_window(local["manifest"])
+    if sum(1 for j in _local_jobs.values() if j["device_id"] == device_id and j["state"] == "queued") >= local_jobs.QUEUE_LIMIT:
+        raise local_jobs.NotStarted("로컬 실행 대기열 또는 생성률 상한입니다.", "P-RATE-003")
+    run = min(timeout, local_jobs.RUN_SECONDS)
+    wait = run + min(local_jobs.PREPARE_SECONDS, max(0, timeout - run))
+    job = {"id": str(uuid.uuid4()), "device_id": device_id, "user_token": device["owner_token"], "server_id": server,
+           "manifest_sha256": local["manifest_sha256"], "manifest": local["manifest"], "signature": local["signature"],
+           "method": method, "params": params, "created_at": now, "deadline": now + timedelta(seconds=wait),
+           "policy_generation": grant["policy_generation"], "device_epoch": device["device_epoch"],
+           "device_policy": device["controls"][0], "request_id": None, "token_jti": transport.get("jti"),
+           "control_sha256": local_jobs.control_generation(server), "policy_version": snap.get("local_policy_version"),
+           "run_seconds": run, "conversation_hash": None, "process_group": None, "state": "queued", "claimed_at": None,
+           "started_at": None, "finished_at": None, "lease_until": None, "stop_requested": False,
+           "account_uid": device.get("local_uid"), "database_outage": True}
+    job["_done"] = asyncio.get_running_loop().create_future()
+    job["_failure"] = False
+    _local_jobs[job["id"]] = job
+    _wake(device_id)
+    try:
+        await asyncio.wait_for(asyncio.shield(job["_done"]), wait)
+    except TimeoutError:
+        claimed = job["claimed_at"] is not None
+        job.update(state="expired", stop_requested=True)
+        if not claimed:
+            raise local_jobs.NotStarted("엔드포인트가 로컬 실행 요청을 받지 않았습니다.") from None
+        raise TimeoutError("로컬 실행 결과가 기한 안에 오지 않았습니다.") from None
+    finally:
+        asyncio.get_running_loop().call_later(local_jobs.RUN_SECONDS, _local_jobs.pop, job["id"], None)
+    if job["state"] != "done":
+        raise TimeoutError("수령 뒤 로컬 실행 결과를 확인하지 못했습니다.")
+    if job["error"]:
+        raise (local_jobs.LocalExecutionError if job["_failure"] else RuntimeError)(job["error"])
+    return job["result"]
+
+
+async def local_claim(device_id: str, wait: float, resume) -> dict | None:
+    """local_jobs.claim: one job at a time per PC. A kept read process is not resumed while the database is down."""
+    from . import local_jobs
+    if resume:
+        return None
+    loop = asyncio.get_running_loop()
+    end = loop.time() + wait
+    while True:
+        wake = _local_wake.setdefault(device_id, asyncio.Event())
+        wake.clear()
+        now = datetime.now(UTC)
+        mine = sorted((j for j in _local_jobs.values() if j["device_id"] == device_id), key=lambda j: j["created_at"])
+        busy = any(j["state"] == "claimed" and j["deadline"] > now for j in mine)
+        job = None if busy else next((j for j in mine if j["state"] == "queued" and j["deadline"] > now), None)
+        if job:
+            job.update(state="claimed", claimed_at=now,
+                       lease_until=min(job["deadline"], now + timedelta(seconds=local_jobs.CLAIM_SECONDS)))
+            return _view(job)
+        remaining = end - loop.time()
+        if remaining <= 0:
+            return None
+        try:
+            await asyncio.wait_for(wake.wait(), remaining)
+        except TimeoutError:
+            pass
+
+
+def local_control(device_id: str, job_id: str, *, start: bool = False) -> dict:
+    """local_jobs.validate_job for a job queued on this path."""
+    from . import local_jobs, registry
+    job = _local_jobs.get(str(job_id))
+    if not job or job["device_id"] != device_id:
+        raise local_jobs.NotStarted("이 엔드포인트의 요청이 아닙니다.")
+    if job["stop_requested"]:
+        raise local_jobs.NotStarted("중지 요청이 기록된 로컬 작업입니다.")
+    now = datetime.now(UTC)
+    snap, _ = usable(now)
+    grant = local_grant(snap or {}, device_id, job["server_id"], now)
+    if (not grant or grant["policy_generation"] != job["policy_generation"] or job["state"] != "claimed"
+            or job["deadline"] <= now or job["lease_until"] <= now
+            or local_jobs.control_generation(job["server_id"]) != job["control_sha256"]
+            or ((registry.server(job["server_id"]) or {}).get("local") or {}).get("manifest_sha256") != job["manifest_sha256"]):
+        raise local_jobs.NotStarted("정책·서명 세대·철회 상태가 바뀌었거나 실행 기한이 지났습니다.")
+    if start:
+        if job["started_at"] is not None:
+            raise local_jobs.NotStarted("이미 실행을 시작한 요청입니다. 다시 실행하지 않습니다.")
+        job["started_at"] = now
+        job["deadline"] = min(job["deadline"], now + timedelta(seconds=min(local_jobs.RUN_SECONDS, job["run_seconds"])))
+        job["lease_until"] = job["deadline"]
+    elif job["started_at"] is None:
+        job["lease_until"] = min(job["deadline"], now + timedelta(seconds=local_jobs.CLAIM_SECONDS))
+    tools = [t for t in snap.get("tools") or [] if t["server_id"] == job["server_id"]]
+    return {"policy_generation": grant["policy_generation"], "manifest_sha256": grant["manifest_sha256"],
+            "signature_generation": grant["signature_generation"], "revoked": False, "lifecycle": grant["lifecycle"],
+            "device_epoch": job["device_epoch"], "device_policy": job["device_policy"], "account_uid": job["account_uid"],
+            "policy_version": job["policy_version"], "control_sha256": job["control_sha256"],
+            "protocol_version": registry.pinned_protocol(job["server_id"]),
+            "expires_at": grant["expires_at"], "deadline": job["deadline"].isoformat(),
+            "contracts": {t["name"]: {"description_sha256": t["approved_description_hash"],
+                                      "schema_sha256": t["approved_schema_hash"],
+                                      "output_schema_sha256": t["approved_output_schema_hash"],
+                                      "description_clean_sha256": local_jobs.clean_description_hash(t)} for t in tools}}
+
+
+async def local_complete(device_id: str, job_id: str, result: dict | None, error: str | None, *, stopped: bool,
+                         retained: bool, diagnostics: dict | None) -> bool:
+    """local_jobs.complete for a job queued on this path."""
+    from . import local_jobs
+    job = _local_jobs.get(str(job_id))
+    if not job or job["device_id"] != device_id or job["claimed_at"] is None or job["state"] == "done" or job["_done"].done():
+        return False
+    if (result is None) == (error is None):
+        raise ValueError("결과와 오류 중 하나만 보냅니다.")
+    if retained or not stopped:
+        raise ValueError("컨테이너 정지 확인이 필요합니다.")
+    if result is not None and len(json.dumps(result)) > local_jobs.MAX_RESULT_BODY:
+        result, error = None, "로컬 실행 결과가 상한을 넘었습니다."
+    if error is not None and diagnostics is not None:
+        error = await local_jobs.failure_message(error, diagnostics)
+        job["_failure"] = True
+    now = datetime.now(UTC)
+    ok = job["state"] == "claimed" and job["deadline"] > now and not job["stop_requested"]
+    job.update(state="done" if ok else "expired", result=result, error=error and error[:500], finished_at=now)
+    job["_done"].set_result(None)
+    return True
+
+
 def dispatch_allowed(principal: str, server_id: str, endpoint: str) -> bool:
     """upstream._dispatch_allowed from the snapshot, for a call on this path."""
     from . import registry
@@ -535,6 +753,8 @@ async def maintain() -> None:
                 continue
         try:
             keep(await capture())
+            from . import mcp_sessions
+            await mcp_sessions.save_unsaved()
             if journal_path().exists():
                 started = outage_path().read_text(encoding="utf-8").strip() if outage_path().exists() else ""
                 appended = await replay()

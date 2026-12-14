@@ -369,6 +369,10 @@ async def _read_conversation(connection, device, server, local, method, params, 
 
 
 async def exchange(device_id: str, local: dict, method: str, params: dict, timeout: float, *, handover: bool = True) -> dict:
+    from . import db_outage
+    if db_outage.active.get() is not None:
+        # A call allowed while the database is down: its queue is in this process (db_outage).
+        return await db_outage.local_exchange(device_id, local, method, params, timeout)
     validate_params(params)
     device = await _device(device_id)
     control = await _device_control(device)
@@ -655,8 +659,14 @@ class LocalClient:
 
     async def list_tools(self, cursor=None, **_):
         if not self.discovery:
-            rows = await db.fetch_all("SELECT name, description, input_schema, output_schema FROM mcp_tools"
-                                      " WHERE server_id=%s AND enabled ORDER BY name", (self.local["manifest"]["server_id"],))
+            from . import db_outage
+            outage = db_outage.active.get()
+            if outage is not None:
+                rows = sorted((t for t in outage["snapshot"].get("tools") or []
+                               if t["server_id"] == self.local["manifest"]["server_id"]), key=lambda t: t["name"])
+            else:
+                rows = await db.fetch_all("SELECT name, description, input_schema, output_schema FROM mcp_tools"
+                                          " WHERE server_id=%s AND enabled ORDER BY name", (self.local["manifest"]["server_id"],))
             return types.ListToolsResult.model_validate({"tools": [
                 {"name": r["name"], "description": r["description"], "inputSchema": r["input_schema"],
                  **({"outputSchema": r["output_schema"]} if r["output_schema"] is not None else {})} for r in rows]})
