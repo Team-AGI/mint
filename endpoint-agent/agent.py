@@ -1061,6 +1061,14 @@ def listener_findings(policy: dict) -> list[dict]:
 
 # ── 게이트웨이 통신 ──────────────────────────────────────────────────────────
 
+class KitRefusal(ValueError):
+    """A sentence about the kit's own gateway address or certificate: installer screens show it whole."""
+
+    @property
+    def kit_reason(self):
+        return str(self)
+
+
 def tls_context(certificate: str | None = None, fingerprint: str | None = None) -> ssl.SSLContext:
     ca_file = setting("ENDPOINT_CA_FILE", "")
     if certificate is None and ca_file:
@@ -1073,10 +1081,10 @@ def tls_context(certificate: str | None = None, fingerprint: str | None = None) 
     if certificate or fingerprint:
         blocks = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", certificate, re.S)
         if len(blocks) != 1 or certificate.strip() != blocks[0]:
-            raise ValueError("설치 키트에는 루트 인증서 하나만 허용합니다")
+            raise KitRefusal("설치 키트에는 루트 인증서 하나만 허용합니다")
         expected = fingerprint.replace(":", "").lower()
         if not re.fullmatch(r"[0-9a-f]{64}", expected) or hashlib.sha256(ssl.PEM_cert_to_DER_cert(blocks[0])).hexdigest() != expected:
-            raise ValueError("CA SHA-256 지문이 일치하지 않습니다")
+            raise KitRefusal("CA SHA-256 지문이 일치하지 않습니다")
         context.load_verify_locations(cadata=certificate)
     return context
 
@@ -1305,10 +1313,10 @@ def summarise_samples(samples: list, failed: int, probes: int) -> dict:
 def validate_gateway() -> None:
     parsed = urlsplit(GATEWAY_URL)
     if not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("게이트웨이 기본 주소가 올바르지 않습니다")
+        raise KitRefusal("게이트웨이 기본 주소가 올바르지 않습니다")
     if parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname in {"gateway", "localhost", "127.0.0.1", "::1"}):
         return
-    raise ValueError("원격 게이트웨이는 HTTPS만 허용합니다")
+    raise KitRefusal("원격 게이트웨이는 HTTPS만 허용합니다")
 
 
 def main() -> int:

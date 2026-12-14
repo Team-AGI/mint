@@ -856,7 +856,7 @@ def main() -> int:
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
         if DIAGNOSTIC:
             DIAGNOSTIC("bootstrap", exc)
-        print(f"\n설치하지 못했습니다: {type(exc).__name__}", file=sys.stderr)
+        print(f"\n설치하지 못했습니다: {getattr(exc, 'kit_reason', None) or type(exc).__name__}", file=sys.stderr)
         return 1
 
 
@@ -886,8 +886,9 @@ def connect(managed, employee: str, account: str, isolated: bool, args, started:
         prepared = managed.enroll(bundle, account, pwd.getpwnam(account).pw_uid, mode)
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
         managed.diagnostic("enroll", exc, credentials)
-        raise Failed("연결 등록·정책 수신에 실패했습니다. " + managed.preparation_error(exc)
-                     + " · 기존 설치는 유지됩니다.") from None
+        reason = managed.preparation_error(exc)
+        raise Failed("연결 등록·정책 수신에 실패했습니다. " + reason
+                     + ("" if "유지" in reason else " · 기존 설치는 유지됩니다.")) from None
     credentials.append(prepared[0]["device_key"])
     managed.diagnostic("prepared", None)
     if installed(account):
