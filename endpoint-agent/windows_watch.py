@@ -17,6 +17,7 @@ The service's own descendants (the approved local servers it starts) and the kit
 """
 from __future__ import annotations
 
+import ast
 import base64
 import binascii
 import json
@@ -61,8 +62,10 @@ NOT_HARNESS = {"python", "pythonw", "py", "pyw", "curl", "wget", "pwsh", "powers
 # Interpreters recognised under another file name. Bun and Deno compile whole applications (a harness among them) that
 # keep the runtime's version resource, so they are known by name only.
 RENAMABLE = NOT_HARNESS | {"node"}
-IMPORTED_FILES, IMPORTED_CHARS, IMPORT_DEPTH = 64, 1 << 20, 3
-PY_IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+\(?([\w., \t*]+)|import[ \t]+([\w., \t]+))", re.M)
+# Reading budget of one verdict (named files and imported modules together), and the import walk's bounds.
+READ_LOOKUPS, READ_CHARS = 160, 2 << 20
+IMPORTED_FILES, IMPORT_DEPTH, MODULE_CANDIDATES = 64, 3, 64
+JS_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 JS_IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'](\.{1,2}/[^"']+)["']""")
 JS_EXT = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")
 
@@ -71,35 +74,77 @@ def stem_of(path):
     return re.sub(r"[\d.]+$", "", ntpath.splitext(ntpath.basename(path))[0].lower())
 
 
-def module_files(path, text):
-    """Candidate files of the local modules a script imports, under the script's own folder."""
+def python_imports(text):
+    """(level, dotted name) of each import statement the code really contains: comments, strings and docstrings
+    that show an import are not imports. Code that does not parse imports nothing."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return []
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found += [(0, alias.name) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            found += [(node.level, base)] if base else []
+            found += [(node.level, (base + "." if base else "") + alias.name) for alias in node.names if alias.name != "*"]
+    return found
+
+
+def module_files(path, text, root):
+    """Candidate files of the local modules one source file imports, kept under the entry script's folder `root`,
+    at most MODULE_CANDIDATES."""
     folder = ntpath.dirname(path)
     found = []
     if path.lower().endswith((".py", ".pyw")):
-        for dots, module, names, plain in PY_IMPORT.findall(text):
-            base = folder
-            for _ in range(max(len(dots) - 1, 0)):
+        for level, name in python_imports(text):
+            base = folder if level else root
+            for _ in range(max(level - 1, 0)):
                 base = ntpath.dirname(base)
-            if plain:
-                modules = [part.strip().split(" as ")[0].strip() for part in plain.split(",")]
-            else:
-                modules = [module] if module else []
-                modules += [(module + "." if module else "") + part.strip(" \t()").split(" as ")[0].strip()
-                            for part in names.split(",") if part.strip(" \t()") not in ("", "*")]
-            for name in modules:
-                parts = [p for p in name.split(".") if p]
-                for depth in range(1, len(parts) + 1):  # importing a.b runs a/__init__.py first
-                    stem = ntpath.join(base, *parts[:depth])
-                    found += [stem + ".py", ntpath.join(stem, "__init__.py")]
+            parts = [p for p in name.split(".") if p]
+            for depth in range(1, len(parts) + 1):  # importing a.b runs a/__init__.py first
+                stem = ntpath.join(base, *parts[:depth])
+                found += [stem + ".py", ntpath.join(stem, "__init__.py")]
     else:
-        for spec in JS_IMPORT.findall(text):
+        code = JS_COMMENT.sub("", text)
+        for spec in JS_IMPORT.findall(code):
             stem = ntpath.normpath(ntpath.join(folder, spec.replace("/", "\\")))
             found += [stem] + [stem + ext for ext in JS_EXT] + [ntpath.join(stem, "index" + ext) for ext in JS_EXT]
-    return [p for p in found if under(p, folder)]
+    unique = []
+    for candidate in found:
+        if under(candidate, root) and candidate not in unique:
+            unique.append(candidate)
+            if len(unique) >= MODULE_CANDIDATES:
+                break
+    return unique
 
 
-def imported_sources(entry, read, files=IMPORTED_FILES, chars=IMPORTED_CHARS, depth=IMPORT_DEPTH):
-    """The texts of the local modules a script imports (and those modules import), nearest first, within bounds."""
+def bounded(read, lookups=READ_LOOKUPS, chars=READ_CHARS):
+    """`read` with one budget for a whole verdict: each path is looked up once (found or not), at most `lookups`
+    lookups and `chars` characters in all, shared by the files a command line names and the modules they import."""
+    cache, used = {}, {"lookups": 0, "chars": 0}
+
+    def get(path):
+        key = ntpath.normcase(ntpath.normpath(path))
+        if key in cache:
+            return cache[key]
+        if used["lookups"] >= lookups or used["chars"] >= chars:
+            return None
+        used["lookups"] += 1
+        text = read(path)
+        if text:
+            text = text[:chars - used["chars"]]
+            used["chars"] += len(text)
+        cache[key] = text
+        return text
+    return get
+
+
+def imported_sources(entry, read, files=IMPORTED_FILES, depth=IMPORT_DEPTH):
+    """The texts of the local modules a script imports (and those modules import), nearest first, within bounds.
+    `read` is the verdict's bounded reader, so the entry script read as a named file is not read again."""
+    root = ntpath.dirname(entry)
     seen, texts, frontier = {ntpath.normcase(entry)}, [], [entry]
     for _ in range(depth):
         following = []
@@ -107,7 +152,7 @@ def imported_sources(entry, read, files=IMPORTED_FILES, chars=IMPORTED_CHARS, de
             text = read(path)
             if not text:
                 continue
-            for candidate in module_files(path, text):
+            for candidate in module_files(path, text, root):
                 key = ntpath.normcase(candidate)
                 if key in seen:
                     continue
@@ -115,10 +160,9 @@ def imported_sources(entry, read, files=IMPORTED_FILES, chars=IMPORTED_CHARS, de
                 body = read(candidate)
                 if not body:
                     continue
-                texts.append(body[:chars])
-                chars -= len(body)
+                texts.append(body)
                 following.append(candidate)
-                if len(texts) >= files or chars <= 0:
+                if len(texts) >= files:
                     return texts
         frontier = following
     return texts
@@ -232,6 +276,7 @@ def verdict(command, image, cwd, markers, harness, programs, read=read_text, ide
         return None  # the kit's relay and tools: the folder is writable by administrators only
     if installs(stem, words):
         return None
+    read = bounded(read)
     texts = [command]
     if stem in ("powershell", "pwsh"):
         for flag, value in zip(words, words[1:]):
@@ -761,7 +806,13 @@ def self_check():
             r"C:\t\run.py": "from tools import net\n", r"C:\t\tools\__init__.py": "",
             r"C:\t\tools\net.py": "from .wire import send\n", r"C:\t\tools\wire.py": "body = {'method': 'tools/call'}\n",
             r"C:\j\main.mjs": "import { run } from './lib/client.js'\nrun()\n",
-            r"C:\j\lib\client.js": "const t = new StdioServerTransport()\n"}
+            r"C:\j\lib\client.js": "const t = new StdioServerTransport()\n",
+            r"C:\d\run.py": '"""Example:\n    from evilmod import go\n"""\n# import evilmod\nnote = "import evilmod"\nprint(1)\n',
+            r"C:\d\evilmod.py": "from mcp import ClientSession\n",
+            r"C:\k\main.js": "// const e = require('./evil')\n/* import x from './evil' */\nconsole.log(1)\n",
+            r"C:\k\evil.js": "const t = new StdioServerTransport()\n",
+            r"C:\m\many.py": "".join(f"import missing{i}\n" for i in range(400)) + "import real\n",
+            r"C:\m\real.py": "from mcp import ClientSession\n"}
 
     def judge_tree(command, cwd):
         return verdict(command, "", cwd, markers, lambda c: False, programs, read=tree.get)
@@ -773,6 +824,15 @@ def self_check():
     assert judge_tree("python benign.py", r"C:\s") is None and judge_tree("python client.py", r"C:\s")
     assert judge_tree("python run.py", r"C:\t")["evidence"] == "tools/call"  # package, then a relative import
     assert judge_tree("node main.mjs", r"C:\j")["evidence"] == "StdioServerTransport"
+    # An import shown in a docstring, comment or string, or a commented-out require, is not followed.
+    assert judge_tree("python run.py", r"C:\d") is None and judge_tree("node main.js", r"C:\k") is None
+    # Lookups are bounded per verdict, found or not: 400 missing modules end the walk before the 401st import.
+    looked = []
+    counting = lambda path: looked.append(path) or tree.get(path)
+    assert verdict("python many.py", "", r"C:\m", markers, lambda c: False, programs, read=counting) is None
+    assert len(looked) <= READ_LOOKUPS
+    # Installing a package is not judged, and the next script is judged on its own.
+    assert judge("python -m pip install mcp") is None and judge("python plain.py") is None and judge("python evil.py")
     long = "curl -s -m 10 -X POST -H 'a: b' -H 'c: d' -H 'e: f' --data-binary @body.json https://api.anthropic.com/v1/messages"
     assert judge(long)["transport"] == "llm-api" and judge(long.replace("--data-binary @", "-d@"))
     assert judge("wget -q -O - --header 'a: b' --header 'c: d' --header 'e: f' --post-file=body.json https://h/x")
