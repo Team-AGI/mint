@@ -488,6 +488,9 @@ async def agents(endpoint=None, q=None, state=None) -> list[dict]:
     where, params = device_filter("a", endpoint, q, state)
     rows = await db.fetch_all(
         """SELECT a.*, p.display_name AS owner_name, count(i.id) AS entries,
+                  a.endpoint_id IN (SELECT x.evidence->>'endpoint_id' FROM ops_alerts x
+                     WHERE x.kind='endpoint-report-lost' AND NOT x.synthetic AND x.resolved_at IS NULL
+                       AND x.evidence->>'endpoint_id' IS NOT NULL) AS report_lost_alert,
                   count(i.id) FILTER (WHERE i.classification='shadow') AS shadow,
                   count(i.id) FILTER (WHERE i.classification='retired-residue') AS residue
              FROM endpoint_agents a LEFT JOIN endpoint_inventory i USING (endpoint_id)

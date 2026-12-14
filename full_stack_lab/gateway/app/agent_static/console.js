@@ -4,7 +4,7 @@ import { mergeRows, harnessLabel, DECISIONS, EVIDENCE,
   msText, pctText, LATENCY_STAGE, timingRows, privacyText,
   originLabel, denialClass, provenanceView, countView, pager, denialCount,
   splitConnections, reliesTone, connectionPast, feedStale as analysisStale } from "./console-state.mjs";
-import { scanSummary, intakeLights, shadowGroups, shadowPcs, seriesRows, impactRows, serverOrder, daysLeft, blockRate, caseDone, caseDue, reportState, endpointCards, endpointRows, filterEndpoints, userCards, topBlocked, peopleStats, userRows } from "./screens.mjs";
+import { scanSummary, intakeLights, shadowGroups, shadowPcs, seriesRows, impactRows, serverOrder, daysLeft, blockRate, caseDone, caseDue, reportState, seenAt, monitorBadges, watchStale, endpointCards, endpointRows, filterEndpoints, userCards, topBlocked, peopleStats, userRows } from "./screens.mjs";
 import * as charts from "./charts.mjs";
 import * as motion from "./motion.mjs";
 import { inboxRoute, inboxActions, loadInbox, alertCallsHref, waitText } from "./inbox.mjs";
@@ -208,7 +208,7 @@ function kitView(kit, os) {
   const platforms = [...(kit.platforms || [])].sort((a, b) => Number(b === preferredKitPlatform()) - Number(a === preferredKitPlatform()));
   return html`<div class="row-actions">${chip(kit.servers ? "allow" : "outline", kit.servers ? `MCP 서버 ${kit.servers.split(",").length}개` : "사용 가능한 서버 없음")}</div>
     <div class="row-actions" role="group">${platforms.map((name) => html`<button class="btn sm ${name === os ? "primary" : ""}" type="button" aria-pressed="${String(name === os)}" data-act="pc-kit-os" data-os="${name}">${PLATFORM_KIT[name] || "—"}</button>`)}</div>
-    ${platforms.includes(os) ? html`${kitSteps(os, kit)}${os === "macos" ? "" : html`<label class="check"><input type="checkbox" name="kit-isolated" ${kit.simple_allowed === false ? raw("checked disabled") : ""}> 격리 계정<span class="sub">${kit.simple_allowed === false ? "조직 정책에 따라 신규 등록은 격리 계정만 허용합니다." : "별도 관리 계정의 통신을 제한합니다."}</span></label>`}
+    ${platforms.includes(os) ? html`${kitSteps(os, kit)}${os === "macos" ? "" : html`<label class="check"><input type="checkbox" name="kit-isolated" ${kit.simple_allowed === false ? raw("checked disabled") : ""}> 격리 계정<span class="sub">${kit.simple_allowed === false ? "신규 등록 · 격리 계정만" : "관리 계정 · 외부 통신 제한"}</span></label>`}
       <div class="row-actions kit-download-actions"><button class="btn primary" type="button" data-act="pc-kit-download" data-os="${os}">설치 파일 받기</button>
         ${mayUpdateSimple(kit, os, viewer.managed_devices) ? html`<button class="btn" type="button" data-act="pc-kit-download" data-update="simple" data-os="${os}">기존 간편 설치 업데이트</button>` : ""}</div>` : ""}`;
 }
@@ -782,9 +782,9 @@ const alertDetail = (a) => {
   if (e.reason) return e.reason;
   if (a.kind === "unapproved-endpoint-mcp") return [e.channel, e.place].filter(Boolean).join(" · ");
   if (a.kind === "endpoint-quarantined") return [...(e.files || []).map((f) => `${f} 변경`), ...(e.checks || []).map((c) => `${CHECK_LABEL[c] || "점검"} 실패`)].join(" · ");
-  if (a.kind === "endpoint-registration-conflict") return e.owner_mismatch ? "다른 소유자의 장치와 일치합니다. 기존 등록은 유지했습니다." : "기존 장치와의 연속성을 확인하지 못했습니다.";
-  if (a.kind === "endpoint-registration") return e.additional_device ? "추가 PC 등록 요청입니다." : "소유자와 자산을 확인한 뒤 활성화하세요.";
-  if (a.kind === "endpoint-replaced") return e.activation_required ? "교체된 장치의 활성화가 필요합니다." : "인증된 재설치로 활성 상태를 유지했습니다.";
+  if (a.kind === "endpoint-registration-conflict") return e.owner_mismatch ? "소유자 불일치 · 기존 등록 유지" : "기존 장치 인증 미확인";
+  if (a.kind === "endpoint-registration") return e.additional_device ? "추가 PC 등록" : "자산·소유자 확인 대기";
+  if (a.kind === "endpoint-replaced") return e.activation_required ? "교체 장치 · 활성화 대기" : "재설치 · 활성 유지";
   if (a.kind === "endpoint-report-lost") return "점검 보고 만료 후 연결 요청이 거부되었습니다";
   if (a.kind === "new-tool") return (e.added || []).join(", ");
   if (a.kind === "provisional-approval") return `읽기 도구 ${(e.tools || []).length}개 · 사후 검토 필요`;
@@ -2224,12 +2224,12 @@ function osEventKind(e) {
   return { "network-denied": "네트워크 차단", "execution-denied": "실행 차단" }[e.kind] || "차단 기록";
 }
 function modeCoverage(mode) {
-  if (mode === "simple") return "현재 계정에서 게이트웨이 호출을 통제합니다. 모든 외부 통신의 경유를 보장하지 않습니다.";
-  if (mode === "isolated") return "별도 관리 계정의 통신을 제한합니다. PC 전체와 가상 머신은 별도 망 정책이 필요합니다.";
+  if (mode === "simple") return "현재 계정 · 게이트웨이 호출";
+  if (mode === "isolated") return "관리 계정 · 외부 통신 제한";
   return "—";
 }
 function watchCause(d) {
-  return ({ ringbuf_drop: "커널 기록 손실", watcher_stall: "감시 응답 지연", etw_lost: "Windows 이벤트 손실",
+  return ({ ringbuf_drop: "Linux 이벤트 손실", watcher_stall: "감시 응답 지연", etw_lost: "Windows 이벤트 손실",
     scan_fallback: "주기 검사로 전환" })[d.cause] || "감시 상태";
 }
 function watchEnforcement(d) {
@@ -2237,11 +2237,11 @@ function watchEnforcement(d) {
   if (d.enforcement === "degraded") return "집행 기능 저하";
   return "영향 미확인";
 }
-function watchDetails(d) {
+function watchDetails(d, stale = false) {
   const count = (v) => Number.isSafeInteger(v) && v >= 0 ? v : "—";
   const time = (v) => v && Number.isFinite(Date.parse(v)) ? when(v, { seconds: true }) : "—";
   return [["센서", d.sensor === "kernel_watch" ? "Linux" : d.sensor === "windows_watch" ? "Windows" : "—"],
-    ["원인", watchCause(d)], ["집행 상태", watchEnforcement(d)], ["구간 손실", count(d.dropped)],
+    ["원인", watchCause(d)], [stale ? "마지막 집행 상태" : "집행 상태", watchEnforcement(d)], ["구간 손실", count(d.dropped)],
     ["기동 후 누적 손실", count(d.dropped_total)], ["시작", time(d.since)], ["최근 관측", time(d.until)],
     ["마지막 정상", time(d.last_ok_at)]];
 }
@@ -2356,12 +2356,11 @@ async function settingsSection(key, identity) {
   if (key === "activation") {
     const data = await gw("endpoint/settings").catch(() => null);
     if (!data) return { body: empty("", { failed: true }) };
-    if (typeof data.simple_allowed !== "boolean") return { body: panel("신규 PC 등록", html`<p>등록 모드 설정은 게이트웨이를 업데이트한 뒤 사용할 수 있습니다.</p>`) };
+    if (typeof data.simple_allowed !== "boolean") return { body: panel("신규 PC 등록", "—") };
     const value = data.simple_allowed ? "both" : "isolated";
     return { body: panel("신규 PC 등록", html`<div class="stack">
       <label class="inline-setting">허용 모드<select data-act-change="endpoint-mode" aria-label="신규 PC 등록">${preapprovalOption("both", "간편 모드와 격리 계정", value)}${preapprovalOption("isolated", "격리 계정만", value)}</select></label>
-      <span class="sub">새 장치는 관리자가 자산과 소유자를 확인한 뒤 활성화합니다. 기존 장치의 활성 상태는 유지됩니다.</span>
-      ${kv([["간편 모드", modeCoverage("simple")], ["격리 계정", modeCoverage("isolated")]])}
+      ${kv([["신규 장치 활성화", "관리자 확인"], ["간편 모드", modeCoverage("simple")], ["격리 계정", modeCoverage("isolated")]])}
     </div>`, { sub: data.updated_at ? html`${data.updated_by || "—"} · ${when(data.updated_at)}` : "" }) };
   }
   if (key === "alerts") return { body: recipientsPanel(await gw("ops/alert-recipients").catch(() => null)) };
@@ -2437,17 +2436,17 @@ const endpointState = (r) => r.managed_state && MANAGED_STATE[r.managed_state] ?
 const osName = (platform) => PLATFORM[String(platform || "").split(/[\s-]/)[0].toLowerCase()] || String(platform || "");
 const REPORT_CHIP = { never: ["outline", "연결된 적 없음"], delayed: ["alert", "연결 끊김"], stale: ["block", "24시간 이상 미보고"] };
 const reportCell = (r) => {
-  const state = reportState(r), seen = r.managed_state && r.managed_state !== "unmanaged" && r.heartbeat_at ? r.heartbeat_at : r.last_seen_at;
+  const state = reportState(r), seen = seenAt(r);
   const at = when(seen, { year: true, seconds: true });
   return state === "fresh" ? html`<span title="${at}">${ago(seen)}</span>`
     : html`${chip(...REPORT_CHIP[state])}<span class="sub" title="${at}">${ago(seen)}</span>`;
 };
 function endpointChecks(r) {
-  const entries = Object.entries(r.device?.checks || {});
+  const entries = Object.entries(r.device?.checks || r.enforcement_checks || {});
   if (!entries.length) return NONE;
-  if (entries.some(([, ok]) => !ok)) return checksChip(r.device.checks);
-  return reportState(r) === "fresh" ? checksChip(r.device.checks)
-    : html`${chip("outline", "마지막 확인 정상")}<span class="sub">${ago(r.device.evidence_at || r.last_seen_at)}</span>`;
+  if (entries.some(([, ok]) => !ok)) return checksChip(r.device?.checks || r.enforcement_checks);
+  return reportState(r) === "fresh" ? checksChip(r.device?.checks || r.enforcement_checks)
+    : html`${chip("outline", "마지막 확인 정상")}<span class="sub">${ago(r.device?.evidence_at || r.heartbeat_at || r.last_seen_at)}</span>`;
 }
 const endpointActivatable = (r) => ["pending", "quarantined"].includes(r.managed_state) && r.policy_hash;
 const endpointBucket = (r) => (r.managed_state === "quarantined" ? "quarantined" : r.managed_state === "pending" ? "pending" : reportState(r) !== "fresh" ? "silent" : "normal");
@@ -2464,7 +2463,7 @@ ROUTES.endpoints = async (_, tab, query = new URLSearchParams()) => {
   const cards = endpointCards(all);
   const bucket = Object.fromEntries(["normal", "silent", "quarantined", "pending"].map((key) => [key, all.filter((r) => r.status !== "revoked" && endpointBucket(r) === key).length]));
   const hostById = Object.fromEntries(all.map((r) => [r.endpoint_id, r.hostname]));
-  const quiet = all.filter((r) => reportState(r) !== "fresh").sort((a, b) => Date.parse(a.last_seen_at || 0) - Date.parse(b.last_seen_at || 0)).slice(0, 5);
+  const quiet = all.filter((r) => reportState(r) !== "fresh").sort((a, b) => (Date.parse(seenAt(a)) || 0) - (Date.parse(seenAt(b)) || 0)).slice(0, 5);
   return {
     html: page({
       head: head("엔드포인트", { actions: html`<button class="btn" type="button" data-act="device-issue">엔드포인트 등록</button>` }),
@@ -2483,7 +2482,7 @@ ROUTES.endpoints = async (_, tab, query = new URLSearchParams()) => {
               <td><b>${r.owner || "—"}</b></td><td>${r.hostname || "—"} <span class="muted small" title="${r.platform || ""}">${osName(r.platform)}</span></td>
               <td>${endpointState(r)}
                 ${r.detail?.registration_conflict && r.managed_state === "pending" ? chip("alert", "장치 등록 충돌") : ""}
-                ${r.watch_health?.some((event) => event.details.state === "degraded") ? chip("alert", "감시 이상") : ""}</td>
+                ${monitorBadges(r).map((item) => chip(...item))}</td>
               <td class="small nowrap">${reportCell(r)}</td>
               <td>${endpointChecks(r)}</td>
               <td>${r.harness ? chip("plain", harnessLabel(r.harness)) : NONE}</td>
@@ -2516,8 +2515,8 @@ async function showEndpoint(id) {
   const cached = endpointList.find((row) => row.endpoint_id === id);
   const fresh = inv.agents.find((a) => a.endpoint_id === id);
   if (!fresh && !cached) return;
-  const r = { ...cached, ...fresh };
-  const device = r.device || null, link = (net?.devices || []).find((d) => d.endpoint_id === id);
+  const r = { ...cached, ...fresh }, seen = seenAt(r);
+  const device = r.device || null, checks = r.enforcement_checks || device?.checks || {}, link = (net?.devices || []).find((d) => d.endpoint_id === id);
   const events = (inv.managed_events || []).filter((e) => e.endpoint_id === id);
   rememberDetail(id, "endpoint-device");
   const revoked = r.status === "revoked";
@@ -2528,19 +2527,22 @@ async function showEndpoint(id) {
       primary: activate || quarantine,
       more: revoked ? "" : html`${activate ? quarantine : ""}<button type="button" class="danger" data-act="device-revoke" data-id="${id}">등록 해제</button>` })}
     ${kv([["사용자", r.owner || "—"], ["PC 계정", device?.account || r.local_username || "—"],
-      ["마지막 보고", r.last_seen_at ? `${when(r.last_seen_at, { year: true, seconds: true })} · ${ago(r.last_seen_at)}` : "—"],
+      ["마지막 보고", seen ? `${when(seen, { year: true, seconds: true })} · ${ago(seen)}` : "—"],
       ["플랫폼", r.platform || "—"], ["관리 방식", MANAGED_MODE[device?.mode || r.detail?.mode] || "—"],
       ["적용 범위", modeCoverage(device?.mode || r.detail?.mode)]])}`, [
     { key: "checks", label: "통제 점검", body: html`<div class="stack">${quarantineNotice(r, events)}
-      ${r.detail?.registration_conflict && r.managed_state === "pending" ? html`<div role="status">${chip("alert", "장치 등록 충돌")}
-        기존 등록은 유지됩니다. 소유자와 자산을 대조하세요. 교체가 확인되면 이전 장치에서 등록 해제를 선택하세요.</div>` : ""}
-      ${(r.watch_health || []).map((entry) => html`<div class="stack">${chip(osEventTone({ ...entry, kind: "watch-health" }), osEventKind({ ...entry, kind: "watch-health" }))}
-        ${kv(watchDetails(entry.details))}</div>`)}
+      ${r.detail?.registration_conflict && r.managed_state === "pending" ? html`<div role="status">${chip("alert", "장치 등록 충돌 · 기존 등록 유지")}</div>` : ""}
+      ${monitorBadges(r, Date.now(), false).map((item) => chip(...item))}
+      ${(r.watch_health || []).map((entry) => {
+        const event = { ...entry, kind: "watch-health" }, stale = watchStale(entry);
+        return html`<div class="stack">${chip(osEventTone(event), stale ? "감시 이상 · 갱신 지연" : osEventKind(event))}
+          ${kv(watchDetails(entry.details, stale))}</div>`;
+      })}
       ${kv([
         ["엔드포인트 ID", html`<code>${id}</code> <button class="btn sm" type="button" data-act="copy-id" data-value="${id}">복사</button>`],
         ["관리 계정", device?.account_state ? controlChip(device.account_state) : "—"], ["엔드포인트 감시 기록 24시간", device ? denialCount(device) || "—" : "—"]])}
-      ${device && Object.keys(device.checks || {}).length ? html`<table class="data"><thead><tr><th>점검 항목</th><th>결과</th></tr></thead><tbody>
-        ${Object.entries(device.checks).map(([k, v]) => html`<tr><td>${CHECK_LABEL[k] || k}</td><td>${v ? chip("allow", "정상") : chip("block", "미충족")}</td></tr>`)}</tbody></table>` : empty("점검 결과 없음")}
+      ${Object.keys(checks).length ? html`<table class="data"><thead><tr><th>점검 항목</th><th>결과</th></tr></thead><tbody>
+        ${Object.entries(checks).map(([k, v]) => html`<tr><td>${CHECK_LABEL[k] || k}</td><td>${v ? chip("allow", "정상") : chip("block", "미충족")}</td></tr>`)}</tbody></table>` : empty("점검 결과 없음")}
       ${(device?.bypass || []).length ? html`<div class="pill-list">${device.bypass.map((b) => chip("block", b))}</div>` : ""}</div>` },
     { key: "configs", label: "MCP 설정", n: inv.entries.length, body: inv.entries.length ? html`<table class="data"><thead><tr><th>서버</th><th>설정 파일</th><th>분류</th><th>증거</th></tr></thead><tbody>
       ${inv.entries.map((e) => recordRow("config", e.id, html`<td><b>${e.server_label}</b></td><td class="small mono address">${e.config_path}</td>
@@ -5682,7 +5684,7 @@ document.addEventListener("change", (event) => {
     const select = event.target;
     select.disabled = true;
     gw("endpoint/settings", { method: "PUT", body: { simple_allowed: select.value === "both" } })
-      .then(() => toast("신규 PC 등록 정책을 저장했습니다."))
+      .then(() => toast("등록 정책 저장 완료"))
       .catch((error) => { toast(error.message); reload(); })
       .finally(() => { select.disabled = false; });
     return;

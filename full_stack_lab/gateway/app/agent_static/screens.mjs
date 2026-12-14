@@ -2,7 +2,7 @@ const MINUTE = 60000, HOUR = 3600000, DAY = 86400000;
 export const FRESH_MS = 15 * MINUTE;
 export const REPORT_LIMIT_MS = 180000;
 const managed = (agent) => agent.managed_state && agent.managed_state !== "unmanaged";
-const seenAt = (agent) => (managed(agent) ? agent.heartbeat_at : agent.last_seen_at);
+export const seenAt = (agent) => (managed(agent) ? agent.heartbeat_at : agent.last_seen_at);
 const freshLimit = (agent) => (managed(agent) ? REPORT_LIMIT_MS : FRESH_MS);
 
 const at = (value) => { const n = Date.parse(value); return Number.isFinite(n) ? n : null; };
@@ -15,6 +15,23 @@ export const reportState = (agent, now = Date.now()) => {
   const gap = age(seenAt(agent), now);
   return gap <= freshLimit(agent) ? "fresh" : gap <= DAY ? "delayed" : "stale";
 };
+
+// Health updates are expected at most once a minute during loss. Never
+// turn a missing recovery into a silent success, or invent a report alert.
+export function watchStale(event, now = Date.now()) {
+  return event.details?.state === "degraded" && age(event.details.until || event.observed_at, now) > REPORT_LIMIT_MS;
+}
+
+export function monitorBadges(agent, now = Date.now(), includeHealth = true) {
+  const result = [];
+  const open = (agent.watch_health || []).filter((event) => event.details?.state === "degraded");
+  if (includeHealth && open.length)
+    result.push(["alert", open.some((event) => watchStale(event, now)) ? "감시 이상 · 갱신 지연" : "감시 이상"]);
+  if ((agent.enforcement_checks?.kernel_watch ?? agent.device?.checks?.kernel_watch) === false)
+    result.push(["block", "감시 점검 실패"]);
+  if (agent.report_lost_alert) result.push(["block", "보고 중단 경보"]);
+  return result;
+}
 
 export function endpointCards(agents, now = Date.now()) {
   const live = agents.filter((a) => a.status !== "revoked");
