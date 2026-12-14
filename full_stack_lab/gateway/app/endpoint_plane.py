@@ -1192,14 +1192,18 @@ async def _finish_replaced_jobs(raw, previous_key, username, platform, mode):
     # Authenticate before asking a running job to finish. Do not hold a device
     # lock during the wait, or persist an independent stop on the entire PC.
     previous = await db.fetch_one(
-        """SELECT a.endpoint_id,a.detail FROM endpoint_agents a
-             JOIN endpoint_enrollment_tokens t ON t.owner_token=a.owner_token
+        """SELECT a.endpoint_id,a.detail,a.managed_state,a.activated_by,
+                    EXISTS(SELECT 1 FROM local_run_stops s WHERE s.device_id=a.endpoint_id) AS held
+             FROM endpoint_agents a JOIN endpoint_enrollment_tokens t ON t.owner_token=a.owner_token
              JOIN principals p ON p.token=t.owner_token AND p.status='active'
             WHERE t.token_hash=%s AND t.consumed_at IS NULL AND t.expires_at>now()
               AND a.key_hash=%s AND a.status='active' AND a.device_epoch IS NOT NULL
               AND a.local_username=%s""", (_hash_key(raw), _hash_key(previous_key), username))
     if not previous or managed_platform(previous) != platform or managed_mode(previous) != mode:
         return
+    if mode == "simple" and (previous["held"] or previous["managed_state"] != "active"
+                             or not previous["activated_by"]) and not (await endpoint_settings())["simple_allowed"]:
+        raise PermissionError("조직에서 새 장치는 격리 계정으로만 등록할 수 있습니다.")
     active = await db.fetch_all(
         """UPDATE local_jobs SET stop_requested=true WHERE device_id=%s
            AND started_at IS NOT NULL AND stopped_at IS NULL RETURNING id""", (previous["endpoint_id"],))
@@ -1321,11 +1325,14 @@ async def consume_enrollment(raw: str, key: str, hostname: str, username: str, u
             (owner, endpoint_id, old["endpoint_id"] if old else ""))).fetchone()
         alert_kind = ("endpoint-registration-conflict" if conflict else
                       "endpoint-replaced" if old else "endpoint-registration")
-        await connection.execute(
-            """INSERT INTO ops_alerts(kind,origin,origin_id,evidence,synthetic)
-               VALUES (%s,'endpoint',%s,%s,false) ON CONFLICT DO NOTHING""",
-            (alert_kind, endpoint_id, Jsonb({"endpoint_id": endpoint_id, "mode": mode, "platform": platform,
-              "additional_device": bool(duplicate), "owner_mismatch": mismatch, "activation_required": not inherited})))
+        # Keep routine same-machine kit updates in the audit history only.
+        if (not inherited or old["hostname"] != hostname or (old["detail"] or {}).get("machine_id") != machine_id
+                or (old["detail"] or {}).get("local_sid") != local_sid):
+            await connection.execute(
+                """INSERT INTO ops_alerts(kind,origin,origin_id,evidence,synthetic)
+                   VALUES (%s,'endpoint',%s,%s,false) ON CONFLICT DO NOTHING""",
+                (alert_kind, endpoint_id, Jsonb({"endpoint_id": endpoint_id, "mode": mode, "platform": platform,
+                  "additional_device": bool(duplicate), "owner_mismatch": mismatch, "activation_required": not inherited})))
         if conflict:
             await managed_registration_event(connection, endpoint_id, owner, "registration-conflict",
                                              {"owner_mismatch": mismatch})
