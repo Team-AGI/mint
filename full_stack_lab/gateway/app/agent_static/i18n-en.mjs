@@ -1,4 +1,12 @@
 export const EN = {
+  "현재 조직": "Current organization",
+  "권한 반영 대기": "Permission update pending",
+  "조직 이름을 변경했습니다 · 권한 반영 대기": "Renamed the organization · Permission update pending",
+  "승인 · 사용 대상": "Approve · Audience",
+  "승인 진행 중인 도입 신청": "Intake approval in progress",
+  "초대한 조직이 없어졌습니다. 관리자에게 새 초대를 요청하세요.": "The organization of this invitation no longer exists. Ask an administrator for a new invitation.",
+  "조직이 지정되지 않은 초대입니다. 관리자에게 새 초대를 요청하세요.": "This invitation has no organization. Ask an administrator for a new invitation.",
+  "관리자 비밀번호는 12자 이상이어야 합니다.": "An administrator password must be at least 12 characters.",
   "지정 조직": "Selected organizations",
   "조직 추가": "Add organization",
   "구성원": "Members",

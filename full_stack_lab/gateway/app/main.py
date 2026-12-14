@@ -410,19 +410,23 @@ async def suspensions(_: dict = Depends(admin_caller)) -> dict:
 @app.post("/api/suspensions")
 async def suspend_use(request: SuspendRequest, user: dict = Depends(admin_caller)) -> dict:
     try:
-        return await user_suspend.suspend(request.user_token, request.server_id, user["principal"], request.reason)
+        result = await user_suspend.suspend(request.user_token, request.server_id, user["principal"], request.reason)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    await core.refresh_department_audiences()  # tool lists and PC settings stop offering it now
+    return result
 
 
 @app.post("/api/suspensions/{suspension_id}/resume")
 async def resume_use(suspension_id: int, request: OpsResume, user: dict = Depends(admin_caller)) -> dict:
     try:
-        return await user_suspend.resume(suspension_id, user["principal"], request.note)
+        result = await user_suspend.resume(suspension_id, user["principal"], request.note)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    await core.refresh_department_audiences()
+    return result
 
 
 class OrgSuspendRequest(StrictModel):
@@ -444,12 +448,16 @@ async def org_suspensions(org_id: uuid.UUID | None = None, _: dict = Depends(adm
 
 @app.post("/api/org-suspensions")
 async def suspend_org_use(request: OrgSuspendRequest, user: dict = Depends(admin_caller)) -> dict:
-    return await org_suspend.suspend_many(str(request.org_id), request.server_ids, user["principal"], request.reason)
+    result = await org_suspend.suspend_many(str(request.org_id), request.server_ids, user["principal"], request.reason)
+    await core.refresh_department_audiences()
+    return result
 
 
 @app.post("/api/org-suspensions/resume")
 async def resume_org_use(request: OrgResumeRequest, user: dict = Depends(admin_caller)) -> dict:
-    return await org_suspend.resume_many(str(request.org_id), request.server_ids, user["principal"], request.note)
+    result = await org_suspend.resume_many(str(request.org_id), request.server_ids, user["principal"], request.note)
+    await core.refresh_department_audiences()
+    return result
 
 
 class Move(StrictModel):
@@ -464,31 +472,12 @@ class MembershipChanged(StrictModel):
 
 @app.post("/api/org-units/membership-changed")
 async def org_membership_changed(request: MembershipChanged, user: dict = Depends(admin_caller)) -> dict:
-    """After accounts change unit: rewrite the member lists of unit-approved servers, then take back what the old
-    unit gave each person (MCP sessions, call approvals not yet used, running local work). The next call is already
-    refused by the database check; this makes harnesses, PCs and the console catch up."""
+    """After accounts change unit, sign up or are approved: rewrite the people lists of every server and take back
+    what each move ended. The next call is already decided by the database; this makes tool lists, PCs and open
+    sessions catch up now instead of at the next periodic refresh."""
     refreshed = await core.refresh_department_audiences()
-    revoked = []
-    for move in request.moved:
-        old, new = (str(move.from_) if move.from_ else None), (str(move.to) if move.to else None)
-        lost = sorted(server_id for server_id, spec in registry.servers().items()
-                      if old and old in (spec.get("allowed_org_ids") or []) and new not in (spec.get("allowed_org_ids") or []))
-        if not lost:
-            continue
-        sessions = 0
-        for server_id in lost:
-            sessions += await mcp_sessions.terminate(reason="org-moved", principal=move.token, server_id=server_id)
-        async with db.transaction() as connection:
-            approvals = (await connection.execute(
-                """UPDATE approvals SET status = CASE WHEN status='PENDING' THEN 'EXPIRED' ELSE status END,
-                          revoked_at = CASE WHEN status='APPROVED' THEN now() ELSE revoked_at END
-                    WHERE requested_by=%s AND status IN ('PENDING','APPROVED') AND revoked_at IS NULL
-                      AND request_payload->>'server_id' = ANY(%s::text[])""", (move.token, lost))).rowcount
-            jobs = (await connection.execute(
-                """UPDATE local_jobs SET stop_requested=true WHERE user_token=%s AND server_id = ANY(%s::text[])
-                     AND started_at IS NOT NULL AND stopped_at IS NULL""", (move.token, lost))).rowcount
-        revoked.append({"token": move.token, "servers": lost, "sessions": sessions, "approvals": approvals, "local_jobs": jobs})
-    return {"refreshed": refreshed, "revoked": revoked}
+    revoked = await core.process_org_revocations()
+    return {"refreshed": refreshed, "revoked": [r for r in revoked if r["servers"]]}
 
 
 class UserSuspendAllRequest(StrictModel):
@@ -504,14 +493,18 @@ class UserResumeAllRequest(StrictModel):
 @app.post("/api/user-suspensions/stop-all")
 async def suspend_all_use(request: UserSuspendAllRequest, user: dict = Depends(admin_caller)) -> dict:
     try:
-        return await user_suspend.suspend_all(request.user_token, user["principal"], request.reason)
+        result = await user_suspend.suspend_all(request.user_token, user["principal"], request.reason)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
+    await core.refresh_department_audiences()
+    return result
 
 
 @app.post("/api/user-suspensions/resume-all")
 async def resume_all_use(request: UserResumeAllRequest, user: dict = Depends(admin_caller)) -> dict:
-    return await user_suspend.resume_all(request.user_token, user["principal"], request.note)
+    result = await user_suspend.resume_all(request.user_token, user["principal"], request.note)
+    await core.refresh_department_audiences()
+    return result
 
 
 async def _absent() -> None:
@@ -619,7 +612,7 @@ async def registry_view(user: dict = Depends(admin_caller)) -> dict:
             # which servers came from a Console registration, and until when they may be used.
             "registrations": {sid: {key: spec.get(key) for key in ("valid_until", "intake_id", "registered_by", "registered_at",
                                                                     "data_class", "tools", "tool_reviews", "provenance", "provisional",
-                                                                    "allowed_principals", "allowed_departments", "supplier_assurance", "supplier_assurance_unconfirmed", "residency", "residency_review", "risk_assessment",
+                                                                    "allowed_principals", "allowed_departments", "allowed_org_ids", "supplier_assurance", "supplier_assurance_unconfirmed", "residency", "residency_review", "risk_assessment",
                                                                     "blocked_tools")}
                                   | {"address_tools": sorted(name for name, constraint in (spec.get("parameter_constraints") or {}).items()
                                                              if review.pinned_addresses(constraint))}

@@ -78,7 +78,22 @@ BEGIN
     IF TG_OP='UPDATE' THEN changed := ROW(OLD.status,OLD.lifecycle,OLD.endpoint,OLD.deployment) IS DISTINCT FROM ROW(NEW.status,NEW.lifecycle,NEW.endpoint,NEW.deployment); END IF;
   ELSIF TG_TABLE_NAME='principals' THEN
     u := OLD.token;
-    IF TG_OP='UPDATE' THEN changed := ROW(OLD.status,OLD.role,OLD.department) IS DISTINCT FROM ROW(NEW.status,NEW.role,NEW.department); END IF;
+    IF TG_OP='UPDATE' THEN
+      changed := ROW(OLD.status,OLD.role) IS DISTINCT FROM ROW(NEW.status,NEW.role);
+      -- A unit move is decided per server by the current unit at admission, start and lease renewal, so it is never
+      -- refused for running work. Work on servers the person loses (approved for other units, or stopped for the
+      -- new unit) is ended here, in the move's own transaction; other work and a rename are left alone.
+      IF NOT changed AND OLD.org_unit_id IS DISTINCT FROM NEW.org_unit_id THEN
+        UPDATE local_jobs j SET stop_requested=true,
+               state=CASE WHEN j.state IN ('queued','claimed') THEN 'expired' ELSE j.state END,
+               finished_at=CASE WHEN j.state IN ('queued','claimed') THEN clock_timestamp() ELSE j.finished_at END
+         WHERE j.user_token=u AND j.stopped_at IS NULL AND (j.state IN ('queued','claimed') OR j.started_at IS NOT NULL)
+           AND ((EXISTS (SELECT 1 FROM server_org_audiences g WHERE g.server_id=j.server_id)
+                 AND NOT EXISTS (SELECT 1 FROM server_org_audiences g WHERE g.server_id=j.server_id AND g.org_unit_id=NEW.org_unit_id))
+                OR EXISTS (SELECT 1 FROM org_server_suspensions x WHERE x.org_unit_id=NEW.org_unit_id
+                           AND x.server_id=j.server_id AND x.resumed_at IS NULL));
+      END IF;
+    END IF;
   ELSIF TG_TABLE_NAME='endpoint_agents' THEN
     d := OLD.endpoint_id;
     -- policy_hash is left out: it moves with every server approval. A control change is caught per job.

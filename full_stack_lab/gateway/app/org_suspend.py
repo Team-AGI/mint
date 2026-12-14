@@ -23,11 +23,15 @@ async def suspend(org_id: str, server_id: str, actor: str, reason: str, batch: s
             raise LookupError("활성 조직이 아닙니다.")
         if not await (await connection.execute("SELECT 1 FROM mcp_servers WHERE id=%s", (server_id,))).fetchone():
             raise LookupError("등록되지 않은 서버입니다.")
+        listed = [r["token"] for r in await (await connection.execute(
+            "SELECT token FROM principals WHERE org_unit_id=%s::uuid AND status<>'deleted' ORDER BY token", (org_id,))).fetchall()]
+        # The dispatch lock of every member (token order, as moves take them): a call already past it is on its way
+        # and is counted below. Membership is read again under the locks; a later joiner meets the stop in the
+        # database at every check, and their move ends their work on this server.
+        for token in listed:
+            await connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (token,))
         members = [r["token"] for r in await (await connection.execute(
             "SELECT token FROM principals WHERE org_unit_id=%s::uuid AND status<>'deleted' ORDER BY token", (org_id,))).fetchall()]
-        # The dispatch lock of every member: a call already past it is on its way and is counted below.
-        for token in members:
-            await connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (token,))
         row = await (await connection.execute(
             """INSERT INTO org_server_suspensions(org_unit_id, server_id, reason, suspended_by)
                VALUES (%s::uuid,%s,%s,%s) ON CONFLICT (org_unit_id, server_id) WHERE resumed_at IS NULL DO NOTHING
@@ -40,18 +44,28 @@ async def suspend(org_id: str, server_id: str, actor: str, reason: str, batch: s
                  FROM call_reservations r LEFT JOIN dispatch_intents i USING (request_id)
                 WHERE r.user_token = ANY(%s::text[]) AND r.server_id=%s AND r.released_at IS NULL AND r.expires_at > now()""",
             (members, server_id))).fetchone()
+        # Work not yet started ends now; running work is asked to stop (its lease renewal is refused as well).
         stopping = await (await connection.execute(
-            """UPDATE local_jobs SET stop_requested=true WHERE user_token = ANY(%s::text[]) AND server_id=%s
-                 AND started_at IS NOT NULL AND stopped_at IS NULL RETURNING id""", (members, server_id))).fetchall()
+            """UPDATE local_jobs SET stop_requested=true,
+                      state=CASE WHEN state IN ('queued','claimed') THEN 'expired' ELSE state END,
+                      finished_at=CASE WHEN state IN ('queued','claimed') THEN clock_timestamp() ELSE finished_at END
+                WHERE user_token = ANY(%s::text[]) AND server_id=%s AND stopped_at IS NULL
+                  AND (state IN ('queued','claimed') OR started_at IS NOT NULL) RETURNING id""", (members, server_id))).fetchall()
         scope = {"org_id": org_id, "org_name": unit["name"], "server": server_id, "members": len(members),
                  "unsent": int(flight["unsent"]), "sent": int(flight["sent"]), "local_stop_requested": len(stopping)}
         if batch:
             scope["batch"] = batch
         await review.record_event("org-server-suspend", "held", TARGET, row["id"], actor, reason=reason, scope=scope,
                                   connection=connection)
+    # The stop is in force from the commit above; closing sessions is follow-up work reported on its own.
+    closed, unclosed = 0, []
     for token in members:
-        await mcp_sessions.terminate(reason="org-server-suspended", principal=token, server_id=server_id)
+        try:
+            closed += await mcp_sessions.terminate(reason="org-server-suspended", principal=token, server_id=server_id)
+        except Exception as exc:  # reported, never undoes the stop
+            unclosed.append({"token": token, "error": type(exc).__name__})
     return {"id": row["id"], "org_id": org_id, "server_id": server_id, "suspended_at": row["suspended_at"].isoformat(),
+            "sessions_closed": closed, "sessions_unclosed": unclosed,
             **{k: scope[k] for k in ("members", "unsent", "sent", "local_stop_requested")}}
 
 
@@ -111,8 +125,9 @@ async def resume_many(org_id: str, server_ids: list[str] | None, actor: str, not
 
 async def listing(org_id: str | None = None) -> list[dict]:
     rows = await db.fetch_all(
-        """SELECT s.id, s.org_unit_id, u.name AS org_name, s.server_id, s.reason, s.suspended_by, s.suspended_at
-             FROM org_server_suspensions s JOIN org_units u ON u.id=s.org_unit_id
+        """SELECT s.id, s.org_unit_id, u.name AS org_name, s.server_id, m.display_name AS server_name,
+                  s.reason, s.suspended_by, s.suspended_at
+             FROM org_server_suspensions s JOIN org_units u ON u.id=s.org_unit_id LEFT JOIN mcp_servers m ON m.id=s.server_id
             WHERE s.resumed_at IS NULL AND (%s::uuid IS NULL OR s.org_unit_id=%s::uuid) ORDER BY u.name, s.server_id""",
         (org_id, org_id))
     return [{**r, "org_unit_id": str(r["org_unit_id"]), "suspended_at": r["suspended_at"].isoformat()} for r in rows]

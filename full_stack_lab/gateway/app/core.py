@@ -799,7 +799,7 @@ async def register_server(request: dict, actor: str) -> dict:
         approval = (intake.get("evidence") or {}).get("remote_approval") or {}
         if (approval.get("review_digest") != canonical_hash(remote_review)
                 or approval.get("actor") != intake["reviewed_by"]
-                or not remote_review.get("allowed_principals")):
+                or not (remote_review.get("allowed_principals") or remote_review.get("allowed_org_ids"))):
             raise ValueError("검토한 계약과 도입 승인 근거가 일치하지 않습니다.")
         selected = {key: request.get(key) for key in remote_review["registration"]}
         if selected != remote_review["registration"] or endpoint != intake["endpoint_url"]:
@@ -927,6 +927,8 @@ async def register_server(request: dict, actor: str) -> dict:
         # server is scoped to the person who asked for it, with arguments derived from its pinned contract
         # and the reviewed destinations: an administrator enters an address, not JSON Schema.
         "allowed_principals": (remote_review["allowed_principals"] if remote_review
+                               else (intake.get("evidence") or {}).get("audience_principals")
+                               if (intake.get("evidence") or {}).get("audience_org_ids")
                                else (intake.get("evidence") or {}).get("audience_principals") or [intake["submitted_by"]]),
         "parameter_constraints": (remote_review.get("parameter_constraints", {}) if remote_review
                                   else review.derived_constraints(advertised, tool_reviews)),
@@ -1049,6 +1051,7 @@ async def deregister_server(server_id: str, actor: str, reason: str | None = Non
                    WHERE id=%s::uuid AND registered_server_id=%s""",
                 (Jsonb({"server_id": server_id, "by": actor, "at": datetime.now(UTC).isoformat(timespec="seconds")}),
                  intake_id, server_id))
+        await _write_org_audience(server_id, None)
         del doc["servers"][server_id]
         doc["contracts"].pop(server_id, None)
         doc["usage_relationships"] = [r for r in doc["usage_relationships"] if r["server"] != server_id]
@@ -1410,35 +1413,72 @@ async def _write_org_audience(server_id: str, org_ids: list[str] | None) -> None
 
 
 async def refresh_department_audiences(server_ids: list[str] | None = None) -> list[str]:
-    """Servers approved for organisation units follow the units' current members (joiners, leavers, suspensions,
-    renamed units). Called after every membership change and periodically; the database copy keeps the final
-    dispatch check exact even before this has run."""
+    """Bring every registered server's people lists up to date from the database: servers approved for
+    organisation units follow the units' current members (joiners, leavers, suspensions, renamed units), and every
+    server lists the people a unit or personal stop applies to (withheld_principals), so tool lists, PC settings and
+    the CLI agree with the call check. Run after every membership change or stop, and periodically."""
     from . import org_units
     changed = []
+    doc = registry.runtime()
+    legacy = sorted({n for spec in doc["servers"].values() if not spec.get("allowed_org_ids")
+                     for n in spec.get("allowed_departments") or []})
+    await org_units.migrate_departments(extra_names=legacy)
+    withheld = await org_units.withheld_by_server()
     async with REGISTER_LOCK:
         doc = registry.runtime()
         for server_id, spec in doc["servers"].items():
             if server_ids is not None and server_id not in server_ids:
                 continue
-            if not spec.get("allowed_org_ids") and not spec.get("allowed_departments"):
-                continue
-            try:
-                units = await org_units.resolve(spec.get("allowed_org_ids") or [],
-                                                [] if spec.get("allowed_org_ids") else spec.get("allowed_departments") or [])
-            except ValueError:
-                units = [{"id": i, "name": n} for i, n in zip(spec.get("allowed_org_ids") or [], spec.get("allowed_departments") or [])
-                         if i]  # a unit retired since: keep what was approved, nobody new gets in
-            ids = sorted(u["id"] for u in units)
-            names = sorted(u["name"] for u in units)
-            tokens = await org_units.members_of(ids)
-            if (tokens, ids, names) != (spec.get("allowed_principals"), spec.get("allowed_org_ids"), spec.get("allowed_departments")):
-                spec.update(allowed_principals=tokens, allowed_org_ids=ids, allowed_departments=names)
+            before = (spec.get("allowed_principals"), spec.get("allowed_org_ids"), spec.get("allowed_departments"),
+                      spec.get("withheld_principals"))
+            if spec.get("allowed_org_ids") or spec.get("allowed_departments"):
+                ids = spec.get("allowed_org_ids") or [u["id"] for u in await org_units.by_names(spec.get("allowed_departments") or [])]
+                units = await org_units.by_ids(ids)
+                active = [u["id"] for u in units if u["status"] == "active"]
+                spec.update(allowed_org_ids=sorted(u["id"] for u in units),
+                            allowed_departments=sorted(u["name"] for u in units),
+                            allowed_principals=await org_units.members_of(active))
+                await _write_org_audience(server_id, spec["allowed_org_ids"])
+            if withheld.get(server_id):
+                spec["withheld_principals"] = withheld[server_id]
+            else:
+                spec.pop("withheld_principals", None)
+            if before != (spec.get("allowed_principals"), spec.get("allowed_org_ids"), spec.get("allowed_departments"),
+                          spec.get("withheld_principals")):
                 changed.append(server_id)
-            await _write_org_audience(server_id, ids)
         if changed:
             registry.save_runtime(doc)
             await registry.sync()
     return changed
+
+
+async def process_org_revocations(limit: int = 200) -> list[dict]:
+    """Work through recorded unit moves: for each person, end the MCP sessions and call approvals they hold on
+    servers they may not use now (database: other units' approvals, stops). Decided at processing time, so a retry
+    or a move back takes back only what is lost then. Running local work was ended by the move itself."""
+    from . import mcp_sessions, org_units
+    done = []
+    for row in await db.fetch_all("SELECT id, token FROM org_revocations WHERE done_at IS NULL ORDER BY id LIMIT %s", (limit,)):
+        denied = sorted(await org_units.denied_servers(row["token"]))
+        open_sessions = [r["server_id"] for r in await db.fetch_all(
+            """SELECT DISTINCT server_id FROM mcp_client_sessions
+                WHERE principal=%s AND terminated_at IS NULL AND server_id = ANY(%s::text[])""", (row["token"], denied))]
+        sessions = 0
+        for server_id in open_sessions:
+            sessions += await mcp_sessions.terminate(reason="org-moved", principal=row["token"], server_id=server_id)
+        async with db.transaction() as connection:
+            approvals = await (await connection.execute(
+                """UPDATE approvals SET status = CASE WHEN status='PENDING' THEN 'EXPIRED' ELSE status END,
+                          revoked_at = CASE WHEN status='APPROVED' THEN now() ELSE revoked_at END
+                    WHERE requested_by=%s AND status IN ('PENDING','APPROVED') AND revoked_at IS NULL
+                      AND request_payload->>'server_id' = ANY(%s::text[]) RETURNING request_payload->>'server_id' AS server_id""",
+                (row["token"], denied))).fetchall()
+            servers = sorted(set(open_sessions) | {a["server_id"] for a in approvals})
+            result = {"servers": servers, "sessions": sessions, "approvals": len(approvals)}
+            await connection.execute("UPDATE org_revocations SET done_at=now(), result=%s WHERE id=%s",
+                                     (Jsonb(result), row["id"]))
+        done.append({"token": row["token"], **result})
+    return done
 
 
 async def update_server_audience(server_id: str, audience: str, users: list[str], actor: str,
@@ -1776,8 +1816,9 @@ async def catalog_watch() -> None:
             pass
         try:
             await refresh_department_audiences()
+            await process_org_revocations()
         except Exception:
-            logging.getLogger(__name__).warning("department audience refresh failed", exc_info=True)
+            logging.getLogger(__name__).warning("organisation audience refresh failed", exc_info=True)
         try:
             from . import scorecard
             await scorecard.record_daily()

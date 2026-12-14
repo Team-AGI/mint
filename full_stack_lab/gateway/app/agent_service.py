@@ -71,21 +71,22 @@ async def bootstrap_field_accounts() -> None:
     # Keep the fixture in its own volume to avoid affecting field data.
     await db.execute("UPDATE principals SET status='disabled' WHERE email LIKE '%@mint.local'")
     # A second approver is a real administrator invited by root; no extra default administrators are created.
-    # Earlier installs created admin1~3 (token, login and name all the account name). Those still exactly as created
-    # (password the name) and never used (no recorded action, call, console session or issued token) are removed and signed out.
-    unused = await db.fetch_all(
-        """SELECT token, user_id FROM principals p
-            WHERE token = ANY(%s) AND status <> 'deleted' AND user_id = token AND email = token AND display_name = token
+    # Earlier installs created admin1~3 and disabled them before the console opened. Only those still exactly so
+    # (disabled, password the name, nothing recorded by or for them) are removed: a disabled account with its
+    # initial password was never signed in to. One that was turned back on, or changed, stays as it is.
+    retired = await db.fetch_all(
+        """UPDATE principals p SET status='deleted', status_changed_by='install', status_changed_at=now()
+            WHERE token = ANY(%s) AND status='disabled' AND user_id = token AND email = token AND display_name = token
               AND role = 'admin' AND password_hash = crypt(token, password_hash)
-              AND NOT EXISTS (SELECT 1 FROM approval_events e WHERE e.actor = p.token OR e.applicant = p.token)
+              AND NOT EXISTS (SELECT 1 FROM approval_events e WHERE e.actor = p.token OR e.applicant = p.token OR e.target_id = p.user_id)
               AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.user_token = p.token)
-              AND NOT EXISTS (SELECT 1 FROM console_sessions c WHERE c.user_id = p.user_id)
               AND NOT EXISTS (SELECT 1 FROM oauth_issued_tokens t WHERE t.user_id = p.user_id)
-              AND NOT EXISTS (SELECT 1 FROM oauth_refresh_tokens t WHERE t.user_id = p.user_id)""",
+              AND NOT EXISTS (SELECT 1 FROM account_invitations i WHERE i.issued_by = p.token)
+              AND NOT EXISTS (SELECT 1 FROM mcp_intake_requests r WHERE r.submitted_by = p.token)
+              AND NOT EXISTS (SELECT 1 FROM endpoint_agents a WHERE a.owner_token = p.token)
+          RETURNING user_id""",
         (["admin1", "admin2", "admin3"],))
-    for row in unused:
-        await db.execute("""UPDATE principals SET status='deleted', status_changed_by='install', status_changed_at=now()
-                             WHERE token=%s AND status <> 'deleted'""", (row["token"],))
+    for row in retired:
         await idp.revoke_principal_tokens(row["user_id"])
     for username, role in (("root", "admin"), ("user", "employee")):
         await db.execute(
@@ -242,6 +243,11 @@ async def request_signup(request: Signup, http_request: Request):
             if not invitation:
                 raise HTTPException(409, "초대가 만료·회수·사용되었거나 지정한 아이디와 다릅니다.")
             admin = invitation["role"] == "admin"
+            if invitation["org_unit_id"] and not await (await connection.execute(
+                    "SELECT 1 FROM org_units WHERE id=%s AND status='active' FOR SHARE", (invitation["org_unit_id"],))).fetchone():
+                raise HTTPException(409, "초대한 조직이 없어졌습니다. 관리자에게 새 초대를 요청하세요.")
+            if not admin and not invitation["org_unit_id"] and not invitation["department"]:
+                raise HTTPException(409, "조직이 지정되지 않은 초대입니다. 관리자에게 새 초대를 요청하세요.")
             if admin and len(request.password) < 12:
                 raise HTTPException(422, "관리자 비밀번호는 12자 이상이어야 합니다.")
             created = await (await connection.execute(
@@ -850,6 +856,9 @@ async def invite_accounts(request: AccountInvitations, http_request: Request,
                 raise HTTPException(409, f"이미 등록된 아이디입니다: {name}")
             await connection.execute("UPDATE account_invitations SET revoked_at=now() WHERE username=%s AND consumed_at IS NULL AND revoked_at IS NULL", (name,))
             secret = secrets.token_urlsafe(32)
+            if unit and not await (await connection.execute(
+                    "SELECT 1 FROM org_units WHERE id=%s::uuid AND status='active' FOR SHARE", (unit["id"],))).fetchone():
+                raise HTTPException(409, "활성 조직이 아닙니다.")
             await connection.execute(
                 """INSERT INTO account_invitations(id,username,department,org_unit_id,role,token_sha256,issued_by,expires_at)
                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
@@ -1056,6 +1065,8 @@ async def approve_signup(request_id: UUID, body: SignupApproval | None = None, a
         )
     if os.getenv("MCP_FIELD_MODE") == "1":
         await ensure_gitea_user({"email": row["username"], "name": row["display_name"], "roles": ["employee"]})
+    if unit:
+        await membership_changed(authorization, [])  # unit-approved servers include the new member now
     return {"status": "approved", "message": f"{row['username']} 계정을 승인했습니다."}
 
 
@@ -1347,7 +1358,12 @@ async def restore_account(user_id: str, user: dict = Depends(admin_caller)):
         await endpoint_plane.revoke_device(device["endpoint_id"], user["principal"])
     async with db.transaction() as connection:
         row = await (await connection.execute(
-            """UPDATE principals SET status='active', status_changed_by=%s, status_changed_at=now()
+            """UPDATE principals SET status='active', status_changed_by=%s, status_changed_at=now(),
+                      -- a unit retired while the account was deleted is not restored with it
+                      org_unit_id = CASE WHEN EXISTS (SELECT 1 FROM org_units u WHERE u.id=org_unit_id AND u.status='active')
+                                         THEN org_unit_id END,
+                      department = CASE WHEN EXISTS (SELECT 1 FROM org_units u WHERE u.id=org_unit_id AND u.status='active')
+                                        THEN department END
                WHERE user_id=%s AND status='deleted' RETURNING token, user_id, email, display_name, role, status""",
             (user["principal"], user_id))).fetchone()
         if not row:
@@ -2437,6 +2453,7 @@ async def approved_mcp_rows(user: dict, server_id: str | None = None) -> list[di
               AND NOT EXISTS (SELECT 1 FROM ops_suspensions x WHERE x.server_id=s.id AND x.resumed_at IS NULL)
             ORDER BY s.id""", (server_id, server_id))
     approved = []
+    denied = set() if "admin" in user["roles"] else await org_units.denied_servers(user["principal"])
     for row in rows:
         spec = registry.server(row["server_id"])
         if (not spec or row["intake_status"] != "APPROVED"
@@ -2444,9 +2461,10 @@ async def approved_mcp_rows(user: dict, server_id: str | None = None) -> list[di
                 or str(spec.get("intake_id")) != str(row["intake_id"])
                 or registry.source_ref(spec) != row["source_ref"]):
             continue
-        allowed = registry.allowed_principals(row["server_id"])
-        # One judgement determines who may use a server ("*" = every active employee).
-        if "admin" not in user["roles"] and not registry.permits(allowed, user["principal"]):
+        # One judgement determines who may use a server ("*" = every active employee), less the stops in force;
+        # the database decides (a unit move or stop counts before the registry is rewritten).
+        if "admin" not in user["roles"] and (not registry.usable(row["server_id"], user["principal"])
+                                             or row["server_id"] in denied):
             continue
         try:
             until = datetime.fromisoformat(spec.get("valid_until") or "")
@@ -2654,6 +2672,20 @@ class OneClickApproval(StrictModel):
 
 
 ALL_PRINCIPALS = "*"  # The wildcard represents every active employee; this service does not load the registry.
+
+
+def same_scope(first: dict, second: dict) -> bool:
+    """Two approvers approved the same scope. Units are compared by id (a rename between the two approvals is the
+    same unit); an approval pending from before units had ids compares by the names it holds."""
+    def key(scope: dict, by_ids: bool) -> dict:
+        trimmed = {k: v for k, v in scope.items() if k not in ("audience_departments", "audience_org_ids")}
+        if by_ids:
+            trimmed["audience_org_ids"] = sorted(scope.get("audience_org_ids") or [])
+        else:
+            trimmed["audience_departments"] = sorted(scope.get("audience_departments") or [])
+        return trimmed
+    by_ids = bool(first.get("audience_org_ids")) or not first.get("audience_departments")
+    return key(first, by_ids) == key(second, by_ids)
 
 
 async def resolve_units(org_ids: list | None, names: list[str] | None, connection=None) -> list[dict]:
@@ -3042,10 +3074,28 @@ async def formalize_provisional_source(row: dict, actor: str) -> None:
         raise HTTPException(409, "신청이 변경되었습니다. 다시 열어 확인하세요.")
 
 
+class SourceAudience(StrictModel):
+    audience: Literal["all", "requester", "selected", "departments"]
+    audience_users: list[str] = Field(default_factory=list, max_length=100)
+    audience_org_ids: list[UUID] = Field(default_factory=list, max_length=50)
+
+
 @app.post("/api/mcp-requests/{request_id}/source-approve")
-async def approve_intake_source(request_id: UUID, user: dict = Depends(admin_caller)):
+async def approve_intake_source(request_id: UUID, user: dict = Depends(admin_caller), body: SourceAudience | None = None):
     async with INTAKE_APPROVAL_LOCK:
         row = await approval_row(request_id, user)
+        if body and row["intake_kind"] == "repository" and row["status"] == "VALIDATED":
+            # The same audience choice as any other approval: the PC run this source is registered for follows it.
+            units = await resolve_units(body.audience_org_ids, None) if body.audience == "departments" else []
+            chosen = {"audience_principals": await resolve_audience(body.audience, body.audience_users, row["submitted_by"],
+                                                                    org_ids=body.audience_org_ids),
+                      **({"audience_org_ids": sorted(u["id"] for u in units),
+                          "audience_departments": [u["name"] for u in units]} if units else {})}
+            await db.execute(
+                """UPDATE mcp_intake_requests
+                      SET evidence = (COALESCE(evidence,'{}'::jsonb) - 'audience_org_ids' - 'audience_departments') || %s, updated_at=now()
+                    WHERE id=%s""", (Jsonb(chosen), request_id))
+            row = await approval_row(request_id, user)
         if (row["intake_kind"] == "repository" and row["status"] == "APPROVED"
                 and (provisional_state(row) or {}).get("open") and (row.get("evidence") or {}).get("source_approval")):
             await formalize_provisional_source(row, user["principal"])
@@ -3201,7 +3251,7 @@ async def approve_and_register(request_id: UUID, request: OneClickApproval, user
                      "supplier_assurance": assurance, "residency": location,
                      "valid_until": pending["scope"]["valid_until"] if pending else (
                          datetime.now(UTC) + timedelta(days=request.valid_days)).isoformat()}
-            if pending and pending["scope"] != scope:
+            if pending and not same_scope(pending["scope"], scope):
                 raise HTTPException(409, "1차 승인 범위와 다릅니다. 같은 범위를 확인하세요.")
             state = await gateway_proxy("/api/registry", authorization)
             if proposal["jurisdiction_pack_enabled"] != residency.enabled(state.get("organization") or {}):
@@ -3287,6 +3337,7 @@ async def approve_and_register(request_id: UUID, request: OneClickApproval, user
             internal_url = row.get("internal_repo_url")
             if row["intake_kind"] == "remote-endpoint":
                 contract = {"registration": registration.model_dump(), "allowed_principals": audience,
+                            **({"allowed_org_ids": named_org_ids} if named_org_ids else {}),
                             "parameter_constraints": {n: review.repin_addresses(proposal["parameter_constraints"][n], destinations[n])
                                                       if n in destinations else proposal["parameter_constraints"][n] for n in selected},
                             "reviewed_by": user["principal"], "reviewed_at": datetime.now(UTC).isoformat(),
@@ -3429,7 +3480,7 @@ def own_service(server_id: str, user: dict) -> tuple[dict, dict]:
     """A server this employee may use that needs the employee's own account: (registration, service)."""
     spec = registry.server(server_id)
     service = user_credentials.service_for(spec)
-    if not service or not registry.permits(registry.allowed_principals(server_id), user["principal"]):
+    if not service or not registry.usable(server_id, user["principal"]):
         raise HTTPException(404, "직원별 연결이 필요한 서버가 아닙니다.")
     return spec, service
 
@@ -3444,7 +3495,7 @@ async def my_connections(user: dict = Depends(caller)):
     rows = []
     for server_id, spec in sorted(registry.servers().items()):
         service = user_credentials.service_for(spec)
-        if not service or not registry.permits(registry.allowed_principals(server_id), user["principal"]):
+        if not service or not registry.usable(server_id, user["principal"]):
             continue
         mine = held.get(spec["endpoint"])
         rows.append({
@@ -3584,7 +3635,7 @@ async def approve(approval_id: UUID, request: ApprovalWindow | None = None, auth
 # every authorisation decision stays with the Gateway. Only these prefixes pass.
 GATEWAY_PROXY_PREFIXES = ("overview", "latency", "activity", "registry", "health", "termination/", "approvals/",
                           "catalog/", "enforcement", "monitor/", "audit/", "policy/", "endpoint/",
-                          "supply-chain/", "risk-catalog", "lab/", "dispatch-intents", "suspensions", "user-suspensions/", "ops/",
+                          "supply-chain/", "risk-catalog", "lab/", "dispatch-intents", "suspensions", "user-suspensions/", "org-suspensions", "ops/",
                           "provisional/settings", "provisional/preapprovals")
 # Several Gateway read APIs are open to any authenticated caller; the Console adds
 # ── Source MCP revisions (stage 2): the same server ID, a new upstream commit ────────────────────────────────

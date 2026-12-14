@@ -149,7 +149,7 @@ async def tunables() -> list[dict]:
         principals = registry.allowed_principals(server_id)
         if principals is not None and registry.ALL_PRINCIPALS not in principals and spec.get("intake_id"):
             departments = spec.get("allowed_departments") or []
-            audience.append((server_id, "", f"부서 {', '.join(departments)}" if departments
+            audience.append((server_id, "", f"조직 {', '.join(departments)}" if departments
                              else "신청자 또는 지정 직원" if principals else "지정 직원 없음"))
     try:
         mode = await core.enforcement_mode()

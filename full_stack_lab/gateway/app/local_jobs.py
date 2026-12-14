@@ -318,6 +318,8 @@ def server_of(endpoint: str | None) -> str | None:
 
 # Renewal moves only the deadline of an approval; it is not a change of what the job may do.
 RENEWAL_FIELDS = ('valid_until', 'approval_days')
+# Who is stopped and how units are named change no job's control: each job's own person is checked in authorized().
+PEOPLE_FIELDS = ('withheld_principals', 'allowed_departments')
 
 
 def control_generation(server_id: str) -> str:
@@ -326,7 +328,7 @@ def control_generation(server_id: str) -> str:
     Hash only the relevant control so another server's registration or renewal does not stop this job."""
     from . import pac, registry
     reviewed = registry.CATALOG_PATH.read_bytes() if registry.CATALOG_PATH.exists() else b''
-    spec = {key: value for key, value in (registry.server(server_id) or {}).items() if key not in RENEWAL_FIELDS}
+    spec = {key: value for key, value in (registry.server(server_id) or {}).items() if key not in RENEWAL_FIELDS + PEOPLE_FIELDS}
     return hashlib.sha256(canonical({'catalog': hashlib.sha256(reviewed).hexdigest(), 'server': spec,
                                      'capabilities': pac.capabilities()})).hexdigest()
 

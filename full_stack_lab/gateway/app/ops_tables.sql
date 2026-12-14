@@ -199,3 +199,18 @@ DO $$ BEGIN
     ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT 'employee';
   END IF;
 END $$;
+
+-- Taking back what a unit move ended (MCP sessions, call approvals not yet used). Written in the move's own
+-- transaction; the gateway works through it right after the move and on every refresh, deciding from the person's
+-- permissions at that moment, so a failed request is retried and a move back is not undone.
+CREATE TABLE IF NOT EXISTS org_revocations (
+  id bigserial PRIMARY KEY,
+  token text NOT NULL,
+  from_org uuid,
+  to_org uuid,
+  created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  done_at timestamptz,
+  result jsonb
+);
+CREATE INDEX IF NOT EXISTS org_revocations_open_idx ON org_revocations(id) WHERE done_at IS NULL;

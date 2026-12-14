@@ -33,8 +33,8 @@ cd mint/deploy
 | `--console-cert <절대 경로>` | `file` 방식의 PEM 인증서 체인 파일입니다. |
 | `--console-key <절대 경로>` | `file` 방식의 PEM 개인 키 파일입니다. |
 
-신규 설치 및 DB 초기화 후 `root`의 초기 비밀번호는 `rootrootroot`입니다. HTTPS 게시 전에 설정하고 `initial-admin-password`에 저장합니다. 기본 비밀번호가 남은 `user`, `admin1`, `admin2`, `admin3` 계정은 중지됩니다. 운영 중에 변경한 `root` 비밀번호는 이후 재기동 때 유지합니다.
-기본 관리자 `admin1`~`admin3`을 쓰려면 root가 콘솔 **사용자 관리**의 행 메뉴에서 **아이디 변경**과 **비밀번호 재설정**을 한 뒤 **상태 변경**으로 사용 상태로 바꿉니다. 관리자 계정의 아이디·비밀번호는 root만 바꿀 수 있고, 관리자 비밀번호는 12자 이상입니다.
+신규 설치 및 DB 초기화 후 `root`의 초기 비밀번호는 `rootrootroot`입니다. HTTPS 게시 전에 설정하고 `initial-admin-password`에 저장합니다. 기본 비밀번호가 남은 `user` 계정은 중지됩니다. 운영 중에 변경한 `root` 비밀번호는 이후 재기동 때 유지합니다.
+두 번째 관리자가 필요하면 root가 콘솔 **사용자 › 사용자 초대**에서 역할을 관리자로 골라 초대합니다(관리자 비밀번호는 12자 이상). 이전 판에서 만들어진 `admin1`~`admin3` 중 설치 때 중지된 그대로인 계정은 업그레이드 때 삭제됩니다. 관리자 계정의 아이디·비밀번호는 root만 바꿀 수 있습니다.
 
 1. 아래 사설 CA 절차에 따라 브라우저에서 인증서를 신뢰하도록 설정합니다. 이름 기반 인증서를 사용하면 해당 인증서의 신뢰도 확인합니다.
 2. `https://<사내 IPv4>/` 또는 설정한 콘솔 DNS 주소에 접속하고 `root`와 `initial-admin-password`의 값으로 로그인합니다.
@@ -79,7 +79,7 @@ OPA 로그에서 정책 관리대장 등 배포 문서 조회는 경로·결정 
 
 ```bash
 ./mint.sh add-account <아이디> --role 관리자
-./mint.sh add-account <아이디> --role 직원 --department <부서>
+./mint.sh add-account <아이디> --role 직원 --department <조직>
 ./mint.sh add-account <아이디> --role 직원 --ai-gateway
 ./mint.sh set-password <아이디>
 ```
@@ -178,7 +178,7 @@ git checkout v<이전 판본>
 | `./mint.sh backup [디렉터리]` | 운영 데이터와 설정을 백업합니다. |
 | `./mint.sh restore <디렉터리>` | 백업을 복구합니다. |
 | `./mint.sh upgrade` | 백업 후 현재 판본을 빌드하고 기동합니다. |
-| `./mint.sh add-account <아이디> --role 관리자\|직원 [--department 부서] [--ai-gateway]` | 계정을 만듭니다. |
+| `./mint.sh add-account <아이디> --role 관리자\|직원 [--department 조직] [--ai-gateway]` | 계정을 만듭니다. |
 | `./mint.sh set-password <아이디>` | 계정 비밀번호를 바꿉니다. |
 | `./mint.sh litellm enable\|check\|status\|rotate-key\|disable` | LiteLLM 연동을 관리합니다. |
 | `./mint.sh logs [서비스]` | 최근 로그를 표시합니다. |

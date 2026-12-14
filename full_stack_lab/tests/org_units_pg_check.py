@@ -117,6 +117,76 @@ async def main() -> int:
         resumed = await org_suspend.resume_many(sales_id, None, "lab-admin", "일괄 재개 시험")
         CHECKS.ok("일괄 재개", len(resumed["resumed"]) == 1 and await dispatch_result(a, server, tool) is None)
 
+        # 5b. Listings follow stops: the registry names who is stopped, and the database answers before it.
+        with patch("app.org_suspend.mcp_sessions.terminate", AsyncMock(return_value=0)):
+            stop2 = await org_suspend.suspend(sales_id, server, "lab-admin", "목록 반영 시험")
+        CHECKS.ok("DB 기준 차단 서버: 조직 중지", server in await org_units.denied_servers(a))
+        CHECKS.ok("DB 기준 차단 서버: 다른 조직 승인", server in await org_units.denied_servers(c))
+        await core.refresh_department_audiences()
+        CHECKS.ok("조직 중지가 등록부 목록에 반영", not registry.usable(server, a)
+                  and a in registry.runtime()["servers"][server].get("withheld_principals", []))
+        await org_suspend.resume(stop2["id"], "lab-admin", "목록 반영 재개")
+        await core.refresh_department_audiences()
+        CHECKS.ok("재개 뒤 목록에서 빠짐", registry.usable(server, a)
+                  and "withheld_principals" not in registry.runtime()["servers"][server])
+
+        # 5c. A move is not refused by running local work; work on the server lost ends, other work stays.
+        if not await db.fetch_one("SELECT 1 FROM policy_versions WHERE status='ACTIVE'"):
+            await db.execute("INSERT INTO policy_versions(id,source_path,source_sha256,status) VALUES ('org-lab','lab','lab','ACTIVE')")
+
+        async def job(token, server_id, state="claimed", started=True):
+            return (await db.fetch_one(
+                """INSERT INTO local_jobs(id,device_id,server_id,user_token,manifest_sha256,manifest,signature,method,deadline,
+                                          state,started_at,policy_version,control_sha256,device_epoch)
+                   VALUES (gen_random_uuid(),'pc',%s,%s,'hash','{}','lab','tools/call',now()+interval '1 minute',
+                           %s,CASE WHEN %s THEN now() END,local_execution_policy_version(),'control','epoch') RETURNING id""",
+                (server_id, token, state, started)))["id"]
+        other = f"org-other-{tag}"
+        await add_server(other)
+        lost, kept, waiting = await job(f"d-{tag}", server), await job(f"d-{tag}", other), await job(f"d-{tag}", server, "queued", False)
+        try:
+            await org_units.move([f"d-{tag}"], ops_id, "lab-admin")
+            CHECKS.ok("실행 중 로컬 작업이 있어도 이동", True)
+        except Exception as exc:  # the earlier trigger refused it
+            CHECKS.ok("실행 중 로컬 작업이 있어도 이동", False, error=str(exc)[:200])
+        jobs = {r["id"]: r for r in await db.fetch_all("SELECT id, state, stop_requested FROM local_jobs WHERE id = ANY(%s)",
+                                                       ([lost, kept, waiting],))}
+        CHECKS.ok("잃은 서버의 실행 작업만 중지 요청, 대기 작업은 만료",
+                  jobs[lost]["stop_requested"] and not jobs[kept]["stop_requested"] and jobs[waiting]["state"] == "expired",
+                  jobs={str(k): dict(v) for k, v in jobs.items()})
+        await db.execute("UPDATE local_jobs SET stopped_at=now(), state='expired' WHERE id = ANY(%s)", ([lost, kept, waiting],))
+
+        # 5d. What a move ends is recorded with it and taken back when processed, by the permissions then.
+        await db.execute(
+            """INSERT INTO approvals(id,request_fingerprint,request_payload,status,requested_by,expires_at)
+               VALUES (gen_random_uuid(),'f',%s::jsonb,'APPROVED',%s,now()+interval '10 minutes')""",
+            (f'{{"server_id": "{server}"}}', f"d-{tag}"))
+        pending = await db.fetch_one("SELECT count(*) AS n FROM org_revocations WHERE token=%s AND done_at IS NULL", (f"d-{tag}",))
+        with patch("app.mcp_sessions.terminate", AsyncMock(return_value=0)):
+            done = await core.process_org_revocations()
+        mine = [d for d in done if d["token"] == f"d-{tag}"]
+        CHECKS.ok("이동 회수 작업이 DB에 남고 처리됨", pending["n"] >= 1 and mine and any(server in d["servers"] for d in mine), done=mine)
+        await org_units.move([f"d-{tag}"], sales_id, "lab-admin")
+        await db.execute(
+            """INSERT INTO approvals(id,request_fingerprint,request_payload,status,requested_by,expires_at)
+               VALUES (gen_random_uuid(),'f',%s::jsonb,'APPROVED',%s,now()+interval '10 minutes')""",
+            (f'{{"server_id": "{server}"}}', f"d-{tag}"))
+        with patch("app.mcp_sessions.terminate", AsyncMock(return_value=0)):
+            back = [d for d in await core.process_org_revocations() if d["token"] == f"d-{tag}"]
+        CHECKS.ok("되돌아온 이동은 다시 얻은 권한을 회수하지 않음", back and all(server not in d["servers"] for d in back), back=back)
+        await core.refresh_department_audiences()
+
+        # 5e. A rename that policy rules depend on is refused.
+        await db.execute(
+            """UPDATE policy_editor_state SET active=%s::jsonb""",
+            ('{"mode": "overlay", "rules": [{"name": "영업 차단", "when": [{"field": "principal.department", "value": "%s"}], "action": "Block"}]}' % renamed,))
+        try:
+            await org_units.rename(sales_id, f"영업2-{tag}", "lab-admin")
+            CHECKS.ok("정책이 쓰는 이름은 변경 거부", False)
+        except ValueError as exc:
+            CHECKS.ok("정책이 쓰는 이름은 변경 거부", "영업 차단" in str(exc))
+        await db.execute("UPDATE policy_editor_state SET active=NULL")
+
         # 6. Local runs read the same columns; the statement runs against the real schema.
         async with db.transaction() as connection:
             row = await local_jobs.authorized(connection, {"endpoint_id": f"none-{tag}", "policy_hash": "x"}, server, "d", "tools/call")

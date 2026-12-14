@@ -36,20 +36,24 @@ async def main_check() -> int:
     await add_principal("root", "admin")
     for name in ("admin1", "admin2", "admin3"):
         await legacy_admin(name)
+    await db.execute("UPDATE principals SET status='disabled' WHERE token IN ('admin1','admin2')")  # as earlier installs left them
     await db.execute("UPDATE principals SET password_hash=crypt('changed-password', gen_salt('bf',4)) WHERE token='admin3'")
     await db.execute("""INSERT INTO approval_events(kind,outcome,target_kind,target_id,actor) VALUES ('lab','recorded','lab','x','admin2')""")
     with patch.object(console.idp, "revoke_principal_tokens", AsyncMock()) as revoked, patch.dict(os.environ, MCP_FIELD_MODE="1"):
         await console.bootstrap_field_accounts()
     status = {r["token"]: r["status"] for r in await db.fetch_all(
         "SELECT token, status FROM principals WHERE token = ANY(%s)", (["admin1", "admin2", "admin3"],))}
-    CHECKS.ok("쓴 적 없는 admin1만 삭제, 쓴 흔적·바뀐 비밀번호는 유지",
-              status == {"admin1": "deleted", "admin2": "active", "admin3": "active"}, status=status)
+    CHECKS.ok("설치 때 중지된 채인 admin1만 삭제, 쓴 흔적·다시 켠 계정은 유지",
+              status == {"admin1": "deleted", "admin2": "disabled", "admin3": "active"}, status=status)
     CHECKS.ok("삭제한 계정의 발급 토큰 회수", [c.args[0] for c in revoked.await_args_list] == ["admin1"])
     with patch.object(console.idp, "revoke_principal_tokens", AsyncMock()), patch.dict(os.environ, MCP_FIELD_MODE="1"):
         await console.bootstrap_field_accounts()
     again = await db.fetch_one("SELECT count(*) AS n FROM principals WHERE token='admin1' AND status <> 'deleted'")
     CHECKS.ok("다시 시작해도 admin1~3을 만들지 않음", again["n"] == 0)
 
+    CHECKS.ok("콘솔이 조직 이용 제한 경로를 게이트웨이로 중계(관리자만)",
+              all(p.startswith(console.GATEWAY_PROXY_PREFIXES) for p in ("org-suspensions", "org-suspensions/resume"))
+              and not "org-suspensions".startswith(console.EMPLOYEE_PROXY_PREFIXES))
     identity = AsyncMock(return_value=ROOT)
     with patch.object(console, "current_identity", identity), patch.object(console, "gateway_proxy", gateway), \
             patch.object(registry, "sync", AsyncMock()), \
