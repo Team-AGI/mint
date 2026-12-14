@@ -30,6 +30,7 @@ from provenance import tree_digest
 from reputation import clean_subpath, deps_dev, governs, in_subpath, osv_malicious, package_spec, scan_scope, summarize
 from supplier_metadata import collect as supplier_metadata
 from trivy_scan import database_time, trivy_counts
+import tool_extract
 from dependency_locks import generate as dependency_locks, projects, verify_sbom
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://mcp:demo-only-change-me@db:5432/mcp_governance")
@@ -433,6 +434,11 @@ def validate(connection, request: dict) -> None:
         evidence["supplier_reputation"] = request["evidence"]["supplier_reputation"]
     if endpoint_source:
         evidence['endpoint_source'] = endpoint_source
+    # The tools the source declares, read without running it, so the reviewer sees them from the first look.
+    try:
+        evidence["source_tools"] = tool_extract.extract(checkout, request.get("repository_path") or "")
+    except Exception as exc:  # never fails the scan; the PC run still observes the real contract
+        log(f"{request_id} 도구 정의 읽기 실패: {type(exc).__name__}")
     # Persist source and investigation before long scanner runs. Failures must
     # not discard evidence already collected by successful stages.
     connection.execute(

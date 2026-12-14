@@ -1,4 +1,5 @@
 export const EN = {
+  "소스에서 읽은 도구": "Tools read from the source",
   "해당 정책": "Policies",
   "위반": "Violation",
   "도구 목록 수집 전": "Tools not collected yet",

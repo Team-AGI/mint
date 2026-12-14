@@ -217,6 +217,7 @@ def managed_source_spec(row: dict) -> dict | None:
 
 # What each tool of a request can do and which policy that brings in, for the reviewer from the first look.
 # The same signals the approval screen uses (action, outside reach, description checks); nothing is executed.
+EXEC_NAMES = {"execute", "exec", "shell", "command", "spawn", "eval", "terminal", "process", "subprocess"}
 PATH_WORDS = {"path", "file", "filename", "filepath", "dir", "directory", "folder", "glob"}
 SECRET_WORDS = {"token", "password", "passwd", "secret", "apikey", "credential", "credentials", "auth", "cookie", "key"}
 PERSONAL = re.compile(r"health|medical|biometric|passport|ssn|email|phone|customer|건강|의료|민감|주민등록|여권|이메일|고객|개인", re.I)
@@ -242,6 +243,8 @@ def tool_review(tool: dict) -> dict:
                       "detail": list(warnings)[:3]})
     if any(EXEC_WORD.match(w) for n in names for w in arg_words(n)):
         found.append({"code": "command", "label": "명령 실행 인자", "policies": ["POL-E-13", "POL-I-08"], "violation": False})
+    elif act != "r" and tool_words & EXEC_NAMES:  # a schema read from source may lack the arguments; the name says it
+        found.append({"code": "command", "label": "명령·프로세스 실행", "policies": ["POL-E-13", "POL-I-08"], "violation": False})
     if hints.get("destructivehint") is True or tool_words & {"delete", "remove", "drop", "destroy", "purge", "truncate"}:
         found.append({"code": "destructive", "label": "삭제·되돌릴 수 없는 변경", "policies": ["POL-I-10", "POL-E-20"], "violation": False})
     if act == "w" or (act == "x" and not any(f["code"] in ("command", "destructive") for f in found)):
@@ -258,13 +261,14 @@ def tool_review(tool: dict) -> dict:
         found.append({"code": "personal", "label": "개인정보 처리", "policies": ["POL-E-05", "POL-I-02"], "violation": False})
     codes = {f["code"] for f in found}
     risk = ("very_high" if "description" in codes
-            else "high" if act == "x" or "destructive" in codes or ("write" in codes and "outside" in codes)
+            else "high" if act == "x" or codes & {"destructive", "command"} or ("write" in codes and "outside" in codes)
             else "medium" if codes & {"write", "outside", "path", "secret", "personal"} else "low")
     return {"name": tool.get("name"), "action": act, "risk": risk, "findings": found}
 
 
-def tools_review(tools: list[dict] | None) -> dict | None:
-    """All tools of a request, highest risk first, with counts for a one-line summary; None before any are known."""
+def tools_review(tools: list[dict] | None, static: bool = False) -> dict | None:
+    """All tools of a request, highest risk first, with counts for a one-line summary; None before any are known.
+    static: read from the source (a local MCP before its PC run), not from a running server."""
     if not tools:
         return None
     rows = sorted((tool_review(t) for t in tools if isinstance(t, dict) and t.get("name")),
@@ -272,4 +276,11 @@ def tools_review(tools: list[dict] | None) -> dict | None:
     counts = {level: sum(1 for r in rows if r["risk"] == level) for level in RISK_ORDER}
     policies = sorted({p for r in rows for f in r["findings"] for p in f["policies"]})
     return {"tools": rows, "counts": counts, "violations": sum(1 for r in rows for f in r["findings"] if f["violation"]),
-            "policies": policies, "top": next((r["risk"] for r in rows), "low")}
+            "policies": policies, "top": next((r["risk"] for r in rows), "low"), "static": static}
+
+
+def request_tools_review(evidence: dict) -> dict | None:
+    """The request's tools as known now: read from the running server at submission (remote), from the approval
+    proposal once prepared, else read from the source by the scan (local)."""
+    live = (evidence.get("intake_contract") or {}).get("tools") or ((evidence.get("approval_proposal") or {}).get("catalog") or {}).get("tools")
+    return tools_review(live) if live else tools_review(evidence.get("source_tools"), static=True)
