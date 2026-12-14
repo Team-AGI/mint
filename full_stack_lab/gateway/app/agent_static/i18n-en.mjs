@@ -1,4 +1,5 @@
 export const EN = {
+  "기존 간편 설치 업데이트": "Update an existing standard installation",
   "신규 PC는 관리자 활성화 뒤 사용": "New PCs require administrator activation",
   "조직 정책에 따라 신규 등록은 격리 계정만 허용합니다.": "New registrations require an isolated account under organization policy.",
   "별도 관리 계정의 통신을 제한합니다.": "Restricts network access for a separate managed account.",

@@ -164,3 +164,14 @@ test("monitor health separates record loss, enforcement and recovery", () => {
   assert.equal(Object.fromEntries(watchDetails(event.details))["구간 손실"], 0);
   for (const mode of ["simple", "isolated"]) assert.doesNotMatch(translate(modeCoverage(mode)), HANGUL);
 });
+
+test("an isolated-only policy preserves the update route for active standard installations", () => {
+  const fn = source.slice(source.indexOf("function mayUpdateSimple("), source.indexOf("function kitView("));
+  const mayUpdate = new Function(fn + "\nreturn mayUpdateSimple;")();
+  const kit = { simple_allowed: false };
+  const d = { platform: "Windows 11", status: "active", managed_state: "active", mode: "simple" };
+  assert.equal(mayUpdate(kit, "windows", [d]), true);
+  assert.equal(mayUpdate(kit, "linux", [d]), false);
+  assert.equal(mayUpdate(kit, "windows", [{ ...d, status: "revoked" }]), false);
+  assert.equal(mayUpdate(kit, "windows", []), false);
+});

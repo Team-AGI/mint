@@ -384,7 +384,7 @@ async def me(authorization: str | None = Header(default=None)):
     return {**console_user(user), "principal": user["principal"], "solo_approval": review.solo_operator(user), "synthetic": not field,
             "managed_required": user["managed_required"],
             "managed_devices": await db.fetch_all(
-                "SELECT endpoint_id,hostname,managed_state,status,heartbeat_at,last_seen_at FROM endpoint_agents WHERE owner_token=%s AND device_epoch IS NOT NULL",
+                "SELECT endpoint_id,hostname,managed_state,status,heartbeat_at,last_seen_at,detail->>'mode' AS mode,platform FROM endpoint_agents WHERE owner_token=%s AND device_epoch IS NOT NULL",
                 (user["principal"],)),
             "git_url": git_url.rstrip("/") + f"/{GITEA_ORG}" if git_url else "", "kit": await pc_kit() if field else None}
 

@@ -199,12 +199,18 @@ function kitSteps(os, kit = {}) {
   return html`<ol class="kit-steps"><li>설치 파일 받기</li>${run}<li>${ready}</li></ol>
     ${os === "linux" ? kv([["제거", html`<code>sudo ~/mcp-managed-kit/install.sh --remove</code>`]]) : ""}`;
 }
+function mayUpdateSimple(kit, os, devices) {
+  return kit.simple_allowed === false && os !== "macos" && (devices || []).some((d) =>
+    d.status === "active" && d.managed_state === "active" && d.mode === "simple"
+    && String(d.platform || "").toLowerCase().split(" ")[0] === os);
+}
 function kitView(kit, os) {
   const platforms = [...(kit.platforms || [])].sort((a, b) => Number(b === preferredKitPlatform()) - Number(a === preferredKitPlatform()));
   return html`<div class="row-actions">${chip(kit.servers ? "allow" : "outline", kit.servers ? `MCP 서버 ${kit.servers.split(",").length}개` : "사용 가능한 서버 없음")}</div>
     <div class="row-actions" role="group">${platforms.map((name) => html`<button class="btn sm ${name === os ? "primary" : ""}" type="button" aria-pressed="${String(name === os)}" data-act="pc-kit-os" data-os="${name}">${PLATFORM_KIT[name] || "—"}</button>`)}</div>
     ${platforms.includes(os) ? html`${kitSteps(os, kit)}${os === "macos" ? "" : html`<label class="check"><input type="checkbox" name="kit-isolated" ${kit.simple_allowed === false ? raw("checked disabled") : ""}> 격리 계정<span class="sub">${kit.simple_allowed === false ? "조직 정책에 따라 신규 등록은 격리 계정만 허용합니다." : "별도 관리 계정의 통신을 제한합니다."}</span></label>`}
-      <div class="row-actions kit-download-actions"><button class="btn primary" type="button" data-act="pc-kit-download" data-os="${os}">설치 파일 받기</button></div>` : ""}`;
+      <div class="row-actions kit-download-actions"><button class="btn primary" type="button" data-act="pc-kit-download" data-os="${os}">설치 파일 받기</button>
+        ${mayUpdateSimple(kit, os, viewer.managed_devices) ? html`<button class="btn" type="button" data-act="pc-kit-download" data-update="simple" data-os="${os}">기존 간편 설치 업데이트</button>` : ""}</div>` : ""}`;
 }
 const EXIT_TERMS = {
   provider_credential_disclosure: "보유 자격 고지",
@@ -4792,7 +4798,7 @@ const ACTIONS = {
     el.textContent = "준비 중…";
     try {
       const os = el.dataset.os || "linux";
-      const isolated = el.closest("[data-kit]")?.querySelector('[name="kit-isolated"]')?.checked ? "&isolated=true" : "";
+      const isolated = el.dataset.update !== "simple" && el.closest("[data-kit]")?.querySelector('[name="kit-isolated"]')?.checked ? "&isolated=true" : "";
       const query = (os === "macos" ? "&delivery=command" : "&packaging=oneclick") + isolated;
       const action = `/api/pc-kit?platform=${encodeURIComponent(os)}${query}`;
       const response = await fetch(`${action}&issue_ticket=true`,
