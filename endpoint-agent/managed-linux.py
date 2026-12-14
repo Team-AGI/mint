@@ -328,7 +328,8 @@ def kwatch_unit_text(user, uid, observer, python="/usr/bin/python3"):
     return ("[Unit]\nDescription=MCP Gateway kernel watch\nAfter=network-online.target "
             f"mcpgw-managed-{user}.service\nRefuseManualStop=yes\n\n[Service]\nType=simple\n"
             f"ExecStart={python} -I -S {PROGRAMS}/kernel_watch.py --config {observer} --uid {uid} --mode block "
-            f"--sensor {KWATCH} --exempt-prefix {PROGRAMS}/ --exempt-prefix {ENFORCEMENT}/ "
+            f"--sensor {KWATCH} --relay-file {ENFORCEMENT}/mcpgw-{user}/mcp-bridge "
+            f"--relay-file {ENFORCEMENT}/mcpgw-{user}/header-helper "
             f"--exempt-unit mcpgw-managed-{user}.service\n"
             "Restart=always\nRestartSec=1\nUMask=0077\n\n[Install]\nWantedBy=multi-user.target\n")
 
@@ -615,6 +616,25 @@ def restart_codex_daemons(uid):
                 b"--managed-daemon" in argv or b"daemon" in argv):
             with contextlib.suppress(OSError):
                 os.kill(int(entry.name), signal.SIGTERM)
+
+
+def gateway_route(url, socket_path):
+    """The relay adds the device-bound token: it serves the Gateway's MCP routes only. The account's status file (0644)
+    names the Gateway; without it the kernel watch still judges where the relay sends."""
+    user = Path(socket_path).name.removeprefix("mcpgw-").removesuffix(".sock")
+    try:
+        gateway = str(json.loads((PROGRAMS / f"status-{user}.json").read_text(encoding="utf-8")).get("gateway") or "")
+    except (OSError, ValueError, AttributeError):
+        gateway = ""
+    return not gateway or url.startswith(gateway.rstrip("/") + "/mcp/")
+
+
+def bridge(args):
+    if not gateway_route(args.url, args.socket):
+        print("게이트웨이의 MCP 경로만 중계합니다.", file=sys.stderr)
+        return 2
+    return load_module("mcp_relay", Path(__file__).with_name("mcp_relay.py")).bridge(
+        args.url, lambda: broker_header(args.socket), args.ca)
 
 
 def write_helper(user, python):
@@ -1565,8 +1585,7 @@ def main():
     relay.add_argument("--socket", required=True)
     relay.add_argument("--url", required=True)
     relay.add_argument("--ca")
-    relay.set_defaults(run=lambda a: load_module("mcp_relay", Path(__file__).with_name("mcp_relay.py")).bridge(
-        a.url, lambda: broker_header(a.socket), a.ca))
+    relay.set_defaults(run=bridge)
     # 직원이 치는 `mint`는 이 하위 명령이다. 도움말은 직원이 쓰는 옵션만 직원의 말로 보인다.
     access = load_module("kit_access", Path(__file__).with_name("kit_access.py"))
     access.korean_argparse()

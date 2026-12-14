@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 AGENT = ROOT / "endpoint-agent"
 APP = ROOT / "full_stack_lab" / "gateway" / "app"
 RESULTS = []
-KINDS = {"execution-denied", "network-denied", "mcp-intercepted", "kill-attempt"}
+KINDS = {"execution-denied", "network-denied", "mcp-intercepted", "kill-attempt", "watch-health"}
 
 
 def ok(label, condition, **detail):
@@ -54,9 +54,11 @@ sections = dict(re.findall(r"\[(\w+)\]\n(.*?)(?=\n\[|\Z)", unit, re.DOTALL))
 ok("unit: manual stop refused ([Unit]), restarted a second after any kill",
    "RefuseManualStop=yes" in sections.get("Unit", "") and "Restart=always" in sections.get("Service", "")
    and "RestartSec=1" in sections.get("Service", ""))
-ok("unit: watches the employee in block mode, the kit's own programs and relay exempt",
-   all(part in unit for part in ("--uid 1001", "--mode block", "--exempt-prefix /usr/local/lib/mcpgw-managed/",
-                                 "--exempt-prefix /usr/local/lib/mcpgw-enforcement/", "--exempt-unit mcpgw-managed-emp.service")))
+ok("unit: watches the employee in block mode; only the exact relay scripts and the service are exempt, no folder prefix",
+   all(part in unit for part in ("--uid 1001", "--mode block", "--relay-file /usr/local/lib/mcpgw-enforcement/mcpgw-emp/mcp-bridge",
+                                 "--relay-file /usr/local/lib/mcpgw-enforcement/mcpgw-emp/header-helper",
+                                 "--exempt-unit mcpgw-managed-emp.service"))
+   and "--exempt-prefix" not in unit)
 
 with TemporaryDirectory() as directory:
     folder = Path(directory)
@@ -189,7 +191,7 @@ main = (APP / "main.py").read_text(encoding="utf-8")
 literal = re.search(r"class EndpointOSEvent\(StrictModel\):.*?kind: Literal\[([^\]]+)\]", main, re.DOTALL)
 tables = (APP / "v2_tables.sql").read_text(encoding="utf-8")
 constraint = re.search(r"ADD CONSTRAINT endpoint_os_events_kind_check CHECK \(kind IN \(([^)]*)\)\)", tables)
-ok("observation kinds: the report model and the table accept the same four",
+ok("observation kinds: the report model and the table accept the same five",
    literal and set(re.findall(r'"([a-z-]+)"', literal.group(1))) == KINDS
    and constraint and set(re.findall(r"'([a-z-]+)'", constraint.group(1))) == KINDS)
 

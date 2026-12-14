@@ -1,6 +1,8 @@
 // MINT 커널 MCP 감시 적재기: eBPF를 붙이고 사건을 JSON 줄로 표준 출력에 낸다.
 // 판정은 부모(kernel_watch.py)가 한다. 표준 입력 명령: exempt <pid> | protect <pid> | enforce 0|1 | unprotect
+// | gateway <ip> <port> | gateways-reset | gwresume <tgid> <tid>
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
 #include <limits.h>
 #include <linux/perf_event.h>
@@ -59,6 +61,59 @@ static void release_held(unsigned long long older_than)
 		}
 }
 
+// 게이트웨이 주소: IPv4는 ::ffff:a.b.c.d 꼴(커널 쪽 struct endpoint와 같은 배치).
+static int gateway_add(const char *ip, unsigned int port)
+{
+	struct { unsigned char addr[16]; unsigned short port, pad; } ep = {};
+	struct in_addr v4;
+	if (inet_pton(AF_INET, ip, &v4) == 1) {
+		ep.addr[10] = ep.addr[11] = 0xff;
+		memcpy(&ep.addr[12], &v4, 4);
+	} else if (inet_pton(AF_INET6, ip, ep.addr) != 1) {
+		return -1;
+	}
+	ep.port = (unsigned short)port;
+	unsigned char one = 1;
+	return bpf_map__update_elem(skel->maps.gateways, &ep, sizeof(ep), &one, sizeof(one), BPF_ANY);
+}
+
+static void gateways_reset(void)
+{
+	struct { unsigned char addr[16]; unsigned short port, pad; } key, next;
+	int fd = bpf_map__fd(skel->maps.gateways);
+	while (bpf_map_get_next_key(fd, NULL, &next) == 0) {
+		key = next;
+		bpf_map_delete_elem(fd, &key);
+	}
+}
+
+// 게이트웨이 요청이라는 판정으로 재개: 표시를 먼저 건 뒤 깨운다(다음 TCP 송신은 게이트웨이 주소일 때만 나간다).
+static void gateway_resume(unsigned int tgid, unsigned int tid)
+{
+	unsigned long long key = (unsigned long long)tgid << 32 | tid;
+	struct { unsigned long long at; unsigned char state; } g = {.at = now_ns(), .state = 3};
+	bpf_map__update_elem(skel->maps.gate, &key, sizeof(key), &g, sizeof(g), BPF_ANY);
+	kill((pid_t)tgid, SIGCONT);
+	for (int i = 0; i < HELD; i++)
+		if (held[i].pid == tgid)
+			held[i].pid = 0;
+}
+
+// 링 버퍼 예약 실패 누계(모든 CPU 합).
+static unsigned long long dropped_total(void)
+{
+	int cpus = libbpf_num_possible_cpus();
+	if (cpus <= 0 || cpus > 4096)
+		return 0;
+	unsigned long long *values = calloc((size_t)cpus, sizeof(*values)), sum = 0;
+	unsigned int z = 0;
+	if (values && bpf_map__lookup_elem(skel->maps.dropped, &z, sizeof(z), values, sizeof(*values) * cpus, 0) == 0)
+		for (int i = 0; i < cpus; i++)
+			sum += values[i];
+	free(values);
+	return sum;
+}
+
 static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 static void put_b64(const unsigned char *s, unsigned int n)
@@ -84,8 +139,8 @@ static int on_event(void *ctx, void *data, size_t size)
 			*c = '_';
 	unsigned int n = e->n > CHUNK ? CHUNK : e->n;
 	printf("{\"k\":%u,\"t\":%u,\"tid\":%u,\"pp\":%u,\"u\":%u,\"c\":\"%s\",\"fd\":%d,\"ft\":%u,\"cn\":%llu,"
-	       "\"len\":%u,\"off\":%u,\"a\":%u,\"d\":\"",
-	       e->kind, e->tgid, e->tid, e->ppid, e->uid, comm, e->fd, e->ftype, e->conn, e->len, e->off, e->action);
+	       "\"len\":%u,\"off\":%u,\"a\":%u,\"ts\":%llu,\"d\":\"",
+	       e->kind, e->tgid, e->tid, e->ppid, e->uid, comm, e->fd, e->ftype, e->conn, e->len, e->off, e->action, e->ts);
 	put_b64((const unsigned char *)e->data, n);
 	fputs("\"}\n", stdout);
 	if (e->action == A_STOPPED && e->off == 0) {
@@ -116,8 +171,18 @@ static void command(char *line)
 		for (int i = 0; i < HELD; i++)
 			if (held[i].pid == v)
 				held[i].pid = 0;
-	} else if (!strncmp(line, "unprotect", 9))
+	} else if (!strncmp(line, "unprotect", 9)) {
 		set_cfg(CFG_UNPROTECT, 1);
+	} else if (!strncmp(line, "gateways-reset", 14)) {
+		gateways_reset();
+	} else {
+		char ip[64] = {};
+		unsigned int tid;
+		if (sscanf(line, "gateway %63s %u", ip, &v) == 2)
+			gateway_add(ip, v);
+		else if (sscanf(line, "gwresume %u %u", &v, &tid) == 2)
+			gateway_resume(v, tid);
+	}
 }
 
 static void on_signal(int sig) { stop = 1; }
@@ -262,6 +327,7 @@ static int attach_probes(void)
 		{"syscalls/sys_enter_sendto", skel->progs.tp_sendto, &skel->links.tp_sendto},
 		{"syscalls/sys_enter_writev", skel->progs.tp_writev, &skel->links.tp_writev},
 		{"sched/sched_process_exec", skel->progs.tp_exec, &skel->links.tp_exec},
+		{"sched/sched_process_exit", skel->progs.tp_exit, &skel->links.tp_exit},
 		{"syscalls/sys_enter_kill", skel->progs.tp_kill_enter, &skel->links.tp_kill_enter},
 		{"syscalls/sys_exit_kill", skel->progs.tp_kill_exit, &skel->links.tp_kill_exit},
 	};
@@ -286,8 +352,8 @@ int main(int argc, char **argv)
 	unsigned int uid = 0xffffffff;
 	int enforce = 0;
 	int check = 0;
-	const char *prefix[4] = {};
-	int nprefix = 0;
+	const char *relay[64] = {};
+	int nrelay = 0;
 	setvbuf(stdout, NULL, _IOFBF, 1 << 16);
 	libbpf_set_print(quiet);
 	prctl(PR_SET_PDEATHSIG, SIGTERM);
@@ -302,8 +368,8 @@ int main(int argc, char **argv)
 			enforce = 1;
 		else if (!strcmp(argv[i], "--check"))
 			check = 1;
-		else if (!strcmp(argv[i], "--exempt-prefix") && i + 1 < argc && nprefix < 4)
-			prefix[nprefix++] = argv[++i];
+		else if (!strcmp(argv[i], "--relay-file") && i + 1 < argc && nrelay < 64)
+			relay[nrelay++] = argv[++i];
 
 	skel = kwatch_bpf__open();
 	if (!skel) {
@@ -369,12 +435,13 @@ int main(int argc, char **argv)
 	set_cfg(CFG_SELF, (unsigned long long)getpid());
 	set_cfg(CFG_ENFORCE, enforce);
 	set_cfg(CFG_BEAT, now_ns());
-	for (int k = 0; k < nprefix; k++) {
-		struct { unsigned int len; char path[120]; } p = {};
-		p.len = strlen(prefix[k]) < 119 ? strlen(prefix[k]) : 119;
-		memcpy(p.path, prefix[k], p.len);
-		unsigned int key = k;
-		bpf_map__update_elem(skel->maps.prefixes, &key, sizeof(key), &p, sizeof(p), BPF_ANY);
+	for (int k = 0; k < nrelay; k++) {
+		struct { char path[128]; } p = {};
+		if (strlen(relay[k]) >= sizeof(p.path))
+			continue;
+		memcpy(p.path, relay[k], strlen(relay[k]));
+		unsigned char one = 1;
+		bpf_map__update_elem(skel->maps.relay_paths, &p, sizeof(p), &one, sizeof(one), BPF_ANY);
 	}
 	mark(skel->maps.exempt, getpid());
 	mark(skel->maps.protect, getpid());
@@ -404,6 +471,7 @@ int main(int argc, char **argv)
 	struct pollfd fds[2] = {{ring_buffer__epoll_fd(rb), POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}};
 	char line[256];
 	size_t used = 0;
+	unsigned long long lost = 0, checked = 0;
 	while (!stop) {
 		set_cfg(CFG_BEAT, now_ns());
 		int r = poll(fds, 2, 200);
@@ -429,6 +497,14 @@ int main(int argc, char **argv)
 				used = 0;
 		}
 		release_held(10000000000ULL);
+		if (now_ns() - checked >= 1000000000ULL) {
+			checked = now_ns();
+			unsigned long long total = dropped_total();
+			if (total != lost) {
+				lost = total;
+				printf("{\"dropped\":%llu}\n", total);
+			}
+		}
 	}
 	release_held(0);
 	ring_buffer__free(rb);

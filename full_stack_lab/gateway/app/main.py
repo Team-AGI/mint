@@ -2019,7 +2019,7 @@ class ObservationReport(StrictModel):
 class EndpointOSEvent(StrictModel):
     event_id: str = Field(min_length=10, max_length=300)
     observed_at: datetime
-    kind: Literal["execution-denied", "network-denied", "mcp-intercepted", "kill-attempt"]
+    kind: Literal["execution-denied", "network-denied", "mcp-intercepted", "kill-attempt", "watch-health"]
     details: dict[str, str | int] = Field(max_length=12)
     denial_class: Literal["harness_startup", "blocked_attempt", "listener_reply", "unknown"] | None = None
     provenance: Provenance | None = None
@@ -2622,7 +2622,7 @@ async def endpoint_tool_events(path: Literal["gateway", "connector", "local"] | 
 
 
 @app.get("/api/endpoint/inventory/os-events")
-async def endpoint_inventory_os_events(kind: Literal["execution-denied", "network-denied", "mcp-intercepted", "kill-attempt"] | None = None,
+async def endpoint_inventory_os_events(kind: Literal["execution-denied", "network-denied", "mcp-intercepted", "kill-attempt", "watch-health"] | None = None,
                                        denial_class: Literal["harness_startup", "blocked_attempt", "listener_reply", "unknown"] | None = None,
                                        cursor: CursorQuery = None, limit: LimitQuery = 100,
                                         filters: dict = Depends(device_filters),
