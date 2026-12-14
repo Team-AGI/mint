@@ -974,11 +974,12 @@ def enroll(args):
     relay = f'"{python}" -I -S "{PROGRAMS / "mcp_relay.py"}"'
     bundle["device_key"] = secrets.token_urlsafe(32)
     try:
-        enrolled = request(bundle, "/oauth/device-enroll", {
+        previous = kit_access().previous_install(bundle, [STATE / args.user.lower() / "config.json"])
+        enrolled = request(previous or bundle, "/oauth/device-enroll", {
             "enrollment_token": bundle["enrollment_token"], "device_key": bundle["device_key"], "hostname": socket.gethostname(),
             "platform": "windows", "local_username": args.user, "local_sid": person["sid"], "helper_command": helper,
             "relay_command": relay,
-            "mode": "isolated" if isolated else "simple"}, credential=False)
+            "mode": "isolated" if isolated else "simple"}, credential=previous is not None)
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403, 409, 410):
             raise ValueError("이미 연결되어 있습니다" if previous_installs(employee)

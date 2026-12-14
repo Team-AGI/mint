@@ -191,14 +191,15 @@ class DeviceEnrollment(StrictModel):
 
 
 @router.post("/oauth/device-enroll", status_code=201)
-async def device_enroll(request: DeviceEnrollment):
+async def device_enroll(request: DeviceEnrollment, x_endpoint_key: str | None = Header(default=None)):
     from .endpoint_plane import consume_enrollment
     try:
         device = await consume_enrollment(request.enrollment_token, request.device_key, request.hostname,
                                            request.local_username, request.local_uid, platform=request.platform,
                                            local_sid=request.local_sid, helper_command=request.helper_command,
                                            relay_command=request.relay_command, machine_id=request.machine_id,
-                                           mode=request.mode, linux_python=request.linux_python)
+                                           mode=request.mode, linux_python=request.linux_python,
+                                           previous_key=x_endpoint_key if isinstance(x_endpoint_key, str) else None)
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
     return {"endpoint_id": device["endpoint_id"], "state": device["managed_state"],
@@ -281,26 +282,31 @@ async def revoke_principal_tokens(user_id: str) -> None:
 async def revoke_device_tokens(device_id: str) -> None:
     """Revoke every issued access and refresh family bound to a device epoch."""
     async with db.transaction() as connection:
-        tokens = await (await connection.execute(
-            "SELECT jti,expires_at FROM oauth_issued_tokens WHERE device_id=%s AND expires_at>now()", (device_id,))).fetchall()
-        refreshes = await (await connection.execute(
-            """SELECT DISTINCT r.token_sha256 FROM oauth_refresh_tokens r
-                 JOIN oauth_issued_tokens i USING (family_id)
-                WHERE i.device_id=%s AND r.revoked_at IS NULL""", (device_id,))).fetchall()
-        from . import local_jobs
-        await local_jobs.prepare_token_revocation(connection,tokens)
-        for token in tokens:
-            await asyncio.to_thread(disposal.remember_token, token["jti"], token["expires_at"])
-        for token in refreshes:
-            await asyncio.to_thread(disposal.remember, "refresh", token["token_sha256"])
-        await connection.execute(
-            """INSERT INTO agent_revoked_tokens(jti,expires_at)
-               SELECT jti::uuid,expires_at FROM oauth_issued_tokens WHERE device_id=%s AND expires_at>now()
-               ON CONFLICT (jti) DO NOTHING""", (device_id,))
-        await connection.execute(
-            """UPDATE oauth_refresh_tokens SET revoked_at=COALESCE(revoked_at,now())
-               WHERE family_id IN (SELECT family_id FROM oauth_issued_tokens WHERE device_id=%s)
-                 AND revoked_at IS NULL""", (device_id,))
+        await revoke_device_tokens_in(connection, device_id)
+
+
+async def revoke_device_tokens_in(connection, device_id: str) -> None:
+    """Retire token families in the same transaction as a device replacement."""
+    tokens = await (await connection.execute(
+        "SELECT jti,expires_at FROM oauth_issued_tokens WHERE device_id=%s AND expires_at>now()", (device_id,))).fetchall()
+    refreshes = await (await connection.execute(
+        """SELECT DISTINCT r.token_sha256 FROM oauth_refresh_tokens r
+             JOIN oauth_issued_tokens i USING (family_id)
+            WHERE i.device_id=%s AND r.revoked_at IS NULL""", (device_id,))).fetchall()
+    from . import local_jobs
+    await local_jobs.prepare_token_revocation(connection,tokens)
+    for token in tokens:
+        await asyncio.to_thread(disposal.remember_token, token["jti"], token["expires_at"])
+    for token in refreshes:
+        await asyncio.to_thread(disposal.remember, "refresh", token["token_sha256"])
+    await connection.execute(
+        """INSERT INTO agent_revoked_tokens(jti,expires_at)
+           SELECT jti::uuid,expires_at FROM oauth_issued_tokens WHERE device_id=%s AND expires_at>now()
+           ON CONFLICT (jti) DO NOTHING""", (device_id,))
+    await connection.execute(
+        """UPDATE oauth_refresh_tokens SET revoked_at=COALESCE(revoked_at,now())
+           WHERE family_id IN (SELECT family_id FROM oauth_issued_tokens WHERE device_id=%s)
+             AND revoked_at IS NULL""", (device_id,))
 
 
 @router.post("/oauth/revoke")
