@@ -1,4 +1,13 @@
 export const EN = {
+  "MCP 사용 범위": "MCP access by organization",
+  "MCP 검색": "Search MCP",
+  "MCP 허용": "Allow MCP",
+  "선택 서버 허용 해제": "Remove access for selected servers",
+  "허용 해제": "Remove access",
+  "허용할 MCP 없음": "No MCP to allow",
+  "변경 전": "Before",
+  "변경 후": "After",
+  "조직 지정으로 다른 조직과 함께 허용된 MCP만 해제할 수 있습니다.": "Only MCP servers allowed for this and other organizations can be removed here.",
   "소스에서 읽은 도구": "Tools read from the source",
   "해당 정책": "Policies",
   "위반": "Violation",

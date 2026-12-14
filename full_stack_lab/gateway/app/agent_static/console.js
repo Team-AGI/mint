@@ -2447,10 +2447,12 @@ ROUTES.people = async (_, tab, query = new URLSearchParams()) => {
   };
 };
 
-ROUTES.orgs = async () => {
+ROUTES.orgs = async (_, tab) => {
   const soft = (promise, fallback) => promise.catch(() => fallback);
-  const [{ accounts }, inv, , orgStops] = await Promise.all([api("/api/accounts"), soft(gw("endpoint/inventory"), { agents: [] }),
-    loadOrgUnits(), soft(gw("org-suspensions"), null)]);
+  const [{ accounts }, inv, , orgStops, access] = await Promise.all([api("/api/accounts"), soft(gw("endpoint/inventory"), { agents: [] }),
+    loadOrgUnits(), soft(gw("org-suspensions"), null), soft(api("/api/org-access"), null)]);
+  accessData = access;
+  accessDraft = new Map();
   peopleAccounts = accounts;
   peopleAgents = inv.agents || [];
   peopleList = userRows(accounts, [], peopleAgents, {});
@@ -2459,6 +2461,7 @@ ROUTES.orgs = async () => {
   return {
     html: page({
       head: head("조직", { actions: html`<button class="btn primary" type="button" data-act="org-create">조직 추가</button>` }),
+      active: tab,
       tabs: [{ key: "orgs", label: "조직", body: html`<div class="stack">${panel("조직", orgUnitsFailed ? empty("", { failed: true }) : html`<table class="data"><thead><tr><th>조직</th><th class="num">구성원</th><th class="num">조직 지정 MCP</th><th class="num">이용 제한</th><th class="num">엔드포인트</th><th></th></tr></thead><tbody id="org-list">
           ${orgUnitList.map((u) => html`<tr class="clickable" tabindex="0" data-act="org-unit" data-id="${u.id}"><td><b>${u.name}</b>${u.inactive_members ? html`<span class="sub">중지·잠김 ${u.inactive_members}</span>` : ""}</td>
             <td class="num">${u.members}</td><td class="num">${u.org_servers}</td><td class="num ${u.suspended_servers ? "bad-text" : ""}">${u.suspended_servers}</td><td class="num">${u.devices}</td>
@@ -2469,11 +2472,72 @@ ROUTES.orgs = async () => {
           ${orgStops.suspensions.map((x) => html`<tr><td>${x.org_name}</td><td>${x.server_name || x.server_id}</td><td class="small">${short(x.reason, 60)}</td>
             <td class="small nowrap">${when(x.suspended_at)} · ${x.suspended_by || "—"}</td>
             <td class="num"><button class="btn sm primary" data-act="org-resume" data-org="${x.org_unit_id}" data-server="${x.server_id}" data-name="${x.org_name}">재개</button></td></tr>`)}
-          </tbody></table>` : empty("중지한 이용 없음"), { flush: true })}</div>` }],
+          </tbody></table>` : empty("중지한 이용 없음"), { flush: true })}</div>` },
+        { key: "access", label: "MCP 사용 범위", body: panel("MCP 사용 범위", access ? html`<div id="org-access-wrap">${accessBody()}</div>` : empty("", { failed: true }),
+          { flush: true, tools: access?.servers.length ? listToolbar("org-access", "MCP 검색") : "" }) }],
     }),
     charts: {},
   };
 };
+
+// MCP 사용 범위: every unit against every approved server. Cell changes stay in accessDraft until saved; saving sends
+// one audience change per server (registry/servers/{id}/audience), the same request the server's own dialog sends.
+let accessData = null;
+let accessDraft = new Map();
+const accessRow = (s) => accessDraft.get(s.server_id) || { basis: s.basis, org_ids: s.org_ids };
+const accessSame = (s, row) => row.basis === s.basis && row.org_ids.length === s.org_ids.length && row.org_ids.every((id) => s.org_ids.includes(id));
+const accessStopped = (orgId, serverId) => (accessData?.suspensions || []).some((x) => x.org_unit_id === orgId && x.server_id === serverId);
+const ACCESS_BASIS = { all: "전체 직원", org: "조직 지정", people: "개인 지정" };
+const accessLabel = (s, row) => row.basis === "org" ? `조직 지정 · ${row.org_ids.map((id) => accessData.units.find((u) => u.id === id)?.name || "—").join(", ") || "없음"}`
+  : row.basis === "people" ? `개인 지정 ${s.people}명` : ACCESS_BASIS.all;
+function accessCell(s, u) {
+  const row = accessRow(s), stopped = accessStopped(u.id, s.server_id);
+  if (row.basis === "all") {
+    return html`<td class="access-cell"><span class="access-mark ${stopped ? "stopped" : "all"}" title="${stopped ? "이용 중지" : "전체 직원"}">${stopped ? "중지" : "전체"}</span></td>`;
+  }
+  const on = row.org_ids.includes(u.id), changed = on !== (s.basis === "org" && s.org_ids.includes(u.id));
+  return html`<td class="access-cell"><button type="button" class="access-toggle${on ? " on" : ""}${changed ? " changed" : ""}${on && stopped ? " stopped" : ""}"
+    aria-pressed="${on}" data-act="access-toggle" data-server="${s.server_id}" data-org="${u.id}" title="${s.display_name} · ${u.name}">${on ? (stopped ? "중지" : "허용") : ""}</button></td>`;
+}
+function accessBody() {
+  const { units, servers } = accessData;
+  if (!servers.length) return empty("승인된 MCP 없음");
+  if (!units.length) return empty("조직 없음");
+  const changes = [...accessDraft.keys()].length;
+  return html`<div class="access-scroll"><table class="data access-grid"><thead><tr><th scope="col">MCP</th><th scope="col">범위</th>
+    ${units.map((u) => html`<th scope="col" class="access-org"><button type="button" class="link" data-act="org-unit" data-id="${u.id}">${u.name}</button><span class="sub">${u.members}명 · MCP ${servers.filter((s) => {
+      const row = accessRow(s);
+      return (row.basis === "all" || row.org_ids.includes(u.id)) && !accessStopped(u.id, s.server_id);
+    }).length}</span></th>`)}</tr></thead>
+    <tbody id="org-access">${servers.map((s) => {
+      const row = accessRow(s);
+      return html`<tr data-search="${s.display_name} ${s.server_id}"${accessDraft.has(s.server_id) ? raw(' class="changed"') : ""}>
+        <th scope="row"><a href="#/servers/${encodeURIComponent(s.server_id)}"><b>${s.display_name}</b></a></th>
+        <td><button type="button" class="access-range ${row.basis}${row.basis !== s.basis ? " changed" : ""}" data-act="access-range" data-server="${s.server_id}">${row.basis === "people" ? `개인 지정 ${s.people}명` : ACCESS_BASIS[row.basis]}</button></td>
+        ${units.map((u) => accessCell(s, u))}</tr>`;
+    })}</tbody></table></div>
+    <div class="access-bar" ${changes ? "" : raw("hidden")}><span>변경 <b>${changes}</b>건</span>
+      <button class="btn sm" type="button" data-act="access-cancel">취소</button>
+      <button class="btn sm primary" type="button" data-act="access-save">저장</button></div>`;
+}
+function redrawAccess() {
+  const wrap = document.getElementById("org-access-wrap");
+  if (!wrap) return;
+  wrap.innerHTML = String(accessBody());
+  const search = document.querySelector('[data-list-search="org-access"]');
+  if (search?.value) search.dispatchEvent(new Event("input", { bubbles: true }));
+}
+function stageAccess(s, row) {
+  if (accessSame(s, row)) accessDraft.delete(s.server_id);
+  else accessDraft.set(s.server_id, row);
+  redrawAccess();
+}
+// One audience request per server; units come from the server's own list plus the change, so the order of saves
+// across servers does not matter.
+async function saveAudience(serverId, row) {
+  const body = row.basis === "all" ? { audience: "all", users: [], org_ids: [] } : { audience: "departments", users: [], org_ids: row.org_ids };
+  return gw(`registry/servers/${encodeURIComponent(serverId)}/audience`, { method: "POST", body }).then(() => null, (error) => error);
+}
 
 const SETTINGS_SECTIONS = [["mode", "집행 모드"], ["preapproval", "선허용"], ["alerts", "경보 수신처"],
   ["credentials", "자격"], ["retention", "보존·감사"], ["status", "시스템 상태"], ["sso", "SSO"]];
@@ -2601,8 +2665,11 @@ async function showOrg(id, tab = "members") {
         <td><a href="#/servers/${encodeURIComponent(x.server_id)}"><b>${x.display_name}</b></a></td><td>${chip(...ORG_BASIS[x.basis])}</td>
         <td>${x.suspension ? html`${chip("block", "이용 중지")}<span class="sub">${short(x.suspension.reason, 40)}</span>` : chip("allow", "사용 가능")}</td>
         <td class="num">${x.suspension ? html`<button class="btn sm primary" type="button" data-act="org-resume" data-org="${id}" data-server="${x.server_id}" data-name="${u.name}">재개</button>` : ""}</td></tr>`)}</tbody></table>
-      <div class="row-actions"><button class="btn sm danger" type="button" data-act="org-suspend" data-name="${u.name}">선택 서버 이용 중지</button>
-        ${stops.length > 1 ? html`<button class="btn sm" type="button" data-act="org-resume" data-org="${id}" data-servers="${stops.map((x) => x.server_id).join(",")}" data-name="${u.name}">전체 재개</button>` : ""}</div>` : empty("사용 가능한 MCP 없음")}</div>` },
+      <div class="row-actions"><button class="btn sm primary" type="button" data-act="org-grant" data-name="${u.name}">MCP 허용</button>
+        <button class="btn sm" type="button" data-act="org-revoke" data-name="${u.name}">선택 서버 허용 해제</button>
+        <button class="btn sm danger" type="button" data-act="org-suspend" data-name="${u.name}">선택 서버 이용 중지</button>
+        ${stops.length > 1 ? html`<button class="btn sm" type="button" data-act="org-resume" data-org="${id}" data-servers="${stops.map((x) => x.server_id).join(",")}" data-name="${u.name}">전체 재개</button>` : ""}</div>`
+      : html`${empty("사용 가능한 MCP 없음")}<div class="row-actions"><button class="btn sm primary" type="button" data-act="org-grant" data-name="${u.name}">MCP 허용</button></div>`}</div>` },
   ]);
 }
 
@@ -5056,6 +5123,72 @@ const ACTIONS = {
     toast(`중지 ${r.suspended.length}건 · 건너뜀 ${r.skipped.length}건 · 실패 ${r.failed.length}건${unclosed ? ` · 세션 종료 대기 ${unclosed}건` : ""}`,
       r.failed.length > 0 || unclosed > 0);
     await reload(); showOrg(box.dataset.orgDetail, "servers");
+  },
+  "access-toggle"(el) {
+    const s = accessData?.servers.find((x) => x.server_id === el.dataset.server);
+    if (!s) return;
+    const row = accessRow(s);
+    const ids = row.basis === "org" ? row.org_ids : [];
+    stageAccess(s, { basis: "org", org_ids: ids.includes(el.dataset.org) ? ids.filter((id) => id !== el.dataset.org) : [...ids, el.dataset.org] });
+  },
+  "access-range"(el) {
+    const s = accessData?.servers.find((x) => x.server_id === el.dataset.server);
+    if (!s) return;
+    stageAccess(s, accessRow(s).basis === "all" ? { basis: "org", org_ids: s.basis === "org" ? s.org_ids : [] } : { basis: "all", org_ids: [] });
+  },
+  "access-cancel"() { accessDraft = new Map(); redrawAccess(); },
+  async "access-save"() {
+    const changes = [...accessDraft].map(([id, row]) => ({ s: accessData.servers.find((x) => x.server_id === id), row }));
+    const empty_ = changes.filter((c) => c.row.basis === "org" && !c.row.org_ids.length);
+    if (empty_.length) { toast(`조직을 하나 이상 고르세요 · ${empty_.map((c) => c.s.display_name).join(", ")}`, true); return; }
+    if (!await ask({ title: `MCP 사용 범위 변경 ${changes.length}건`, confirm: "저장", fields: html`<table class="data"><thead><tr><th>MCP</th><th>변경 전</th><th>변경 후</th></tr></thead><tbody>
+      ${changes.map((c) => html`<tr><td><b>${c.s.display_name}</b></td><td class="small">${accessLabel(c.s, c.s)}</td><td class="small">${accessLabel(c.s, c.row)}</td></tr>`)}</tbody></table>` })) return;
+    const failed = [];
+    for (const c of changes) {
+      const error = await saveAudience(c.s.server_id, c.row);
+      if (error) failed.push(c.s.display_name);
+    }
+    toast(failed.length ? `변경 ${changes.length - failed.length}건 · 실패 ${failed.length}건 · ${failed.join(", ")}` : `변경 ${changes.length}건`, failed.length > 0);
+    await reload();
+  },
+  async "org-grant"(el) {
+    const box = el.closest("[data-org-detail]");
+    const id = box.dataset.orgDetail;
+    const servers = (await api(`/api/org-units/${id}/servers`)).servers.filter((x) => x.basis === "other-org" || x.basis === "people");
+    const fd = await ask({ title: `${el.dataset.name} · MCP 허용`, confirm: "허용", fields: servers.length
+      ? html`<div class="check-list" data-filterable>${servers.map((x) => html`<label class="check"><input type="checkbox" name="server_id" value="${x.server_id}" />${x.display_name}
+          <span class="muted small">${x.basis === "people" ? `개인 지정${x.people ? ` ${x.people}명` : ""} → 조직 지정` : `조직 지정 · ${(x.orgs || []).join(", ")}`}</span></label>`)}</div>`
+      : empty("허용할 MCP 없음") });
+    if (!fd) return;
+    const picked = fd.getAll("server_id").map(String);
+    if (!picked.length) return;
+    const failed = [];
+    for (const serverId of picked) {
+      const x = servers.find((row) => row.server_id === serverId);
+      const error = await saveAudience(serverId, { basis: "org", org_ids: [...new Set([...(x.basis === "people" ? [] : x.org_ids), id])] });
+      if (error) failed.push(x.display_name);
+    }
+    toast(failed.length ? `허용 ${picked.length - failed.length}건 · 실패 ${failed.length}건 · ${failed.join(", ")}` : `허용 ${picked.length}건`, failed.length > 0);
+    await reload(); showOrg(id, "servers");
+  },
+  async "org-revoke"(el) {
+    const box = el.closest("[data-org-detail]");
+    const id = box.dataset.orgDetail;
+    const ids = [...box.querySelectorAll("input[name=server]:checked")].map((i) => i.value);
+    if (!ids.length) { toast("서버를 고르세요.", true); return; }
+    const servers = (await api(`/api/org-units/${id}/servers`)).servers.filter((x) => ids.includes(x.server_id));
+    const own = servers.filter((x) => x.basis === "org" && x.org_ids.length > 1);
+    const kept = servers.filter((x) => !own.includes(x));
+    if (!own.length) { toast("조직 지정으로 다른 조직과 함께 허용된 MCP만 해제할 수 있습니다.", true); return; }
+    if (!await ask({ title: `${el.dataset.name} · 허용 해제 ${own.length}건`, confirm: "허용 해제", danger: true,
+      fields: html`<ul class="plain">${own.map((x) => html`<li>${x.display_name}</li>`)}</ul>${kept.length ? html`<p class="small muted">제외 ${kept.map((x) => x.display_name).join(", ")}</p>` : ""}` })) return;
+    const failed = [];
+    for (const x of own) {
+      const error = await saveAudience(x.server_id, { basis: "org", org_ids: x.org_ids.filter((org) => org !== id) });
+      if (error) failed.push(x.display_name);
+    }
+    toast(failed.length ? `해제 ${own.length - failed.length}건 · 실패 ${failed.length}건` : `해제 ${own.length}건`, failed.length > 0);
+    await reload(); showOrg(id, "servers");
   },
   async "org-resume"(el) {
     const fd = await ask({ title: `${el.dataset.name} · 이용 재개`, confirm: "재개",
