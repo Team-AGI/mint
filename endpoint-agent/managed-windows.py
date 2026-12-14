@@ -1274,6 +1274,8 @@ def serve(args):
     watch = sibling("windows_watch.py").Watch(
         config["sid"], PROGRAMS, agent.PROCESS_MARKERS, agent.harness_process, publish_watch)
     threading.Thread(target=watch.run, daemon=True).start()
+    # The first report follows at once: give the watch thread up to 5 s to start, once. Timed out, alive() decides.
+    watch.wait_ready(5)
     sent = {}
     while True:
         pause = 10  # until the organization activates the device: the first token follows within seconds

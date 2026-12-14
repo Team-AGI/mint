@@ -689,6 +689,12 @@ class Watch:
         self.seen, self.recorded = set(), {}
         self.beat, self.full, self.pids = 0.0, 0.0, None
         self.lock, self.starts = threading.Lock(), None
+        self.ready = threading.Event()  # set once run() has recorded its first beat
+
+    def wait_ready(self, timeout=5.0):
+        """Before the service's first report only: wait (at most `timeout`) until run() has started. Started or not,
+        alive() then decides; later reports never wait."""
+        return self.ready.wait(timeout)
 
     def alive(self):
         return self.beat > 0 and time.monotonic() - self.beat < 5
@@ -782,6 +788,7 @@ class Watch:
         # The service sends its first heartbeat right after starting this thread. A watch that is running but still in
         # its first round is alive; reporting it dead then quarantined a healthy PC on every service restart.
         self.beat = time.monotonic()
+        self.ready.set()
         while True:
             try:
                 self.scan()
@@ -891,6 +898,18 @@ def self_check():
     finally:
         globals().update(saved)
     assert during == [True] and probe.alive()
+    # run(): ready as soon as the loop starts, alive while its first round is still judging; with no run(), the wait
+    # gives up at its limit and alive() stays false.
+    started, release = threading.Event(), threading.Event()
+    looping = Watch("S", programs, markers, lambda c: False, lambda e: None, block=False, root=1)
+    looping.starts = object()  # no ETW session in a check
+    looping.scan = lambda: (started.set(), release.wait(5))
+    threading.Thread(target=looping.run, daemon=True).start()
+    assert looping.wait_ready(5) and started.wait(5) and looping.alive()
+    release.set()
+    idle = Watch("S", programs, markers, lambda c: False, lambda e: None, block=False, root=1)
+    begun = time.monotonic()
+    assert not idle.wait_ready(0.2) and not idle.alive() and time.monotonic() - begun < 1
     table = {10: (1, 100, "pythonw.exe"), 11: (10, 110, "python.exe"), 12: (11, 120, "node.exe"), 13: (10, 90, "python.exe"),
              14: (99, 130, "python.exe")}
     assert descends(11, table, 10) and descends(12, table, 10)
