@@ -327,7 +327,7 @@ async def health() -> dict:
     tiers = {r["tier"] for r in await db.fetch_all("SELECT tier FROM alert_recipients")}
     if "primary" not in tiers:
         return {"configured": False, "secondary": "secondary" in tiers, "undelivered": 0,
-                "problem": "경보 수신처가 설정되지 않았습니다."}
+                "problem": "경보 수신처 미설정"}
     row = await db.fetch_one(
         """SELECT count(*) AS n FROM ops_alerts a
             WHERE NOT a.synthetic AND a.acked_at IS NULL AND a.created_at>now()-interval '1 day'

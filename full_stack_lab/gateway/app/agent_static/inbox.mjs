@@ -2,7 +2,7 @@ let loaded = [];
 // The home queue in four lanes by what the administrator has to do: decide, review what is already open, answer
 // alerts, keep operations within their deadlines. Each row names its work in concrete terms and the policies behind it.
 export const LANES = [["decide", "결정 대기"], ["review", "사후 검토"], ["alert", "경보 대응"], ["ops", "운영 조치"]];
-const LANE_TONE = { decide: "approval", review: "alert", alert: "block", ops: "restrict" };
+const LANE_TONE = { decide: "approval", review: "info", alert: "block", ops: "restrict" };
 const LANE_ICON = { decide: "approvals", review: "audit", alert: "coverage", ops: "settings" };
 const KINDS = ["approval", "intake", "endpoint", "people", "execution", "change", "revision"];
 export const KIND_LABEL = { approval: "호출 승인", intake: "도입 신청", endpoint: "엔드포인트 요청", signup: "가입 요청", device: "엔드포인트 활성화",
@@ -255,8 +255,59 @@ const laneStrip = (c, groups, active) => c.html`<nav class="lane-strip" aria-lab
 
 const laneSection = (c, key, label, rows) => c.html`<section class="todo-lane tone-${LANE_TONE[key]}" id="lane-${key}" aria-label="${label}">
   <h2 class="todo-lane-head"><span>${label}</span><b>${rows.length}</b></h2>
-  <div class="panel"><table class="data rows-32 todo-table"><thead><tr><th>업무</th><th>대상</th><th>근거 정책</th><th>요청자</th>
+  <div class="panel"><table class="data todo-table"><thead><tr><th>업무</th><th>대상</th><th>근거 정책</th><th>요청자</th>
     <th class="num">대기</th><th class="num">기한</th><th></th></tr></thead><tbody>${rows.map((item) => row(c, item))}</tbody></table></div></section>`;
+
+// A failed lookup leaves these lanes unconfirmed: the card says so instead of showing an empty lane.
+const FAILED_LANES = { approval: ["decide"], people: ["decide"], endpoint: ["decide"], change: ["decide"], revision: ["decide"],
+  intake: ["decide", "review", "ops"], execution: ["review"], alert: ["alert"] };
+// The home card: the four lanes and the first few items in the order the board itself sorts them (deadline, then age).
+const TOP = 3;
+const topBasis = (c, ids) => {
+  const list = [...new Set(ids || [])];
+  if (!list.length) return "";
+  const href = c.policyHref || ((id) => `#/policy?detail_kind=organization-policy&detail_id=${id}`);
+  const title = c.policyTitle || (() => "");
+  return c.html`<span class="ti-basis"><a class="pid" href="${href(list[0])}" title="${title(list[0])}">${list[0]}</a>${list.length > 1 ? c.html`<span class="more">외 ${list.length - 1}</span>` : ""}</span>`;
+};
+const topItem = (c, item) => {
+  const open = item.href ? c.html`data-act="goto" data-href="${item.href}"` : c.html`data-act="inbox-open" data-key="${item.key}"`;
+  const over = item.expires && stamp(item.expires) <= Date.now();
+  const when = item.expires ? c.html`<span class="ti-when${over ? " over" : ""}">${over ? "기한 지남" : `${c.when(item.expires)} 기한`}</span>`
+    : item.at && item.lane !== "ops" ? c.html`<span class="ti-when">${waitText(Date.now() - stamp(item.at))} 대기</span>` : "";
+  return c.html`<li class="todo-item tone-${LANE_TONE[item.lane]}" tabindex="0" ${c.raw(String(open))}>
+    <span class="ti-dot" aria-hidden="true"></span>
+    <span class="ti-main"><b>${item.work}</b><span class="ti-target">${item.summary}${item.count > 1 ? c.html` · 발생 ${item.count}건` : ""}</span></span>
+    ${topBasis(c, item.basis)}${when}
+    <button class="btn sm" type="button" ${c.raw(String(open))}>${item.action || "검토"}</button></li>`;
+};
+
+export function inboxCard(c, data) {
+  const { items, failed } = data || { items: [], failed: new Set(["approval"]) };
+  loaded = items;
+  const groups = Object.fromEntries(LANES.map(([key]) => [key, items.filter((item) => item.lane === key)]));
+  // Overdue first, then the oldest item of each lane in lane order, then the board order.
+  const over = items.filter((item) => item.expires && stamp(item.expires) <= Date.now());
+  const firsts = LANES.map(([key]) => groups[key][0]).filter(Boolean);
+  const top = [...new Set([...over, ...firsts, ...items])].slice(0, TOP);
+  const more = items.length - top.length;
+  const unsure = new Set([...failed].flatMap((kind) => FAILED_LANES[kind] || []));
+  const lead = (key, rows) => (key === "alert" && rows.length ? `발생 ${rows.reduce((n, r) => n + (r.count || 1), 0)}건` : laneLead(c, key, rows));
+  const lanes = c.html`<nav class="home-lanes" aria-label="용건">${LANES.map(([key, label]) => {
+    const rows = groups[key], gap = unsure.has(key);
+    return c.html`<a class="home-lane tone-${LANE_TONE[key]}${rows.length ? "" : " zero"}" href="#/overview?${new URLSearchParams({ t: "todo", f: key })}">
+      <span class="hl-name">${label}</span><b class="hl-n">${rows.length || !gap ? rows.length : "—"}</b><span class="hl-lead">${gap ? "조회 실패" : lead(key, rows) || "없음"}</span></a>`;
+  })}</nav>`;
+  const list = !data ? c.empty("업무 조회 실패", { failed: true })
+    : top.length ? c.html`<ul class="todo-top">${top.map((item) => topItem(c, item))}</ul>`
+      : failed.size ? c.empty("업무 조회 실패", { failed: true })
+        : c.html`<p class="todo-clear">${c.icon ? c.icon("check") : ""}<span>처리할 일 없음</span></p>`;
+  const partial = data && failed.size ? c.chip("alert", "일부 조회 실패") : "";
+  return c.html`<section class="home-card todo-card" aria-labelledby="h-todo">
+    <header class="hc-head"><h2 id="h-todo">처리할 일</h2><b class="hc-count">${items.length}</b>${partial}
+      <span class="hc-links"><a href="#/overview?t=todo&amp;view=history">처리 이력</a><a href="#/overview?t=todo">전체 보기${more > 0 ? ` ${items.length}` : ""} <span aria-hidden="true">›</span></a></span></header>
+    ${lanes}${list}</section>`;
+}
 
 export async function inboxRoute(c, query, data = null) {
   const raw = query.get("f") || "";

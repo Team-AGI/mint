@@ -29,6 +29,8 @@ const axis = (extra = {}) => ({
 
 const live = new Map();
 const pending = new Map();
+// A chart animates the first time it is drawn in this page load; refreshes and theme changes redraw in place.
+const drawn = new Set();
 export function register(builders) {
   for (const [id, build] of Object.entries(builders || {})) pending.set(id, build);
 }
@@ -69,7 +71,9 @@ function draw(el, build) {
   el.classList.remove("is-empty");
   el.replaceChildren();
   const chart = echarts.init(el, null, { renderer: "canvas" });
-  chart.setOption({ ...base(), ...option });
+  const first = !drawn.has(el.id);
+  drawn.add(el.id);
+  chart.setOption({ ...base(), ...option, animation: base().animation && first && option.animation !== false });
   if (onClick) chart.on("click", onClick);
   const observer = new ResizeObserver(() => chart.resize());
   observer.observe(el);
@@ -109,6 +113,24 @@ export function stacked(categories, series, { horizontal = false, onClick, group
       name: s.name, type: "bar", ...(grouped ? {} : { stack: "s" }), barMaxWidth: horizontal ? 22 : 28,
       itemStyle: { color: s.color, borderColor: css("--panel"), borderWidth: grouped ? 0 : 1 }, emphasis: { focus: "series" }, data: s.data,
     })),
+    onClick,
+  };
+}
+// The home trend: counted events per bucket over the whole period, stacked, horizontal grid lines only.
+export function trend(categories, series, { onClick } = {}) {
+  const ink = css("--ink-3");
+  return {
+    legend: { show: false },
+    tooltip: { ...base().tooltip, trigger: "axis", axisPointer: { type: "shadow", shadowStyle: { color: css("--row-hover") } }, valueFormatter: (v) => `${v ?? 0}건` },
+    grid: { left: 4, right: 24, top: 12, bottom: 4, containLabel: true },
+    xAxis: { type: "category", data: categories, axisTick: { show: false }, axisLine: { show: false },
+      axisLabel: { color: ink, fontSize: 12.5, margin: 12, hideOverlap: true, alignMinLabel: "left", alignMaxLabel: "right",
+        // Hour buckets read as hours; the date shows where a day starts, the tooltip keeps both.
+        formatter: (v) => { const [day, hour] = String(v).split(" "); return hour ? (/^00/.test(hour) ? day : hour) : v; } } },
+    yAxis: { type: "value", min: 0, minInterval: 1, splitNumber: 4, axisLine: { show: false }, axisTick: { show: false },
+      axisLabel: { color: ink, fontSize: 12.5 }, splitLine: { lineStyle: { color: css("--line"), width: 1 } } },
+    series: series.map((s) => ({ name: s.name, type: "bar", stack: "s", barMaxWidth: 24, barMinHeight: 0, data: s.data,
+      itemStyle: { color: s.color, borderRadius: [4, 4, 0, 0], borderColor: css("--panel"), borderWidth: 1 }, emphasis: { focus: "series" } })),
     onClick,
   };
 }

@@ -61,7 +61,7 @@ async def scenarios(first: Receiver, upper: Receiver) -> None:
     before = await alert("quiet")
     health = await alert_delivery.health()
     await alert_delivery.sweep()
-    CHECKS.ok("no recipient: problem is shown", health["configured"] is False and "설정되지 않았습니다" in health["problem"], health=health)
+    CHECKS.ok("no recipient: problem is shown", health["configured"] is False and health["problem"] == "경보 수신처 미설정", health=health)
     CHECKS.ok("no recipient: nothing queued", not await deliveries(before))
     await alert_delivery.acknowledge([before], "lab-admin")
 
