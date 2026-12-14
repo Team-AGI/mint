@@ -134,7 +134,7 @@ async def capture() -> dict:
         for name in names:
             state = states.get(name) or {}
             use_state[f"{server_id}/{name}"] = bool(state.get("available", True) and state.get("active"))
-    devices, grants = [], []
+    devices, grants, rows, policies = [], [], {}, {}
     for device in await db.fetch_all(
             "SELECT * FROM endpoint_agents WHERE status='active' AND managed_state='active' AND device_epoch IS NOT NULL"):
         try:
@@ -144,6 +144,7 @@ async def capture() -> dict:
         if not endpoint_plane.policy_installed(policy, device["policy_hash"], device["configuration_hashes"]):
             continue
         held = list(endpoint_plane.held_servers(device, policy))
+        rows[device["endpoint_id"]], policies[device["endpoint_id"]] = device, policy
         heartbeat = device.get("heartbeat_at")
         devices.append({"endpoint_id": device["endpoint_id"], "owner_token": device["owner_token"],
                         "device_epoch": device["device_epoch"], "key_prefix": device["key_prefix"],
@@ -166,6 +167,10 @@ async def capture() -> dict:
                                "expires_at": row["expires_at"].isoformat(), "lifecycle": row["lifecycle"] or "OBSERVING"})
     version = await db.fetch_one("SELECT local_execution_policy_version() AS version")
     editor = await db.fetch_one("SELECT active FROM policy_editor_state WHERE singleton")
+    _pc_rows.clear()
+    _pc_rows.update(rows)
+    _pc_policies.clear()
+    _pc_policies.update(policies)
     return {
         "taken_at": datetime.now(UTC).isoformat(),
         "principals": [{**row, "org_unit_id": str(row["org_unit_id"]) if row["org_unit_id"] else None} for row in principals],
@@ -275,6 +280,39 @@ def device(key: str | None, scope: str) -> dict:
     if not found or (scope and scope not in found.get("scopes", [])):
         raise PermissionError("엔드포인트 장치 자격이 유효하지 않습니다.")
     return {**found, "degraded": True}
+
+
+# In memory only, rebuilt by each snapshot: the PC rows and the managed policies the snapshot judged, for the PC's own
+# policy fetch and check report while the database is down. Without them the kit drops its MCP token at its next
+# round (a minute) and every harness on the PC stops. A gateway restarted during an outage starts without them.
+_pc_rows: dict[str, dict] = {}
+_pc_policies: dict[str, dict] = {}
+
+
+def pc_policy(device: dict) -> dict:
+    """/api/endpoint/managed-policy while the database is down."""
+    snap, why = usable()
+    policy = _pc_policies.get(device["endpoint_id"])
+    if not snap or not policy:
+        raise PermissionError(f"데이터베이스에 연결되지 않아 지금은 정책을 줄 수 없습니다. ({why or 'no policy'})")
+    return policy
+
+
+def pc_heartbeat(device: dict, policy_hash: str, hashes: dict, checks: dict, user_command_settings: list | None) -> dict:
+    """/api/endpoint/heartbeat while the database is down: the same compliance test against the snapshot's policy.
+    Nothing is stored; a PC out of order gets no MCP token (it cannot be quarantined until the database answers)."""
+    from . import endpoint_plane
+    policy = pc_policy(device)
+    row = _pc_rows[device["endpoint_id"]]
+    simple = endpoint_plane.managed_mode(row) == "simple"
+    if user_command_settings and not simple:
+        checks = {**checks, "user_command_helpers": False}
+    compliant = (endpoint_plane.policy_installed(policy, policy_hash, hashes)
+                 and set(checks) == endpoint_plane.managed_checks(row, checks) and all(v is True for v in checks.values())
+                 and (simple or not user_command_settings))
+    if not compliant:
+        logger.warning("database unreachable; PC %s reports controls not in order: no MCP token", device["endpoint_id"])
+    return {"state": "active", "compliant": compliant, "policy_hash": policy["policy_hash"]}
 
 
 def device_token(key: str | None) -> dict:

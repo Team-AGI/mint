@@ -222,6 +222,7 @@ async def main() -> int:
 
         await sessions_while_down()
         await pc_runs_while_down(now)
+        kit_reports_while_down(now)
     return CHECKS.finish()
 
 
@@ -265,6 +266,30 @@ def pc_snapshot(now: datetime, *, expires: timedelta = timedelta(days=3)) -> dic
                              "signature_generation": 2, "expires_at": (now + expires).isoformat(), "lifecycle": "OPERATING"}]
     snap["local_policy_version"] = "lpv-1"
     return snap
+
+
+def kit_reports_while_down(now: datetime) -> None:
+    from app import endpoint_plane
+    files = {"managed-mcp.json": "h-mcp"}
+    policy = {"configuration_hashes": files, "control_hash": "ctl-1", "policy_hash": "pol-1", "servers": ["pcdocs"]}
+    db_outage.keep(pc_snapshot(now))
+    db_outage._pc_rows["pc-1"] = {"endpoint_id": "pc-1", "detail": {"mode": "simple"}}
+    db_outage._pc_policies["pc-1"] = policy
+    device = {"endpoint_id": "pc-1", "degraded": True}
+    good = {name: True for name in endpoint_plane.SIMPLE_CHECKS}
+    installed = endpoint_plane.installed_hash("ctl-1", files)
+    in_order = db_outage.pc_heartbeat(device, installed, files, good, None)
+    broken = db_outage.pc_heartbeat(device, installed, files, {**good, next(iter(good)): False}, None)
+    stale = db_outage.pc_heartbeat(device, installed, {"managed-mcp.json": "edited"}, good, None)
+    CHECKS.ok("the kit keeps its policy and a compliant PC keeps its MCP token through the outage",
+              db_outage.pc_policy(device) is policy and in_order["compliant"] and in_order["state"] == "active")
+    CHECKS.ok("a PC whose check fails or whose files changed gets no token", not broken["compliant"] and not stale["compliant"])
+    try:
+        db_outage.pc_policy({"endpoint_id": "pc-unknown"})
+        unknown = True
+    except PermissionError:
+        unknown = False
+    CHECKS.ok("a PC the snapshot did not judge gets no policy", not unknown)
 
 
 async def pc_runs_while_down(now: datetime) -> None:
