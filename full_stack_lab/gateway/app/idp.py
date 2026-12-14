@@ -192,7 +192,7 @@ class DeviceEnrollment(StrictModel):
 
 @router.post("/oauth/device-enroll", status_code=201)
 async def device_enroll(request: DeviceEnrollment, x_endpoint_key: str | None = Header(default=None)):
-    from .endpoint_plane import consume_enrollment
+    from .endpoint_plane import consume_enrollment, DeviceBusy
     try:
         device = await consume_enrollment(request.enrollment_token, request.device_key, request.hostname,
                                            request.local_username, request.local_uid, platform=request.platform,
@@ -200,6 +200,8 @@ async def device_enroll(request: DeviceEnrollment, x_endpoint_key: str | None = 
                                            relay_command=request.relay_command, machine_id=request.machine_id,
                                            mode=request.mode, linux_python=request.linux_python,
                                            previous_key=x_endpoint_key if isinstance(x_endpoint_key, str) else None)
+    except DeviceBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
     return {"endpoint_id": device["endpoint_id"], "state": device["managed_state"],
