@@ -1002,7 +1002,7 @@
       "inputs": [
         "OPA 응답"
       ],
-      "condition": "정책 엔진에 연결할 수 없거나 판정이 없다.",
+      "condition": "정책 엔진에 연결할 수 없거나 판정이 없다. 연결할 수 없을 때 P-CONTROL-DEGRADED-001 조건을 모두 만족하는 승인된 읽기 호출은 예외다.",
       "outcome": "차단",
       "enforcement": "실행 전 거부",
       "priority": 2006,
@@ -1026,6 +1026,34 @@
       "status": "운영",
       "approval_status": "승인",
       "effective_from": "2026-09-16T00:00:00Z",
+      "pac_candidate_id": "PAC-CAND-30"
+    },
+    "P-CONTROL-DEGRADED-001": {
+      "name": "정책 엔진 장애 중 승인분 저하 판정",
+      "purpose": "정책 엔진에 연결할 수 없을 때도 승인된 업무가 멈추지 않도록, 정책 엔진만 판단하는 통제가 걸리지 않는 승인된 읽기 호출을 장애 시작부터 정해진 시간 동안 실행하고 따로 기록한다.",
+      "enforced_by": "gateway",
+      "risk_ids": ["RSK-26"],
+      "requirement_ids": ["REQ-26"],
+      "control_ids": ["CTL-26"],
+      "principle_ids": ["PRN-11"],
+      "owner": "운영 담당자",
+      "scope": "정책 엔진 장애 중 승인된 읽기 도구 호출",
+      "inputs": ["OPA 연결 실패", "도구 계약", "PAC 사실(승인·인자·신원·연결)", "요청 표지", "호출 한도", "policy_editor_state", "gateway_settings.policy_engine_outage_since"],
+      "condition": "정책 엔진 연결 실패(연결 오류·시간 초과·5xx)이고, 읽기 동작이며 목적지, 민감정보·비밀정보, 신뢰할 수 없는 내용, 연쇄·서버 간 전달 표지가 없고, 도구 계약·승인 범위·인자·신원·연결이 모두 확인되며, 승인 기한과 호출·동시 실행 한도 안이고, 웹 조직 정책이 적용되어 있지 않으며, 장애 시작 후 저하 판정 시간(기본 30분) 안이다. 중지·이용 중지·동의·종료·전송 직전 확인은 게이트웨이와 DB가 그대로 한다.",
+      "outcome": "허용",
+      "enforcement": "저하 판정으로 실행, 판정 기록과 「정책 엔진 저하 판정」 경보",
+      "priority": 2017,
+      "obligations": ["evidence.enhanced", "alert.security"],
+      "test_ids": ["degraded_decision_check", "degraded_outage_pg_check"],
+      "author": "보안기술팀",
+      "reviewer": "보안 담당자",
+      "approver": "승인권자",
+      "environments": ["dev", "stage", "prod"],
+      "automation": "자동화",
+      "version": "1.0.0",
+      "status": "운영",
+      "approval_status": "승인",
+      "effective_from": "2026-12-14T00:00:00Z",
       "pac_candidate_id": "PAC-CAND-30"
     },
     "P-MONITOR-001": {

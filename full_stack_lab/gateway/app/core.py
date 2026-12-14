@@ -2406,6 +2406,128 @@ def local_verdict(policy_id: str, decision: str, reason: str, **extra: Any) -> d
     }
 
 
+# Degraded decisions (owner decision 12-14: "approved calls pass during an outage, recorded"). When the policy engine
+# cannot be reached, a call may still run if it is an approved read the engine would not have stopped for anything
+# it alone checks: no outside destination, no sensitive or cross-server marker, the approved contract and arguments,
+# inside the approval period and the call ceilings, and no organisation rules in force (those only the engine can
+# evaluate). It is recorded under its own rule. Stops, suspensions, consent, missing or expired approvals are checked
+# by the gateway and the database as always. The window counts from the outage's first failure, kept in the database
+# so a restart does not extend it; past it, or for anything else, the call is refused as before.
+DEGRADED_POLICY_ID = "P-CONTROL-DEGRADED-001"
+DEGRADED_GRACE_SECONDS = int(os.getenv("DEGRADED_GRACE_SECONDS", "1800"))
+OUTAGE_SETTING = "policy_engine_outage_since"
+DEGRADED_CONTRACT = ("registered", "enabled", "schema_hash_match", "description_hash_match", "version_match",
+                     "known_tools_only", "metadata_safe", "supplier_approved", "transport_secure", "endpoint_allowed",
+                     "baseline_match")
+_outage: dict[str, Any] = {"since": None, "settled": False}
+
+
+def engine_unreachable(exc: BaseException) -> bool:
+    """A failure to reach the engine, as opposed to an answer it gave that the gateway cannot use."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code >= 500
+    return isinstance(exc, (httpx.TransportError, httpx.TimeoutException))
+
+
+def degraded_gap(policy_input: dict, now: datetime) -> str:
+    """Why this call may not pass on a degraded decision; empty when it may."""
+    tool, request = policy_input.get("tool") or {}, policy_input.get("request") or {}
+    contract, context = policy_input.get("contract") or {}, policy_input.get("context") or {}
+    facts = (policy_input.get("pac") or {}).get("facts") or {}
+    if tool.get("action") != "r" or tool.get("base_action") != "r":
+        return "not a read"
+    if policy_input.get("destinations"):
+        return "names a destination"
+    for marker in ("dlp", "pii_types", "untrusted_markers", "sequence_flags", "flow_sources"):
+        if request.get(marker):
+            return f"request.{marker}"
+    for key in DEGRADED_CONTRACT:
+        if contract.get(key) is not True:
+            return f"contract.{key}"
+    if contract.get("critical_vulnerabilities") or (contract.get("lifecycle") or "OPERATING") != "OPERATING":
+        return "contract.lifecycle"
+    until = contract.get("approval_valid_until")
+    if until and datetime.fromisoformat(str(until).replace("Z", "+00:00")) <= now:
+        return "approval expired"
+    approval = facts.get("approval") or {}
+    if approval.get("status") != "APPROVED" or not approval.get("data_scopes"):
+        return "approval scope"
+    if approval.get("valid_until_ns") and approval["valid_until_ns"] <= int(now.timestamp() * 1e9):
+        return "approval expired"
+    for key in ("identity", "auth", "connection", "catalog_feature", "parameters", "data", "revocation"):
+        if (facts.get(key) or {}).get("verified") is not True:
+            return f"facts.{key}"
+    if (facts.get("parameters") or {}).get("schema_valid") is not True:
+        return "arguments"
+    revocation = facts.get("revocation") or {}
+    if any(revocation.get(k) for k in ("user", "agent", "server", "feature", "approval")):
+        return "revoked"
+    classification = facts.get("classification") or {}
+    if classification.get("high_risk") or classification.get("transfer_required") or classification.get("on_behalf_of"):
+        return "high risk"
+    if context.get("duplicate_in_flight"):
+        return "duplicate"
+    if int(context.get("recent_calls") or 0) >= int(context.get("call_limit") or 0) \
+            or int(context.get("active_calls") or 0) > int(context.get("concurrency_limit") or 0):
+        return "call ceiling"
+    return ""
+
+
+async def _outage_started() -> datetime:
+    if _outage["since"]:
+        return _outage["since"]
+    row = await db.fetch_one(
+        """INSERT INTO gateway_settings(key, value, updated_by) VALUES (%s, %s, 'gateway')
+           ON CONFLICT (key) DO UPDATE SET key=EXCLUDED.key RETURNING value""",
+        (OUTAGE_SETTING, datetime.now(UTC).isoformat()))
+    _outage["since"] = datetime.fromisoformat(row["value"])
+    _outage["settled"] = False
+    return _outage["since"]
+
+
+async def policy_engine_answered() -> None:
+    """The engine answered: an outage, if one was on record, is over (also one left from before a restart)."""
+    if _outage["since"] is None and _outage["settled"]:
+        return
+    try:
+        await db.execute("DELETE FROM gateway_settings WHERE key=%s", (OUTAGE_SETTING,))
+        await db.execute("""UPDATE ops_alerts SET resolved_at=now(), resolved_reason='policy-engine-answered'
+                             WHERE kind='policy-engine-degraded' AND resolved_at IS NULL""")
+    except Exception:
+        logging.getLogger(__name__).warning("policy engine outage record not cleared", exc_info=True)
+        return
+    _outage.update(since=None, settled=True)
+
+
+async def degraded_verdict(policy_input: dict, exc: BaseException) -> dict | None:
+    """A degraded Allow for this call, or None when it must be refused as before."""
+    if not engine_unreachable(exc):
+        return None
+    now = datetime.now(UTC)
+    if gap := degraded_gap(policy_input, now):
+        logging.getLogger(__name__).warning("policy engine unreachable; degraded decision not available: %s", gap)
+        return None
+    try:
+        row = await db.fetch_one("SELECT active FROM policy_editor_state WHERE singleton")
+        if row and row["active"]:
+            return None
+        since = await _outage_started()
+    except Exception:
+        return None
+    if (now - since).total_seconds() > DEGRADED_GRACE_SECONDS:
+        return None
+    try:
+        from .alert_store import emit_alert
+        await emit_alert("policy-engine-degraded", "gateway", since.isoformat(),
+                         {"since": since.isoformat(), "grace_seconds": DEGRADED_GRACE_SECONDS})
+    except Exception:
+        logging.getLogger(__name__).warning("degraded decision alert not raised", exc_info=True)
+    return local_verdict(DEGRADED_POLICY_ID, "Allow",
+                         "정책 엔진에 연결되지 않아 승인 범위 안의 읽기 호출을 저하 판정으로 실행했습니다.",
+                         conditions={"matched": ["policy_engine.unreachable", "approval.in_scope", "action.read"],
+                                     "violated": []})
+
+
 async def _policy(input_document: dict) -> dict:
     # Read the committed version again on the final dispatch check. Never accept an
     # editor document from the caller, or copy the organisation's rules into audit inputs.
@@ -2557,8 +2679,9 @@ async def _call_upstream(server_id: str, tool: str, arguments: dict, approval_id
                     dispatch_state["policy_input"] = final_input
                     try:
                         verdict = await _policy(final_input)
-                    except Exception:
-                        verdict = local_verdict("P-CONTROL-FAIL-CLOSED", "Block", "실행 직전 PAC 재검증에 실패했습니다.")
+                    except Exception as exc:
+                        verdict = await degraded_verdict(final_input, exc) or local_verdict(
+                            "P-CONTROL-FAIL-CLOSED", "Block", "실행 직전 PAC 재검증에 실패했습니다.")
                     if monitor_lets_through(dispatch_state.get("enforcement"), verdict):
                         dispatch_state.setdefault("would_decision", None)
                         if not dispatch_state["would_decision"]:
@@ -3346,8 +3469,11 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
         try:
             result = await _policy(policy_input)
         except Exception as exc:
-            result = local_verdict("P-CONTROL-FAIL-CLOSED", "Block", "OPA 정책 결정에 실패하여 기본 차단했습니다.")
+            result = await degraded_verdict(policy_input, exc) or local_verdict(
+                "P-CONTROL-FAIL-CLOSED", "Block", "OPA 정책 결정에 실패하여 기본 차단했습니다.")
             base_event["error"] = _root_cause(exc)
+        else:
+            await policy_engine_answered()
         if context["duplicate_in_flight"] and (
                 result["decision"] != "Block" or result["policy_id"] in {"P-RATE-003", "PAC-15"}):
             reason = dispatch.UNCERTAIN_REASON if context["duplicate_unsettled"] else dispatch.IN_PROGRESS_REASON

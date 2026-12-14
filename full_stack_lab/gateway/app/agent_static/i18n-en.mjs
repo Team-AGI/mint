@@ -4411,6 +4411,8 @@ export const EN = {
   "사용 준비 중입니다.": "Preparing access.",
   "운영 상태": "Operations",
   "경보 수신처 미설정": "No alert destination",
+  "정책 엔진 저하 판정": "Policy engine degraded decisions",
+  "정책 엔진에 연결되지 않아 승인 범위 안의 읽기 호출을 저하 판정으로 실행했습니다.": "The policy engine was unreachable; this approved read ran on a degraded decision.",
   "조직 규칙 미일치": "No organization rule matched",
   "조직 규칙 {n}": "Organization rule {1}",
   "호출 현황": "Calls",
