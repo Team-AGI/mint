@@ -1572,8 +1572,7 @@ async def with_risk(rows: list[dict], counted: bool = False) -> list[dict]:
         if state := provisional_state(row):
             row["provisional"] = state
         # The tools as known now: read at submission (remote), or from the approval proposal once prepared.
-        row["tool_review"] = intake_proposal.tools_review(
-            collected or ((suggested.get("catalog") or {}).get("tools")))
+        row["tool_review"] = intake_proposal.request_tools_review(row.get("evidence") or {})
         row["risk"] = {"status": stated["status"], "tier": stated["tier"], "score": stated["score"],
                        "defaulted": defaulted and stated["status"] == "ok",
                        "missing": stated["missing"], "required": rule and rule["approvers"], "reason": rule and rule["reason"],
@@ -1935,9 +1934,7 @@ async def intake_report_row(request_id: UUID, authorization: str | None) -> dict
                                   LEFT JOIN principals p ON p.token=r.submitted_by WHERE r.id=%s""", (request_id,))
     if not row:
         raise HTTPException(404, "도입 요청을 찾지 못했습니다.")
-    evidence = row.get("evidence") or {}
-    row["tool_review"] = intake_proposal.tools_review(
-        (evidence.get("intake_contract") or {}).get("tools") or ((evidence.get("approval_proposal") or {}).get("catalog") or {}).get("tools"))
+    row["tool_review"] = intake_proposal.request_tools_review(row.get("evidence") or {})
     return row
 
 

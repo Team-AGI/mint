@@ -46,6 +46,7 @@ COPY --chown=worker:worker exit_terms.py /app/exit_terms.py
 COPY --chown=worker:worker provenance.py /app/provenance.py
 COPY --chown=worker:worker supplier_metadata.py /app/supplier_metadata.py
 COPY --chown=worker:worker reputation.py /app/reputation.py
+COPY --chown=worker:worker tool_extract.py /app/tool_extract.py
 COPY gitleaks.toml /rules/gitleaks.toml
 USER worker
 WORKDIR /app
