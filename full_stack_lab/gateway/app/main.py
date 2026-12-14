@@ -2276,6 +2276,11 @@ async def endpoint_server_rollout(server_id: str, user: dict = Depends(admin_cal
 
 @app.get("/api/endpoint/managed-policy")
 async def endpoint_managed_policy(device: dict = Depends(endpoint_device("enforcement"))) -> dict:
+    if device.get("degraded"):
+        try:
+            return db_outage.pc_policy(device)
+        except PermissionError as exc:
+            raise HTTPException(503, str(exc)) from exc
     try:
         policy = await endpoint_plane.managed_policy(device)
     except (PermissionError, ValueError) as exc:
@@ -2344,6 +2349,14 @@ async def endpoint_heartbeat(request: ManagedHeartbeat, http: Request,
             quality, verdict = NetworkQuality.model_validate(request.network_quality).model_dump(), "stored"
         except ValueError:
             verdict = "rejected"
+    if device.get("degraded"):
+        try:
+            report = db_outage.pc_heartbeat(device, request.policy_hash, request.configuration_hashes, request.checks,
+                                            [item.model_dump() for item in request.user_command_settings]
+                                            if request.user_command_settings else None)
+        except PermissionError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        return {**report, "network_quality": "absent"}
     try:
         command_settings = ({"user_command_settings": [item.model_dump() for item in request.user_command_settings]}
                             if request.user_command_settings else {})
