@@ -218,6 +218,9 @@ const APPROVAL_STATUS = {
   NOT_EXECUTED: ["alert", "실행 안 됨"], UNCONFIRMED: ["alert", "실행 미확인"],
 };
 const REVIEW_KIND = {
+  "endpoint-registration-allowed": "신규 PC 등록 제한 해제",
+  "policy-editor-save": "정책 초안 저장", "policy-editor-apply": "편집 정책 적용",
+  "policy-editor-rollback": "이전 정책으로 복구", "policy-editor-restore": "배포 정책으로 복구",
   "user-consent": "사용자 동의", "self-confirm": "본인 확인", "self-confirm-use": "본인 확인 사용", "self-confirm-mismatch": "본인 확인 불일치", "intake-approve": "운영자 승인", "intake-source-approve": "소스 승인", "contract-review": "계약 검토", "risk-accept": "위험 수용",
   "risk-lapse": "위험 수용 만료", "intake-reject": "거부", "intake-hold": "보류", "provenance-mismatch": "보류",
   "server-register": "게이트웨이 등록", "tool-scope-review": "범위 심사", "tool-block": "도구 차단", "tool-unblock": "도구 차단 해제", "tool-confirm-on": "본인 확인 켜기", "tool-confirm-off": "본인 확인 끄기", "tool-window-volume": "시간창 한도 변경", "residency-review": "처리 위치 검토", "intake-cosign": "1차 승인", "risk-input": "영향평가 입력", "intake-preapproval": "사전 승인", "provisional-settings": "선허용 설정",
@@ -658,6 +661,8 @@ const basisPanel = (ids, { tone = "", rule = "" } = {}) => {
 // Signals carry the policy they come from in their tooltip; actions and details show their own basis.
 const SIGNAL_BASIS = { DRIFT: ["POL-O-01", "POL-O-09"], DISABLED: ["POL-O-19"], TERMINATING: ["POL-D-01"], RETIRED: ["POL-D-01", "POL-D-09"],
   "new-tool": ["POL-O-01", "POL-O-17"], "call-burst": ["POL-E-17", "POL-O-17"], "unapproved-endpoint-mcp": ["POL-E-06"], "unapproved-connection": ["POL-R-01"],
+  "endpoint-registration": INBOX_BASIS.device, "endpoint-registration-conflict": INBOX_BASIS.device,
+  "endpoint-replaced": INBOX_BASIS.device,
   "endpoint-quarantined": ["POL-E-06", "POL-R-18"], "endpoint-report-lost": ["POL-E-25", "POL-O-16"], "package-vulnerability": ["POL-O-07", "POL-O-08"],
   "provisional-approval": ["POL-I-01", "POL-R-02"], "policy-exception": ["POL-R-02", "POL-R-03"], "incident-deadline": ["POL-O-18"], "policy-self-test-failed": ["POL-O-16"] };
 const signalTitle = (key) => (SIGNAL_BASIS[key] || []).map((id) => `${id} ${policyTitle(id)}`.trim()).join(" · ");
@@ -2508,6 +2513,13 @@ function endpointChecks(r) {
   return reportState(r) === "fresh" ? html`${checksChip(checks, r)}<span class="sub">${protectionSummary(r)}</span>`
     : html`${chip("outline", "마지막 확인 정상")}<span class="sub">${ago(r.device?.evidence_at || r.heartbeat_at || r.last_seen_at)}</span>`;
 }
+function registrationNotice(inv) {
+  if (inv.registration_restricted !== true) return "";
+  return html`<div class="setting-line" data-registration-restriction>
+    ${chip("alert", "신규 PC 등록 제한 중")}<span>전체 조직 · Windows/Linux</span>
+    <button class="btn sm" type="button" data-act="allow-current-account">현재 계정으로 신규 등록 허용</button>
+  </div>`;
+}
 const endpointActivatable = (r) => ["pending", "quarantined"].includes(r.managed_state) && r.policy_hash;
 const endpointBucket = (r) => (r.managed_state === "quarantined" ? "quarantined" : r.managed_state === "pending" ? "pending" : reportState(r) !== "fresh" ? "silent" : "normal");
 ROUTES.endpoints = async (_, tab, query = new URLSearchParams()) => {
@@ -2530,7 +2542,7 @@ ROUTES.endpoints = async (_, tab, query = new URLSearchParams()) => {
   return {
     html: page({
       head: head("엔드포인트", { actions: html`<button class="btn" type="button" data-act="device-issue">엔드포인트 등록</button>` }),
-      kpis: html`${stateBar("등록 엔드포인트", [
+      kpis: html`${registrationNotice(inv)}${stateBar("등록 엔드포인트", [
         { label: "정상", value: bucket.normal, tone: "allow", href: "#/endpoints?t=devices&normal=1" },
         { label: "보고 이상", value: bucket.silent, tone: "alert", href: "#/endpoints?t=devices&silent=1" },
         { label: "격리", value: bucket.quarantined, tone: "block", href: "#/endpoints?t=devices&state=quarantined" },
@@ -4991,6 +5003,14 @@ const ACTIONS = {
       el.textContent = label;
       el.disabled = false;
     }
+  },
+  async "allow-current-account"(el) {
+    const result = await gw("endpoint/registration/allow-current-account", { method: "POST" });
+    if (result.registration_restricted === false) {
+      el.closest("[data-registration-restriction]")?.remove();
+      toast("신규 PC 등록 허용됨");
+    }
+    reload();
   },
   async "device-activate"(el) {
     const fd = await ask({ title: `엔드포인트 활성화 · ${el.dataset.id}`,
