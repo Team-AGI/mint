@@ -118,7 +118,6 @@ async def refusal(session_id: str) -> dict | None:
 
 async def terminate(*, reason: str, principal: str | None = None, device_id: str | None = None,
                     server_id: str | None = None, session_id: str | None = None) -> int:
-    _bound.clear()
     filters, values = ["terminated_at IS NULL"], []
     for column, value in (("principal", principal), ("device_id", device_id), ("server_id", server_id),
                           ("session_hash", _digest(session_id) if session_id else None)):
@@ -134,4 +133,5 @@ async def terminate(*, reason: str, principal: str | None = None, device_id: str
             """INSERT INTO mcp_session_events(reason,principal,device_id,server_id,session_hash,sessions_closed)
                VALUES (%s,%s,%s,%s,%s,%s)""",
             (reason, principal, device_id, server_id, _digest(session_id) if session_id else None, count))
+    _bound.clear()  # only once the termination is on record: a failed one leaves the sessions as they were
     return count

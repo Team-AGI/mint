@@ -117,7 +117,8 @@ async def main() -> int:
 
         claims = {"sub": "emp-a", "jti": str(uuid.uuid4()), "scope": "mcp"}
         user = db_outage.authenticate({"sub": "emp-a"}, claims)
-        CHECKS.ok("ingress authenticates an active account from the snapshot", user["principal"] == "emp-a" and user["degraded"])
+        CHECKS.ok("ingress authenticates an active account from the snapshot, with the token's claims for the session and call",
+                  user["principal"] == "emp-a" and user["degraded"] and user["claims"]["jti"] == claims["jti"])
         for name, bad, code in (("a revoked token", {**claims, "jti": "11111111-1111-1111-1111-111111111111"}, 401),
                                 ("a disabled account", {**claims, "sub": "emp-off"}, 403),
                                 ("an account not in the snapshot", {**claims, "sub": "nobody"}, 401)):
@@ -148,8 +149,11 @@ async def main() -> int:
             except PermissionError:
                 refused = True
             CHECKS.ok(f"{name} gets no token", refused)
-        user = db_outage.authenticate({"sub": "emp-a"}, {**claims, "device_id": "pc-1", "device_epoch": 3, "device_policy": "ctl-1"})
-        CHECKS.ok("the issued token's PC passes the managed-PC rule", user["principal"] == "emp-a")
+        pc_claims = {**claims, "device_id": "pc-1", "device_epoch": 3, "device_policy": "ctl-1"}
+        user = db_outage.authenticate({"sub": "emp-a"}, pc_claims)
+        CHECKS.ok("the issued token's PC passes the managed-PC rule, at ingress and again at the call",
+                  user["principal"] == "emp-a"
+                  and db_outage.managed_failure(snap, db_outage.person(snap, token="emp-a"), user["claims"], "docs") is None)
         db_outage.keep(snapshot(now - timedelta(minutes=2)))
         with patch.object(registry, "usable", lambda sid, token: True), patch.object(registry, "reviewed_tools", lambda sid: {"search"}), \
                 patch.object(pac, "visible", lambda *a: True):
