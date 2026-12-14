@@ -43,6 +43,14 @@ export const waitText = (ms) => {
 const stamp = (value) => { const n = new Date(value).getTime(); return Number.isFinite(n) ? n : 0; };
 const daysTo = (value, now = Date.now()) => (stamp(value) ? Math.floor((stamp(value) - now) / 86400000) : null);
 
+const RISK_WORD = { very_high: "매우 높음", high: "높음" };
+// The request's tools in one line for the work list (the same counts the review screen shows).
+function toolLine(review) {
+  if (!review) return "";
+  return [`도구 ${review.tools.length}`, ...["very_high", "high"].filter((k) => review.counts[k]).map((k) => `${RISK_WORD[k]} ${review.counts[k]}`),
+    ...(review.violations ? [`정책 위반 ${review.violations}`] : [])].join(" · ");
+}
+
 function intakeWork(r) {
   const remote = r.intake_kind === "remote-endpoint";
   const evidence = r.evidence || {};
@@ -124,7 +132,8 @@ export async function loadInbox(c) {
     const work = intakeWork(r);
     if (!work) continue;
     items.push({ key: `intake:${r.id}`, kind: "intake", type: "intake", at: r.created_at, own: r.own, who: r.submitter_name || r.submitted_by_name || "—",
-      summary: r.display_name, sub: r.endpoint_url || [r.repository_url, r.repository_path].filter(Boolean).join(" · "),
+      summary: r.display_name, sub: [toolLine(r.tool_review), r.endpoint_url || [r.repository_url, r.repository_path].filter(Boolean).join(" · ")]
+        .filter(Boolean).join(" · "),
       href: `#/intake/${encodeURIComponent(r.id)}`, raw: r, ...work });
   }
   for (const r of asked?.requests || []) {

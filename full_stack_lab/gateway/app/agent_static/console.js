@@ -331,6 +331,7 @@ const ICON = {
 ICON.settings = '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>';
 ICON.endpoints = '<path d="M18 5a2 2 0 0 1 2 2v8.5a2 2 0 0 0 .2.9l1.1 2.1a1 1 0 0 1-.9 1.5H3.6a1 1 0 0 1-.9-1.5l1.1-2.1a2 2 0 0 0 .2-.9V7a2 2 0 0 1 2-2z"/><path d="M20 16H4"/>';
 ICON.security = ICON.coverage;
+ICON.orgs = '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>';
 ICON.inbox = ICON.approvals;
 ICON.connections = ICON.coverage;
 ICON.my = ICON.consent;
@@ -468,6 +469,7 @@ const PAGES = [
   { id: "intake", label: "도입 심사", group: "MCP", badge: "intake" },
   { id: "servers", label: "MCP 서버", group: "MCP", badge: "termination" },
   { id: "people", label: "사용자", group: "사람·엔드포인트" },
+  { id: "orgs", label: "조직", group: "사람·엔드포인트" },
   { id: "endpoints", label: "엔드포인트", group: "사람·엔드포인트" },
   { id: "policy", label: "정책", group: "통제" },
   { id: "connections", label: "연결 통제", group: "통제", badge: "coverage" },
@@ -548,6 +550,7 @@ function canonicalRoute(at) {
   if (at.page === "servers" && t === "tools") return go("servers", "servers");
   if (at.page === "intake" && t === "requests") return go("overview", "todo", { f: "endpoint" });
   if (at.page === "people" && t === "signups") return go("overview", "todo", { f: "people" });
+  if (at.page === "people" && t === "orgs") return go("orgs", "");
   if (at.page === "endpoints" && t === "history") return go("endpoints", "devices");
   if (at.page === "overview" && t === "latency") return { page: "settings", arg: "", query: new URLSearchParams({ s: "status" }) };
   if (at.page === "connections" && t === "credentials") return { page: "settings", arg: "", query: new URLSearchParams({ s: "credentials" }) };
@@ -641,6 +644,19 @@ const eventBasis = (kind) => featureLedger?.event_basis?.[kind] || [];
 const INTAKE_BASIS = { VALIDATION_QUEUED: ["POL-I-01", "POL-O-06"], VALIDATING: ["POL-I-01", "POL-O-06"], HOLD: ["POL-I-01", "POL-O-07"],
   VALIDATED: ["POL-I-01", "POL-O-06", "POL-O-07"], REMOTE_REVIEWED: ["POL-I-04", "POL-R-03"], APPROVED: ["POL-R-01", "POL-R-03"],
   REJECTED: ["POL-I-01"], FAILED: ["POL-O-06"] };
+// One request's tools as the reviewer first sees them: what each does, how risky, what it breaks or brings in.
+const TOOL_RISK = { low: ["allow", "낮음"], medium: ["alert", "보통"], high: ["block", "높음"], very_high: ["block", "매우 높음"] };
+const toolReviewLine = (review) => review ? [`도구 ${review.tools.length}`, ...["very_high", "high"].filter((k) => review.counts[k])
+  .map((k) => `${TOOL_RISK[k][1]} ${review.counts[k]}`), ...(review.violations ? [`정책 위반 ${review.violations}`] : [])].join(" · ") : "";
+function toolReviewView(review) {
+  if (!review) return empty("도구 목록 수집 전");
+  return html`<table class="data tool-review"><thead><tr><th>도구</th><th>행위</th><th>위험</th><th>발견</th><th>해당 정책</th></tr></thead><tbody>
+    ${review.tools.map((t) => html`<tr class="${t.findings.some((f) => f.violation) ? "tone-block" : ""}"><td><code>${breakName(t.name)}</code></td>
+      <td class="nowrap">${ACTION[t.action] || t.action}</td><td>${chip(...TOOL_RISK[t.risk])}</td>
+      <td>${t.findings.length ? t.findings.map((f) => html`<div class="finding">${f.violation ? chip("block", "위반") : ""}<span>${f.label}</span>${(f.detail || []).length ? html`<span class="sub">${f.detail.join(" · ")}</span>` : ""}</div>`) : NONE}</td>
+      <td>${[...new Set(t.findings.flatMap((f) => f.policies))].sort(byPolicyId).map((id) => html`<a class="basis-chip" href="${policyHref(id)}" title="${policyTitle(id)}">${id}</a>`)}</td></tr>`)}
+  </tbody></table>`;
+}
 const INBOX_BASIS = { approval: ["POL-I-10", "POL-E-20"], intake: ["POL-I-01", "POL-R-03"], endpoint: ["POL-E-06", "POL-I-01"],
   signup: ["POL-R-15"], device: ["POL-R-18", "POL-E-06"], execution: ["POL-E-22"], change: ["POL-O-01", "POL-O-09"] };
 // One line under a record: the first policy with its title, the rest as numbers. Every number opens the policy.
@@ -849,7 +865,7 @@ async function loadOrgUnits() {
 }
 const orgChecks = (name, chosen = [], skip = "") => orgUnitsFailed ? empty("", { failed: true }) : orgUnitList.filter((u) => u.id !== skip).length
   ? html`<div class="check-list">${orgUnitList.filter((u) => u.id !== skip).map((u) => html`<label class="check"><input type="checkbox" name="${name}" value="${u.id}" ${chosen.includes(u.id) ? raw("checked") : ""} />${u.name}<span class="muted small">${u.members}명</span></label>`)}</div>`
-  : html`<p class="small muted">조직 없음 · <a href="#/people?t=orgs">조직 추가</a></p>`;
+  : html`<p class="small muted">조직 없음 · <a href="#/orgs">조직 추가</a></p>`;
 const orgOptions = (none = "") => Object.fromEntries([...(none ? [["", none]] : []), ...orgUnitList.map((u) => [u.id, u.name])]);
 const audienceFields = (cur, orgIds = []) => html`<label>사용 대상<select name="audience" data-audience>${Object.entries(AUDIENCE).map(([v, l]) =>
   html`<option value="${v}" ${v === cur ? raw("selected") : ""}>${l}</option>`)}</select></label>
@@ -2323,7 +2339,7 @@ ROUTES.people = async (_, tab, query = new URLSearchParams()) => {
   return {
     html: page({
       head: head("사용자", { actions: html`<button class="btn primary" type="button" data-act="account-invite">사용자 초대</button>` }),
-      active: ["accounts", "orgs", "suspensions"].includes(tab) ? tab : "accounts",
+      active: ["accounts", "suspensions"].includes(tab) ? tab : "accounts",
       tabs: [
         { key: "accounts", label: "사용자", body: html`<div class="stack">${chips}${orgBar}${ssoLine}${panel("사용자", html`<table class="data"><thead><tr><th>이름</th><th>조직</th><th>역할</th><th>상태</th><th>엔드포인트</th><th class="num">호출 · 차단 24시간</th><th></th></tr></thead><tbody id="account-list">
           ${rows.map((a) => html`<tr class="${a.state === "deleted" ? "" : "clickable"}" tabindex="0" data-act="${a.state === "deleted" ? "" : "person"}" data-id="${a.user_id}"><td><b>${a.display_name}</b> <span class="muted small">${a.email && ![a.display_name, a.user_id].includes(a.email) ? a.email : ""}</span></td><td>${a.department || (a.role === "admin" ? "—" : html`<span class="muted">미지정</span>`)}</td><td>${ROLE[a.role] || a.role}</td>
@@ -2334,13 +2350,6 @@ ROUTES.people = async (_, tab, query = new URLSearchParams()) => {
               : a.user_id === viewer.user_id ? html`<span class="small muted">본인</span>` : html`<span class="muted" aria-hidden="true">›</span>`}</td></tr>`)}
           </tbody></table>${rows.length ? "" : empty("사용자 없음", { filtered: !!stateFilter || !!orgFilter })}<p class="empty" role="status" data-list-empty="account-list" hidden>조건에 맞는 결과 없음</p>`,
           { flush: true, tools: listToolbar("account-list", "이름·이메일·조직 검색") })}</div>` },
-        { key: "orgs", label: "조직", n: orgUnitList.length || undefined, body: panel("조직", html`<table class="data"><thead><tr><th>조직</th><th class="num">구성원</th><th class="num">조직 지정 MCP</th><th class="num">이용 제한</th><th class="num">엔드포인트</th><th></th></tr></thead><tbody id="org-list">
-            ${orgUnitList.map((u) => html`<tr class="clickable" tabindex="0" data-act="org-unit" data-id="${u.id}"><td><b>${u.name}</b>${u.inactive_members ? html`<span class="sub">중지·잠김 ${u.inactive_members}</span>` : ""}</td>
-              <td class="num">${u.members}</td><td class="num">${u.org_servers}</td><td class="num ${u.suspended_servers ? "bad-text" : ""}">${u.suspended_servers}</td><td class="num">${u.devices}</td>
-              <td class="num muted" aria-hidden="true">›</td></tr>`)}
-            ${unassigned ? html`<tr class="clickable" tabindex="0" data-act="goto" data-href="${orgHref("none")}"><td class="muted">미지정</td><td class="num">${unassigned}</td><td></td><td></td><td></td><td class="num muted" aria-hidden="true">›</td></tr>` : ""}
-          </tbody></table>${orgUnitList.length ? "" : empty("조직 없음")}`,
-          { flush: true, end: html`<button class="btn sm primary" type="button" data-act="org-create">조직 추가</button>`, tools: listToolbar("org-list", "조직 검색") }) },
         { key: "suspensions", label: "MCP 이용 제한",
           body: html`<div class="stack">${panel("MCP 이용 제한", html`<table class="data"><thead><tr><th>사용자</th><th>서버</th><th>사유</th><th>중지</th><th>해제 예정</th><th>상태</th><th>재개</th><th></th></tr></thead><tbody>
             ${suspensions.map((x) => html`<tr><td>${x.display_name || "—"}</td><td>${x.server_name || x.server_id}</td><td class="small">${short(x.reason, 60)}</td>
@@ -2356,6 +2365,34 @@ ROUTES.people = async (_, tab, query = new URLSearchParams()) => {
               <td class="num"><button class="btn sm primary" data-act="org-resume" data-org="${x.org_unit_id}" data-server="${x.server_id}" data-name="${x.org_name}">재개</button></td></tr>`)}
             </tbody></table>${orgStops.suspensions.length ? "" : empty("중지한 이용 없음")}`, { flush: true })}</div>` },
       ],
+    }),
+    charts: {},
+  };
+};
+
+ROUTES.orgs = async () => {
+  const soft = (promise, fallback) => promise.catch(() => fallback);
+  const [{ accounts }, inv, , orgStops] = await Promise.all([api("/api/accounts"), soft(gw("endpoint/inventory"), { agents: [] }),
+    loadOrgUnits(), soft(gw("org-suspensions"), null)]);
+  peopleAccounts = accounts;
+  peopleAgents = inv.agents || [];
+  peopleList = userRows(accounts, [], peopleAgents, {});
+  const unassigned = peopleList.filter((a) => a.role !== "admin" && !a.org_unit_id).length;
+  const listHref = (value) => `#/people?${new URLSearchParams({ t: "accounts", org: value })}`;
+  return {
+    html: page({
+      head: head("조직", { actions: html`<button class="btn primary" type="button" data-act="org-create">조직 추가</button>` }),
+      tabs: [{ key: "orgs", label: "조직", body: html`<div class="stack">${panel("조직", orgUnitsFailed ? empty("", { failed: true }) : html`<table class="data"><thead><tr><th>조직</th><th class="num">구성원</th><th class="num">조직 지정 MCP</th><th class="num">이용 제한</th><th class="num">엔드포인트</th><th></th></tr></thead><tbody id="org-list">
+          ${orgUnitList.map((u) => html`<tr class="clickable" tabindex="0" data-act="org-unit" data-id="${u.id}"><td><b>${u.name}</b>${u.inactive_members ? html`<span class="sub">중지·잠김 ${u.inactive_members}</span>` : ""}</td>
+            <td class="num">${u.members}</td><td class="num">${u.org_servers}</td><td class="num ${u.suspended_servers ? "bad-text" : ""}">${u.suspended_servers}</td><td class="num">${u.devices}</td>
+            <td class="num muted" aria-hidden="true">›</td></tr>`)}
+          ${unassigned ? html`<tr class="clickable" tabindex="0" data-act="goto" data-href="${listHref("none")}"><td class="muted">미지정</td><td class="num">${unassigned}</td><td></td><td></td><td></td><td class="num muted" aria-hidden="true">›</td></tr>` : ""}
+        </tbody></table>${orgUnitList.length ? "" : empty("조직 없음")}`, { flush: true, tools: orgUnitList.length ? listToolbar("org-list", "조직 검색") : "" })}
+        ${panel("조직 이용 제한", !orgStops ? empty("", { failed: true }) : orgStops.suspensions.length ? html`<table class="data"><thead><tr><th>조직</th><th>서버</th><th>사유</th><th>중지</th><th></th></tr></thead><tbody>
+          ${orgStops.suspensions.map((x) => html`<tr><td>${x.org_name}</td><td>${x.server_name || x.server_id}</td><td class="small">${short(x.reason, 60)}</td>
+            <td class="small nowrap">${when(x.suspended_at)} · ${x.suspended_by || "—"}</td>
+            <td class="num"><button class="btn sm primary" data-act="org-resume" data-org="${x.org_unit_id}" data-server="${x.server_id}" data-name="${x.org_name}">재개</button></td></tr>`)}
+          </tbody></table>` : empty("중지한 이용 없음"), { flush: true })}</div>` }],
     }),
     charts: {},
   };
@@ -2422,8 +2459,8 @@ async function showPerson(id) {
   const editable = a.role !== "admin" || viewer.user_id === "root";
   const stop = a.status === "active" ? html`<button class="btn sm danger" type="button" data-act="account-status" data-id="${a.user_id}" data-name="${a.display_name}" data-status="disabled">계정 중지</button>`
     : html`<button class="btn sm primary" type="button" data-act="account-status" data-id="${a.user_id}" data-name="${a.display_name}" data-status="active">계정 재개</button>`;
-  const more = own ? "" : html`${a.user_id !== "root" ? html`<button type="button" data-act="account-org" data-id="${a.user_id}" data-name="${a.display_name}" data-org="${a.org_unit_id || ""}">조직 변경</button>` : ""}
-    <button type="button" data-act="suspend-open" data-token="${a.token}" data-name="${a.display_name}">MCP 이용 중지</button>
+  const orgChange = own || a.user_id === "root" ? "" : html`<button class="btn sm" type="button" data-act="account-org" data-id="${a.user_id}" data-name="${a.display_name}" data-org="${a.org_unit_id || ""}">조직 변경</button>`;
+  const more = own ? "" : html`<button type="button" data-act="suspend-open" data-token="${a.token}" data-name="${a.display_name}">MCP 이용 중지</button>
     <button type="button" data-act="suspend-all" data-token="${a.token}" data-name="${a.display_name}">전체 MCP 이용 중지</button>
     <button type="button" data-act="resume-all" data-token="${a.token}" data-name="${a.display_name}">전체 MCP 이용 재개</button>
     ${editable ? html`<button type="button" data-act="account-password" data-id="${a.user_id}" data-name="${a.display_name}" data-role="${a.role}">비밀번호 재설정</button>
@@ -2431,7 +2468,7 @@ async function showPerson(id) {
     ${a.role === "employee" ? html`<button type="button" data-act="account-kit" data-id="${a.user_id}" data-name="${a.display_name}" data-mode="${a.ai_gateway_only ? "managed" : "gateway"}">${a.ai_gateway_only ? "관리형 PC(키트) 필수로" : "키트 없이 게이트웨이만 사용"}</button>` : ""}
     ${a.user_id !== "root" ? html`<button type="button" class="danger" data-act="account-delete" data-id="${a.user_id}" data-name="${a.display_name}">삭제</button>` : ""}`;
   const calls = recent?.rows || [];
-  openDrawer("사용자", html`${detailHead({ title: a.display_name, status: chip(...(USER_STATE[a.state] || ["", a.state])), primary: own ? "" : stop, more })}
+  openDrawer("사용자", html`${detailHead({ title: a.display_name, status: chip(...(USER_STATE[a.state] || ["", a.state])), primary: own ? "" : html`${orgChange}${stop}`, more })}
     ${kv([["아이디", a.user_id], ["이메일", a.email && a.email !== a.user_id ? a.email : ""], ["조직", a.department || "미지정"], ["역할", ROLE[a.role] || a.role],
       ...(a.role === "employee" ? [["PC 키트", a.ai_gateway_only ? chip("alert", "키트 없이 게이트웨이만") : chip("allow", "관리형 PC 필수")]] : []),
       ["호출 · 차단 24시간", `${a.calls} · ${a.blocked}`]])}`, [
@@ -2847,7 +2884,7 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
       active: tabOrder.includes(tab) ? tab : tabOrder[0],
       tabs: [
         ...(viewer.admin ? [{ key: "review", label: "심사 대기", hot: waiting.length > 0, body: panel("심사 대기", shownWaiting.length ? html`<table class="data intake-review"><thead><tr><th>서버</th><th>신청자</th><th>사용 목적</th><th>검사 결과</th><th class="num">대기</th><th></th></tr></thead><tbody>
-          ${shownWaiting.map((r) => html`<tr class="clickable" tabindex="0" data-act="goto" data-href="#/intake/${r.id}"><td><b>${r.display_name}</b>${isHigh(r) ? chip(...RISK_TIER[r.risk.tier]) : ""}${r.risk?.status === "ok" && r.risk.required > 1 ? html`<span class="sub">승인 ${r.risk.approvals}/${r.risk.required}</span>` : ""}</td>
+          ${shownWaiting.map((r) => html`<tr class="clickable" tabindex="0" data-act="goto" data-href="#/intake/${r.id}"><td><b>${r.display_name}</b>${r.tool_review ? html`<span class="sub ${r.tool_review.violations || ["high", "very_high"].includes(r.tool_review.top) ? "bad-text" : ""}">${toolReviewLine(r.tool_review)}</span>` : ""}${isHigh(r) ? chip(...RISK_TIER[r.risk.tier]) : ""}${r.risk?.status === "ok" && r.risk.required > 1 ? html`<span class="sub">승인 ${r.risk.approvals}/${r.risk.required}</span>` : ""}</td>
             <td>${r.submitter_name || r.submitted_by || "—"}<span class="sub">${r.intake_kind === "remote-endpoint" ? "원격" : "소스"}</span></td>
             <td class="small">${short(r.purpose || "—", 72)}</td><td>${intakeLightsView(r)}</td>
             <td class="num nowrap" title="${when(r.created_at)}">${waitText(Date.now() - Date.parse(r.created_at))}</td>
@@ -3106,7 +3143,8 @@ async function intakeDetail(id, tab) {
     ["공급자 평판", grade(evidence.supplier_reputation?.grade, SUPPLIER_GRADE)],
     ["패키지 평판", remote ? "해당 없음" : grade(evidence.reputation_summary?.grade, REPUTATION_GRADE)]]);
   const view = tabGroups([[
-    { key: "summary", label: "요약", body: html`<div class="stack">${intakeCard ? html`<a class="intake-card-line" href="#/intake/${encodeURIComponent(id)}?t=policies">${chip(...CARD_LEVEL[intakeCard.level])}<span>${`도입 점검 ${intakeCard.total}개 · 충족 ${intakeCard.counts.pass} · 확인 필요 ${intakeCard.counts.watch} · 미충족 ${intakeCard.counts.fail}`}</span><b>${intakeCard.score ?? "—"}점</b></a>` : ""}${r.provisional?.open ? panel("선허용", html`<p>${r.provisional.kind === "source" ? "정식 승인하면 기한이 90일로 바뀌고, 승인 취소하면 바로 닫힙니다."
+    { key: "summary", label: "요약", body: html`<div class="stack">${panel("도구", toolReviewView(r.tool_review), { flush: true,
+      sub: toolReviewLine(r.tool_review) })}${intakeCard ? html`<a class="intake-card-line" href="#/intake/${encodeURIComponent(id)}?t=policies">${chip(...CARD_LEVEL[intakeCard.level])}<span>${`도입 점검 ${intakeCard.total}개 · 충족 ${intakeCard.counts.pass} · 확인 필요 ${intakeCard.counts.watch} · 미충족 ${intakeCard.counts.fail}`}</span><b>${intakeCard.score ?? "—"}점</b></a>` : ""}${r.provisional?.open ? panel("선허용", html`<p>${r.provisional.kind === "source" ? "정식 승인하면 기한이 90일로 바뀌고, 승인 취소하면 바로 닫힙니다."
         : "정식 승인하면 사용 대상과 기한을 새로 정하고, 회수하면 바로 닫힙니다."}</p>
       ${kv([r.provisional.kind === "source" ? ["열린 범위", "소스 승인(신청자)"] : ["먼저 열린 도구", r.provisional.tools.join(", ")], ...(r.provisional.deferred?.length ? [["정식 승인 뒤 열리는 도구", r.provisional.deferred.join(", ")]] : []),
         ["열린 근거", r.provisional.basis === "preapproval" ? "사전 승인 목록" : r.provisional.kind === "source" ? "High 이상 발견 없음 · 패키지 평판 높음" : "공급자 평판 높음 · 도구 설명 검사 통과"], ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? panel("신청 정보", intakeProposalView(out)) : ""}${previewError ? html`<div class="note warn" role="alert">${previewError}</div>` : ""}${evidence.managed_source_pending ? panel("PC 연결", evidence.managed_source_error ? html`<div class="note warn">PC에 연결하지 못했습니다: ${evidence.managed_source_error}</div>` : html`<p>PC에 등록하는 중</p>`) : ""}

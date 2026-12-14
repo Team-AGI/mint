@@ -213,3 +213,63 @@ def managed_source_spec(row: dict) -> dict | None:
         return None
     return {**_LOCAL, "source": {**generated, "sha256": ((row.get("provenance") or {}).get("artifact") or {}).get("sha256")},
             "reason_text": (row.get("purpose") or "신청자 PC에서 실행")[:200]}
+
+
+# What each tool of a request can do and which policy that brings in, for the reviewer from the first look.
+# The same signals the approval screen uses (action, outside reach, description checks); nothing is executed.
+PATH_WORDS = {"path", "file", "filename", "filepath", "dir", "directory", "folder", "glob"}
+SECRET_WORDS = {"token", "password", "passwd", "secret", "apikey", "credential", "credentials", "auth", "cookie", "key"}
+PERSONAL = re.compile(r"health|medical|biometric|passport|ssn|email|phone|customer|건강|의료|민감|주민등록|여권|이메일|고객|개인", re.I)
+RISK_ORDER = ["low", "medium", "high", "very_high"]
+
+
+def tool_review(tool: dict) -> dict:
+    """One tool: its action, a risk level and the findings, each with the policies it concerns. A finding marked
+    violation breaks a policy as submitted (the tool cannot be approved as it is); the others are what the policy
+    requires before or during use."""
+    from . import poisoning
+    act = action(tool)
+    names = list(((tool.get("input_schema") or {}).get("properties") or {}))
+    words = {w for n in names for w in arg_words(n)} | {n.lower().replace("_", "").replace("-", "") for n in names}
+    hints = {k.replace("_", "").lower(): v for k, v in (tool.get("annotations") or {}).items()}
+    tool_words = {w.lower() for w in re.split(r"[_\-\s.]|(?<=[a-z])(?=[A-Z])", str(tool.get("name") or "")) if w}
+    found = []
+    warnings = tool.get("warnings")
+    if warnings is None:
+        warnings = poisoning.findings(tool)
+    if warnings:
+        found.append({"code": "description", "label": "도구 설명에 모델 지시문", "policies": ["POL-I-04"], "violation": True,
+                      "detail": list(warnings)[:3]})
+    if any(EXEC_WORD.match(w) for n in names for w in arg_words(n)):
+        found.append({"code": "command", "label": "명령 실행 인자", "policies": ["POL-E-13", "POL-I-08"], "violation": False})
+    if hints.get("destructivehint") is True or tool_words & {"delete", "remove", "drop", "destroy", "purge", "truncate"}:
+        found.append({"code": "destructive", "label": "삭제·되돌릴 수 없는 변경", "policies": ["POL-I-10", "POL-E-20"], "violation": False})
+    if act == "w" or (act == "x" and not any(f["code"] in ("command", "destructive") for f in found)):
+        found.append({"code": "write", "label": "쓰기" if act == "w" else "실행", "policies": ["POL-I-03"], "violation": False})
+    if reaches_outside(tool):
+        sends = bool(tool_words & SEND_WORDS)
+        found.append({"code": "outside", "label": "외부 전송" if sends else "외부 주소 접근",
+                      "policies": ["POL-E-07", "POL-E-08"] + (["POL-I-10", "POL-E-20"] if sends else []), "violation": False})
+    if words & PATH_WORDS:
+        found.append({"code": "path", "label": "파일 경로 인자", "policies": ["POL-E-09"], "violation": False})
+    if words & SECRET_WORDS:
+        found.append({"code": "secret", "label": "인증정보 입력", "policies": ["POL-E-05", "POL-E-28"], "violation": False})
+    if PERSONAL.search(json.dumps({"d": tool.get("description"), "s": tool.get("input_schema")}, ensure_ascii=False)):
+        found.append({"code": "personal", "label": "개인정보 처리", "policies": ["POL-E-05", "POL-I-02"], "violation": False})
+    codes = {f["code"] for f in found}
+    risk = ("very_high" if "description" in codes
+            else "high" if act == "x" or "destructive" in codes or ("write" in codes and "outside" in codes)
+            else "medium" if codes & {"write", "outside", "path", "secret", "personal"} else "low")
+    return {"name": tool.get("name"), "action": act, "risk": risk, "findings": found}
+
+
+def tools_review(tools: list[dict] | None) -> dict | None:
+    """All tools of a request, highest risk first, with counts for a one-line summary; None before any are known."""
+    if not tools:
+        return None
+    rows = sorted((tool_review(t) for t in tools if isinstance(t, dict) and t.get("name")),
+                  key=lambda r: (-RISK_ORDER.index(r["risk"]), r["name"]))
+    counts = {level: sum(1 for r in rows if r["risk"] == level) for level in RISK_ORDER}
+    policies = sorted({p for r in rows for f in r["findings"] for p in f["policies"]})
+    return {"tools": rows, "counts": counts, "violations": sum(1 for r in rows for f in r["findings"] if f["violation"]),
+            "policies": policies, "top": next((r["risk"] for r in rows), "low")}
