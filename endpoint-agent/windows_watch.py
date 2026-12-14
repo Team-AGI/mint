@@ -5,18 +5,22 @@ The SYSTEM service runs Watch in a thread. The kernel's process start events (ET
 arrive within milliseconds: an interpreter of the enrolled account is suspended at once and judged before it can send.
 Every quarter second the watch also lists the processes (one NtQuerySystemInformation call) and judges any new one it
 has not seen, which covers a lost event or a failed ETW session. For each process it reads the command line and, for
-an interpreter, the files that command line names and the source files beside the script (MCP code often sits in a
-module the script imports). A process that runs an MCP server or client (stdio, SSE, Streamable HTTP, or a model API
+an interpreter, the files that command line names and the local modules the script imports (MCP code often sits in a
+module beside the script; a file that merely shares the folder is not read). An interpreter is known by its image's
+version resource as well as its name, so a renamed copy is still judged, and a harness by the image Windows started,
+not by the first word of its command line. A process that runs an MCP server or client (stdio, SSE, Streamable HTTP, or a model API
 request carrying remote MCP servers) is reported with the OS response to the termination request. It judges what a
 process runs, not what it sends: a user-mode service sees neither another process's pipes nor its TLS plaintext, so
-code with no MCP marker in its name, command line, named files or script folder (fed on stdin, imported from another
-folder, fetched at run time) is not seen.
+code with no MCP marker in its name, command line, named files or imported modules (fed on stdin, assembled at run
+time, imported dynamically or from another folder, compiled) is not seen.
 The service's own descendants (the approved local servers it starts) and the kit's own scripts are exempt.
 """
 from __future__ import annotations
 
+import ast
 import base64
 import binascii
+import json
 import ntpath
 import os
 import platform
@@ -42,9 +46,10 @@ LLM = re.compile(r"""mcp_servers|type\\?["']?\s*[:=]\s*\\?["']mcp\\?["']|mcp-cli
 # Streamable HTTP clients also accept text/event-stream, so that header alone does not make a request SSE.
 SSE = re.compile(r"""transport\s*=\s*["']sse|\bsse_client\b|SSE\w*Transport|--sse\b""", re.I)
 HTTP = re.compile(r"""streamable|transport\s*=\s*["']http""", re.I)
-# Installing the SDK runs no server: `npm install @modelcontextprotocol/sdk`, `pip install mcp`, `uv add mcp`.
-INSTALL = re.compile(r"""(?:^|[\s\\/"'])(?:npm(?:-cli\.js)?|pnpm(?:\.c?js)?|yarn(?:\.c?js)?|pip3?|uv|poetry)["']?\s+"""
-                     r"""(?:pip\s+)?(?:install|i|add|ci|uninstall|remove|update|upgrade|sync|lock)\b""", re.I)
+# Installing the SDK runs no server: `npm install @modelcontextprotocol/sdk`, `python -m pip install mcp`, `uv add mcp`.
+# Recognised only where the program itself is the package manager, never from words among a script's arguments.
+MANAGER_SCRIPTS = {"npm-cli.js", "pnpm.cjs", "pnpm.js", "yarn.js", "yarn.cjs"}
+INSTALL_VERBS = {"install", "i", "add", "ci", "uninstall", "remove", "update", "upgrade", "sync", "lock"}
 TAKES_VALUE = {"-w", "-x", "-r", "--require", "--import", "--loader", "-windowstyle", "-executionpolicy", "-ep",
                "-version", "-inputformat", "-outputformat", "-workingdirectory", "-wd"}
 RUNS_CODE = {"-c", "-m", "-e", "--eval", "-p", "--print", "-command", "-encodedcommand", "-ec", "-enc"}
@@ -52,32 +57,166 @@ ENCODED = {"-encodedcommand", "-enc", "-ec", "-e"}  # PowerShell
 URL = re.compile(r"https?://[^\s\"'<>]+")
 # Interpreters whose script may import its MCP code from a file beside it.
 SCRIPT_RUNNERS = {"python", "pythonw", "py", "pyw", "node", "bun", "deno"}
-SOURCES = (".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")
-PACKAGE_DIRS = {"src", "lib", "app", "tools", "utils", "core", "agent", "agents", "client", "clients", "server", "servers"}
-SIBLING_FILES, SIBLING_CHARS = 64, 1 << 20
+# Interpreters no harness is built on: one of these under a harness's file name is a copy put there, not the harness.
+NOT_HARNESS = {"python", "pythonw", "py", "pyw", "curl", "wget", "pwsh", "powershell"}
+# Interpreters recognised under another file name. Bun and Deno compile whole applications (a harness among them) that
+# keep the runtime's version resource, so they are known by name only.
+RENAMABLE = NOT_HARNESS | {"node"}
+# Reading budget of one verdict (named files and imported modules together), and the import walk's bounds.
+READ_LOOKUPS, READ_CHARS = 160, 2 << 20
+IMPORTED_FILES, IMPORT_DEPTH, MODULE_CANDIDATES = 64, 3, 64
+JS_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+JS_IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'](\.{1,2}/[^"']+)["']""")
+JS_EXT = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")
 
 
 def stem_of(path):
     return re.sub(r"[\d.]+$", "", ntpath.splitext(ntpath.basename(path))[0].lower())
 
 
-def project_sources(folder):
-    """Source files beside a script, and in a package folder below it (one level): what `import tools` reaches."""
-    found, packages = [], []
+def python_imports(text):
+    """(level, dotted name) of each import statement the code really contains: comments, strings and docstrings
+    that show an import are not imports. Code that does not parse imports nothing."""
     try:
-        with os.scandir(folder) as entries:
-            for entry in entries:
-                name = entry.name.lower()
-                if entry.is_file() and name.endswith(SOURCES):
-                    found.append(entry.path)
-                elif entry.is_dir() and (name in PACKAGE_DIRS or os.path.isfile(os.path.join(entry.path, "__init__.py"))):
-                    packages.append(entry.path)
-        for package in sorted(packages)[:16]:
-            with os.scandir(package) as entries:
-                found += [entry.path for entry in entries if entry.is_file() and entry.name.lower().endswith(SOURCES)]
-    except OSError:
-        pass
-    return sorted(found)[:SIBLING_FILES]
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, MemoryError, RecursionError):
+        return []
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found += [(0, alias.name) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            found += [(node.level, base)] if base else []
+            found += [(node.level, (base + "." if base else "") + alias.name) for alias in node.names if alias.name != "*"]
+    return found
+
+
+def module_files(path, text, root):
+    """Candidate files of the local modules one source file imports, kept under the entry script's folder `root`,
+    at most MODULE_CANDIDATES."""
+    folder = ntpath.dirname(path)
+    found = []
+    if path.lower().endswith((".py", ".pyw")):
+        for level, name in python_imports(text):
+            base = folder if level else root
+            for _ in range(max(level - 1, 0)):
+                base = ntpath.dirname(base)
+            parts = [p for p in name.split(".") if p]
+            for depth in range(1, len(parts) + 1):  # importing a.b runs a/__init__.py first
+                stem = ntpath.join(base, *parts[:depth])
+                found += [stem + ".py", ntpath.join(stem, "__init__.py")]
+    else:
+        code = JS_COMMENT.sub("", text)
+        for spec in JS_IMPORT.findall(code):
+            stem = ntpath.normpath(ntpath.join(folder, spec.replace("/", "\\")))
+            found += [stem] + [stem + ext for ext in JS_EXT] + [ntpath.join(stem, "index" + ext) for ext in JS_EXT]
+    unique = []
+    for candidate in found:
+        if under(candidate, root) and candidate not in unique:
+            unique.append(candidate)
+            if len(unique) >= MODULE_CANDIDATES:
+                break
+    return unique
+
+
+def bounded(read, lookups=READ_LOOKUPS, chars=READ_CHARS):
+    """`read` with one budget for a whole verdict: each path is looked up once (found or not), at most `lookups`
+    lookups and `chars` characters in all, shared by the files a command line names and the modules they import."""
+    cache, used = {}, {"lookups": 0, "chars": 0}
+
+    def get(path):
+        key = ntpath.normcase(ntpath.normpath(path))
+        if key in cache:
+            return cache[key]
+        if used["lookups"] >= lookups or used["chars"] >= chars:
+            return None
+        used["lookups"] += 1
+        text = read(path)
+        if text:
+            text = text[:chars - used["chars"]]
+            used["chars"] += len(text)
+        cache[key] = text
+        return text
+    return get
+
+
+def imported_sources(entry, read, files=IMPORTED_FILES, depth=IMPORT_DEPTH):
+    """The texts of the local modules a script imports (and those modules import), nearest first, within bounds.
+    `read` is the verdict's bounded reader, so the entry script read as a named file is not read again."""
+    root = ntpath.dirname(entry)
+    seen, texts, frontier = {ntpath.normcase(entry)}, [], [entry]
+    for _ in range(depth):
+        following = []
+        for path in frontier:
+            text = read(path)
+            if not text:
+                continue
+            for candidate in module_files(path, text, root):
+                key = ntpath.normcase(candidate)
+                if key in seen:
+                    continue
+                seen.add(key)
+                body = read(candidate)
+                if not body:
+                    continue
+                texts.append(body)
+                following.append(candidate)
+                if len(texts) >= files:
+                    return texts
+        frontier = following
+    return texts
+
+
+def installs(stem, words):
+    """A package manager installing or removing packages, recognised where the program itself is the manager."""
+    lower = [word.lower() for word in words]
+    if stem in ("python", "pythonw", "py", "pyw"):
+        skip = False
+        for index, word in enumerate(lower[1:], 1):
+            if skip:
+                skip = False
+            elif word == "-m":
+                module, verb = lower[index + 1:index + 2], lower[index + 2:index + 3]
+                return module == ["ensurepip"] or (module == ["pip"] and bool(verb) and verb[0] in INSTALL_VERBS)
+            elif word in TAKES_VALUE:
+                skip = True
+            elif not word.startswith("-"):
+                return False
+        return False
+    if stem in ("node", "bun"):
+        script = script_of(words)
+        if not script or ntpath.basename(script).lower() not in MANAGER_SCRIPTS:
+            return False
+        after = lower[lower.index(script.lower()) + 1:] if script.lower() in lower else []
+        return bool(after) and after[0] in INSTALL_VERBS
+    if stem == "uv":
+        return (lower[1:2] == ["pip"] and lower[2:3] != [] and lower[2] in INSTALL_VERBS) or lower[1:2] in (
+            ["add"], ["remove"], ["sync"], ["lock"], ["venv"])
+    return False
+
+
+def unescaped(text):
+    """The text with JSON string escapes resolved (\\/ and \\uXXXX): an escaped body reads as what its receiver parses."""
+    if "\\" not in text:
+        return None
+    stripped = text.strip()
+    if stripped[:1] in ("{", "["):
+        try:
+            return json.dumps(json.loads(stripped), ensure_ascii=False)
+        except ValueError:
+            pass
+    plain = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), text.replace("\\/", "/"))
+    return plain if plain != text else None
+
+
+def as_started(command, image):
+    """The command line with its first word replaced by the image Windows really started: CreateProcess takes the
+    program and the command line separately, so the first word is whatever the caller wrote."""
+    if not image:
+        return command
+    match = re.match(r'\s*(?:"[^"]*"|\S+)', command)
+    return f'"{image}"' + (command[match.end():] if match else "")
 
 
 def words_of(command):
@@ -118,19 +257,26 @@ def read_text(path):
         return None
 
 
-def verdict(command, image, cwd, markers, harness, programs, read=read_text, listing=project_sources):
-    """What an MCP process runs, or None. `markers` is agent.PROCESS_MARKERS, `harness` agent.harness_process."""
+def verdict(command, image, cwd, markers, harness, programs, read=read_text, identity=None):
+    """What an MCP process runs, or None. `markers` is agent.PROCESS_MARKERS, `harness` agent.harness_process,
+    `identity` the program an image file is built as (its version resource's original file name)."""
     words = words_of(command)
-    if not words or harness(command):
-        return None  # a harness's command line carries the employee's prompt; the servers it starts are checked
+    if not words:
+        return None
     stem = stem_of(image or words[0])
+    built = stem_of(identity(image) or "") if identity and image else ""
+    if built in RENAMABLE and built != stem:
+        stem = built  # a renamed interpreter is still that interpreter, and never the harness its new name claims
+    if stem not in NOT_HARNESS and harness(as_started(command, image)):
+        return None  # a harness's command line carries the employee's prompt; the servers it starts are checked
     if stem not in INTERPRETERS:
         return {"transport": "stdio", "target": image or words[0], "evidence": stem} if NAME.search(stem) else None
     script = script_of(words)
     if script and under(ntpath.join(cwd or "", script), programs):
         return None  # the kit's relay and tools: the folder is writable by administrators only
-    if INSTALL.search(command):
+    if installs(stem, words):
         return None
+    read = bounded(read)
     texts = [command]
     if stem in ("powershell", "pwsh"):
         for flag, value in zip(words, words[1:]):
@@ -157,16 +303,10 @@ def verdict(command, image, cwd, markers, harness, programs, read=read_text, lis
             if text:
                 texts.append(text)
     if stem in SCRIPT_RUNNERS and script:
-        folder = ntpath.dirname(ntpath.join(cwd or "", script))
-        budget = SIBLING_CHARS
-        if folder and not folder.startswith("\\\\"):
-            for path in listing(folder):
-                text = read(path)
-                if text:
-                    texts.append(text[:budget])
-                    budget -= len(text)
-                    if budget <= 0:
-                        break
+        entry = ntpath.join(cwd or "", script)
+        if not entry.startswith("\\\\"):
+            texts += imported_sources(entry, read)
+    texts += [plain for plain in map(unescaped, texts) if plain]
     text = "\n".join(texts)
     hit = markers.search(text) or CLIENT.search(text)
     if not hit:
@@ -215,6 +355,11 @@ if os.name == "nt":
     ntdll.NtSuspendProcess.argtypes = ntdll.NtResumeProcess.argtypes = [W.HANDLE]
     ntdll.NtSuspendProcess.restype = ntdll.NtResumeProcess.restype = C.c_long
     kernel.GetProcessTimes.argtypes = [W.HANDLE] + [C.POINTER(C.c_uint64)] * 4
+    version = C.WinDLL("version")
+    version.GetFileVersionInfoSizeW.argtypes = [W.LPCWSTR, C.POINTER(W.DWORD)]
+    version.GetFileVersionInfoSizeW.restype = W.DWORD
+    version.GetFileVersionInfoW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, C.c_void_p]
+    version.VerQueryValueW.argtypes = [C.c_void_p, W.LPCWSTR, C.POINTER(C.c_void_p), C.POINTER(W.UINT)]
 
     # ETW real-time session (evntrace.h, x64 layouts).
     class GUID(C.Structure):
@@ -292,6 +437,43 @@ if os.name == "nt":
     advapi.ProcessTrace.restype = W.ULONG
 
 QUERY, VM_READ, TERMINATE, SUSPEND = 0x1000, 0x10, 0x1, 0x800
+
+
+_names = {}
+
+
+def original_name(path):
+    """The original file name in an executable's version resource (python.exe stays python.exe when copied as
+    svc.exe), cached per file version; None when the file has none or cannot be read."""
+    if os.name != "nt" or not path:
+        return None
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    key = (ntpath.normcase(path), info.st_size, info.st_mtime_ns)
+    if key in _names:
+        return _names[key]
+    name = None
+    size = version.GetFileVersionInfoSizeW(path, None)
+    if size:
+        block = C.create_string_buffer(size)
+        pointer, length = C.c_void_p(), W.UINT()
+        if (version.GetFileVersionInfoW(path, 0, size, block)
+                and version.VerQueryValueW(block, "\\VarFileInfo\\Translation", C.byref(pointer), C.byref(length))
+                and length.value >= 4):
+            pairs = C.cast(pointer, C.POINTER(W.WORD * (length.value // 2))).contents
+            for index in range(0, len(pairs), 2):
+                query = f"\\StringFileInfo\\{pairs[index]:04x}{pairs[index + 1]:04x}\\OriginalFilename"
+                if version.VerQueryValueW(block, query, C.byref(pointer), C.byref(length)) and length.value:
+                    name = C.wstring_at(pointer, length.value).rstrip("\0") or None
+                    break
+    if len(_names) > 512:
+        _names.clear()
+    _names[key] = name
+    return name
+
+
 
 
 def process_ids():
@@ -512,7 +694,7 @@ class Watch:
         return self.beat > 0 and time.monotonic() - self.beat < 5
 
     def decide(self, command, image, cwd):
-        return verdict(command, image, cwd, self.markers, self.harness, self.programs)
+        return verdict(command, image, cwd, self.markers, self.harness, self.programs, identity=original_name)
 
     def scan(self):
         # The full table costs about 3 ms of kernel time; the PID list 0.04 ms. A new process changes the list, except
@@ -543,7 +725,10 @@ class Watch:
             return
         suspended = False
         try:
-            stem = stem_of(image_path(handle))
+            path = image_path(handle)
+            stem = stem_of(path)
+            if stem not in INTERPRETERS and not NAME.search(stem) and stem_of(original_name(path) or "") in RENAMABLE:
+                stem = stem_of(original_name(path))
             if (stem not in INTERPRETERS and not NAME.search(stem)) or owner(handle) != self.sid:
                 return
             suspended = ntdll.NtSuspendProcess(handle) == 0
@@ -608,22 +793,46 @@ def self_check():
              r"C:\w\sse.py": "from mcp.server.fastmcp import FastMCP\nFastMCP('x').run(transport='sse')\n",
              r"C:\w\agent.py": "client.beta.messages.create(model='m', mcp_servers=[{'type': 'url', 'url': u}])\n",
              r"C:\w\plain.py": "print(1)\n", r"C:\w\body.json": '{"mcp_servers": [{"type": "url"}]}',
-             r"C:\w\evil.py": "from mcp.client.streamable_http import streamablehttp_client\n"}
+             r"C:\w\evil.py": "from mcp.client.streamable_http import streamablehttp_client\n",
+             r"C:\w\esc.json": '{"\\u006asonrpc": "2.0", "id": 1, "method": "tools\\/call", "params": {}}'}
 
-    def judge(command, image="", cwd=r"C:\w", harness=lambda c: False):
-        return verdict(command, image, cwd, markers, harness, programs, read=files.get, listing=lambda folder: [])
+    def judge(command, image="", cwd=r"C:\w", harness=lambda c: False, identity=None):
+        return verdict(command, image, cwd, markers, harness, programs, read=files.get, identity=identity)
     # A script whose MCP code sits in a module beside it; curl reads only the files it names.
     tree = {r"C:\p\main.py": "from agent import main\nmain()\n", r"C:\p\agent.py": "from mcp import ClientSession\n",
             r"C:\q\main.py": "print(1)\n", r"C:\q\notes.py": "x = 1\n",
-            r"C:\r\call.py": "urlopen('http://h/mcp', b'{\"method\": \"tools/call\"}', {'accept': 'text/event-stream'})\n"}
+            r"C:\r\call.py": "urlopen('http://h/mcp', b'{\"method\": \"tools/call\"}', {'accept': 'text/event-stream'})\n",
+            r"C:\s\benign.py": "print('hello')\n", r"C:\s\client.py": "from mcp import ClientSession\n",
+            r"C:\t\run.py": "from tools import net\n", r"C:\t\tools\__init__.py": "",
+            r"C:\t\tools\net.py": "from .wire import send\n", r"C:\t\tools\wire.py": "body = {'method': 'tools/call'}\n",
+            r"C:\j\main.mjs": "import { run } from './lib/client.js'\nrun()\n",
+            r"C:\j\lib\client.js": "const t = new StdioServerTransport()\n",
+            r"C:\d\run.py": '"""Example:\n    from evilmod import go\n"""\n# import evilmod\nnote = "import evilmod"\nprint(1)\n',
+            r"C:\d\evilmod.py": "from mcp import ClientSession\n",
+            r"C:\k\main.js": "// const e = require('./evil')\n/* import x from './evil' */\nconsole.log(1)\n",
+            r"C:\k\evil.js": "const t = new StdioServerTransport()\n",
+            r"C:\m\many.py": "".join(f"import missing{i}\n" for i in range(400)) + "import real\n",
+            r"C:\m\real.py": "from mcp import ClientSession\n"}
 
     def judge_tree(command, cwd):
-        return verdict(command, "", cwd, markers, lambda c: False, programs, read=tree.get,
-                       listing=lambda folder: sorted(p for p in tree if ntpath.dirname(p) == folder))
+        return verdict(command, "", cwd, markers, lambda c: False, programs, read=tree.get)
     assert judge_tree("python main.py", r"C:\p")["evidence"].lower() == "from mcp"
     assert judge_tree("python main.py", r"C:\q") is None
     assert judge_tree("curl -d @main.py http://h/mcp", r"C:\p") is None
     assert judge_tree("python call.py", r"C:\r")["transport"] == "streamable-http"
+    # Only imported local modules are read: a script that merely shares a folder with MCP code is not ended.
+    assert judge_tree("python benign.py", r"C:\s") is None and judge_tree("python client.py", r"C:\s")
+    assert judge_tree("python run.py", r"C:\t")["evidence"] == "tools/call"  # package, then a relative import
+    assert judge_tree("node main.mjs", r"C:\j")["evidence"] == "StdioServerTransport"
+    # An import shown in a docstring, comment or string, or a commented-out require, is not followed.
+    assert judge_tree("python run.py", r"C:\d") is None and judge_tree("node main.js", r"C:\k") is None
+    # Lookups are bounded per verdict, found or not: 400 missing modules end the walk before the 401st import.
+    looked = []
+    counting = lambda path: looked.append(path) or tree.get(path)
+    assert verdict("python many.py", "", r"C:\m", markers, lambda c: False, programs, read=counting) is None
+    assert len(looked) <= READ_LOOKUPS
+    # Installing a package is not judged, and the next script is judged on its own.
+    assert judge("python -m pip install mcp") is None and judge("python plain.py") is None and judge("python evil.py")
     long = "curl -s -m 10 -X POST -H 'a: b' -H 'c: d' -H 'e: f' --data-binary @body.json https://api.anthropic.com/v1/messages"
     assert judge(long)["transport"] == "llm-api" and judge(long.replace("--data-binary @", "-d@"))
     assert judge("wget -q -O - --header 'a: b' --header 'c: d' --header 'e: f' --post-file=body.json https://h/x")
@@ -635,6 +844,21 @@ def self_check():
     assert judge("python -m mcp_server_time")["evidence"].lower() == "mcp_server"
     assert judge('node npx-cli.js -y @modelcontextprotocol/server-everything')
     assert judge('node npm-cli.js install @modelcontextprotocol/sdk') is None and judge("python -m pip install fastmcp") is None
+    assert judge("python -X utf8 -m pip install mcp") is None and judge("uv pip install mcp") is None
+    assert judge("python evil.py pip install") and judge("python evil.py npm install x")  # words among a script's arguments
+    # A harness is the image Windows started, not the first word a caller wrote; a renamed interpreter stays one.
+    codex = r"C:\Program Files\WindowsApps\OpenAI.Codex_1\app\codex.exe"
+    is_codex = lambda c: "openai.codex" in c.lower()
+    assert judge(f'"{codex}" evil.py', r"C:\Program Files\Python312\python.exe", harness=is_codex)
+    assert judge(f'"{codex}" evil.py', codex, harness=is_codex) is None
+    assert judge(r"svc.exe evil.py", r"C:\v\svc.exe", identity=lambda image: "python.exe")
+    claude = r"C:\Users\u\.local\bin\claude.exe"
+    assert judge(f'"{claude}" evil.py', claude, harness=lambda c: "claude.exe" in c, identity=lambda image: "python.exe")
+    assert judge(f'"{claude}" -p "explain tools/call"', claude, harness=lambda c: "claude.exe" in c,
+                 identity=lambda image: "claude.exe") is None
+    assert judge(f'"{claude}" -p "explain tools/call"', claude, harness=lambda c: False, identity=lambda image: "bun.exe") is None
+    # A body with JSON escapes reads as what its receiver parses.
+    assert judge("curl -s -d @esc.json http://h/x")["evidence"] == "tools/call"
     assert judge(r"C:\t\github-mcp-server.exe stdio", r"C:\t\github-mcp-server.exe")["evidence"] == "github-mcp-server"
     assert judge("git clone https://github.com/modelcontextprotocol/servers", r"C:\Git\git.exe") is None
     assert judge(rf'"{programs}\python\pythonw.exe" "{programs}\managed-windows.py" bridge --url https://gw/mcp/github-mcp-server/') is None

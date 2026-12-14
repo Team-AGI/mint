@@ -11,7 +11,10 @@
 - **writev로 보내는 요청 감시(Linux)** — 첫 조각만 보던 것을 앞 네 조각까지 봅니다. Node는 HTTP 머리와 본문을 writev 한 번으로 보내 평문 HTTP MCP가 감지되지 않았습니다.
 - **감시 프로세스 신호 보호(Linux)** — root가 SIGUSR1처럼 처리기 없으면 종료되는 신호로 감시를 끝낼 수 있었습니다. 존재 확인·SIGCHLD·SIGCONT·SIGURG·SIGWINCH 외 모든 신호를 거부합니다.
 - **거부된 종료 시도 기록(Linux)** — 일반 사용자의 kill(커널 권한 검사)과 root의 kill(LSM)이 거부되면 기기 관측 `kill-attempt`(조치 차단, 신호 번호, 오류 번호)로 남깁니다.
-- **스크립트 폴더 검사(Windows)** — MCP 코드를 import한 모듈에 둔 스크립트를 놓쳤습니다. python·node·bun·deno가 실행하는 스크립트와 같은 폴더, 그 아래 패키지 폴더의 소스 파일(최대 64개, 약 1MB)도 판정에 넣습니다.
+- **import한 로컬 모듈 검사(Windows)** — MCP 코드를 import한 모듈에 둔 스크립트를 놓쳤습니다. python·node·bun·deno가 실행하는 스크립트가 실제로 import하는 같은 폴더·하위 패키지의 모듈(세 단계, 최대 64개, 약 1MB)을 판정에 넣습니다. 폴더에 함께 있을 뿐인 파일은 읽지 않아, MCP 클라이언트 파일 옆의 일반 스크립트가 종료되지 않습니다.
+- **설치 명령 판별(Windows)** — 명령줄 어디든 `pip install`·`npm install` 같은 문구가 있으면 판정을 건너뛰어, 스크립트 인자 끝에 그 문구를 붙이면 검사를 피했습니다. 실행 프로그램 자체가 패키지 관리자일 때(`python -m pip install`, `node npm-cli.js install`, `uv pip install`·`uv add`)만 건너뜁니다.
+- **하네스·인터프리터 판별(Windows)** — 하네스를 명령줄 첫 단어로 판별해, python이 Codex 경로를 첫 단어로 내세우면 면제됐습니다. Windows가 실제로 시작한 실행 파일로 판별합니다. 이름을 바꾼 python·node·curl·PowerShell은 실행 파일의 버전 정보(원래 파일 이름)로 알아보고, 하네스 경로에 놓인 python·curl·PowerShell은 하네스로 보지 않습니다.
+- **JSON 이스케이프(Windows)** — `tools\/call`·`\u006asonrpc`처럼 이스케이프한 본문은 받는 쪽에서 같은 요청인데 문자열 검사에 걸리지 않았습니다. 이미 읽은 명령줄·파일 내용의 JSON 이스케이프를 풀어 함께 판정합니다(읽는 범위는 그대로).
 - **프로세스 시작 즉시 판정(Windows)** — 0.25초 주기 조회로는 짧게 끝나는 프로세스가 요청을 마쳤습니다. 커널 ETW 프로세스 시작 이벤트(Microsoft-Windows-Kernel-Process, 10ms 단위 전달)를 받아 직원 계정의 인터프리터를 바로 일시정지하고 판정한 뒤 종료하거나 재개합니다. 주기 조회는 그대로 남습니다.
 - **curl·wget 본문 파일(Windows)** — 명령줄 앞 8개 인자만 파일로 읽어, 뒤쪽 `--data-binary @파일`·`-d@파일`·`--post-file=`을 놓쳤습니다.
 - **전송 방식 표기(Windows)** — `Accept: text/event-stream`만으로 Streamable HTTP 요청을 SSE로 표기하던 것을 고쳤습니다.
