@@ -81,6 +81,36 @@ async def admin_pool() -> AsyncConnectionPool:
     return _admin_pool
 
 
+async def reachable(seconds: float) -> bool:
+    """Whether the database answers a fresh connection, outside the pools."""
+    try:
+        async with await asyncio.wait_for(
+                psycopg.AsyncConnection.connect(DATABASE_URL, connect_timeout=max(1, int(seconds))), seconds) as connection:
+            await (await connection.execute("SELECT 1")).fetchone()
+        return True
+    except Exception:
+        return False
+
+
+async def reconnect() -> None:
+    """Replace both pools. After an outage a pool's own reconnection backs off for minutes (psycopg_pool doubles the
+    wait up to reconnect_timeout), so the gateway kept refusing for a minute and more after the database was back.
+    Requests holding an old connection finish on it; the old pools close in the background."""
+    global _pool, _admin_pool
+    async with _pool_lock:
+        old, _pool = _pool, None
+    async with _admin_pool_lock:
+        old_admin, _admin_pool = _admin_pool, None
+    for stale in (old, old_admin):
+        if stale is not None:
+            task = asyncio.create_task(stale.close(timeout=30))
+            _closing.add(task)
+            task.add_done_callback(_closing.discard)
+
+
+_closing: set = set()
+
+
 async def close() -> None:
     """Called from each app's lifespan so shutdown does not leak the pool's workers."""
     global _pool, _admin_pool

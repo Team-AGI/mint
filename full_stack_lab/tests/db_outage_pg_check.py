@@ -33,6 +33,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import psycopg
+import psycopg_pool
 from fastapi import HTTPException
 
 from app import core, db, db_outage, local_jobs, mcp_sessions, pac, registry, upstream
@@ -206,6 +207,18 @@ async def main() -> int:
         CHECKS.ok("a second replay appends nothing", await db_outage.replay() == 0)
         CHECKS.ok("after the first unreachable query, requests go to the snapshot at once", db_outage.down())
         CHECKS.ok("a probe that reaches the database clears it", await db_outage.probe() and not db_outage.down())
+        real_fetch = db.fetch_one
+        stuck = AsyncMock(side_effect=psycopg_pool.PoolTimeout("couldn't get a connection after 10.00 sec"))
+        db_outage.mark_down()
+        with patch.object(db, "fetch_one", stuck), patch.object(db, "reconnect", AsyncMock(
+                side_effect=lambda: setattr(db, "fetch_one", real_fetch))) as fresh:
+            recovered = await db_outage.probe()
+        CHECKS.ok("a database that answers while the pool still backs off gets fresh pools at once",
+                  recovered and fresh.await_count == 1 and not db_outage.down())
+        old_pool = await db.pool()
+        await db.reconnect()
+        CHECKS.ok("reconnect replaces the pool and the next query uses the new one",
+                  (await db.fetch_one("SELECT 1 AS up"))["up"] == 1 and await db.pool() is not old_pool)
 
         await sessions_while_down()
         await pc_runs_while_down(now)

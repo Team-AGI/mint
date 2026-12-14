@@ -740,7 +740,14 @@ async def probe() -> bool:
     try:
         await asyncio.wait_for(db.fetch_one("SELECT 1 AS up"), PROBE_SECONDS)
     except Exception:
-        return False
+        if not await db.reachable(PROBE_SECONDS):
+            return False
+        # The database answers but the pool is still backing off its reconnection: start it afresh.
+        await db.reconnect()
+        try:
+            await asyncio.wait_for(db.fetch_one("SELECT 1 AS up"), PROBE_SECONDS)
+        except Exception:
+            return False
     _down["since"] = 0.0
     return True
 
