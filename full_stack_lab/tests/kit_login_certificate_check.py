@@ -6,6 +6,7 @@ network failures keep their own words. Runs anywhere, no network.
 import importlib.util
 import json
 import ssl
+import tempfile
 import urllib.error
 import sys
 from pathlib import Path
@@ -46,6 +47,18 @@ def main():
     ok("another TLS failure keeps the general sentence", text == "로그인: 게이트웨이 인증서 확인 필요", reason=text)
     text, _ = reason(kit, ConnectionRefusedError(111, "refused"))
     ok("a refused connection stays a network sentence", "연결 실패" in text, reason=text)
+    with tempfile.TemporaryDirectory() as tmp:
+        config = Path(tmp) / "config.json"
+        bundle = {"gateway_url": "https://gateway.example", "tailscale_node_id": "node", "ca_sha256": "a" * 64}
+        ok("first install has no predecessor", kit.previous_install(bundle, [config]) is None)
+        previous = dict(bundle, endpoint_id="old", device_key="fixture")
+        config.write_text(json.dumps(previous), encoding="utf-8")
+        ok("same transport can authenticate continuity", kit.previous_install(bundle, [config]) == previous)
+        for field in bundle:
+            ok("different transport never receives old credentials: " + field,
+               kit.previous_install(dict(bundle, **{field: "different"}), [config]) is None)
+        config.write_text("[]", encoding="utf-8")
+        ok("malformed predecessor does not authenticate", kit.previous_install(bundle, [config]) is None)
     return 0 if all(RESULTS) else 1
 
 

@@ -705,10 +705,17 @@ def enroll(bundle, username, uid, mode="isolated", platform="linux"):
         bundle = access.login(bundle, request, kit_screen.login_inputs)
     bundle = dict(bundle, device_key=secrets.token_urlsafe(32))
     machine = machine_id() if platform == "linux" else None
-    enrolled = preparation_request(bundle, "/oauth/device-enroll", {"enrollment_token": bundle["enrollment_token"],
-        "device_key": bundle["device_key"], "hostname": socket.gethostname(), "local_username": username,
-        "local_uid": uid, "mode": mode, "platform": platform, **({"machine_id": machine} if machine else {}),
-        **({"linux_python": python} if python and python != "/usr/bin/python3" else {})}, credential=False)
+    access = load_module("kit_access", Path(__file__).with_name("kit_access.py"))
+    previous = access.previous_install(bundle, [STATE / username / "config.json"])
+    try:
+        enrolled = preparation_request(previous or bundle, "/oauth/device-enroll", {"enrollment_token": bundle["enrollment_token"],
+            "device_key": bundle["device_key"], "hostname": socket.gethostname(), "local_username": username,
+            "local_uid": uid, "mode": mode, "platform": platform, **({"machine_id": machine} if machine else {}),
+            **({"linux_python": python} if python and python != "/usr/bin/python3" else {})}, credential=previous is not None)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403, 409, 410):
+            raise access.LoginError(access.reject_reason(exc) or "등록 자격 확인 필요 · 새 키트로 다시 시도") from None
+        raise
     config = {k: bundle[k] for k in ("gateway_url", "tailscale_node_id", "device_key")}
     config.update({k: bundle[k] for k in ("ca_certificate", "ca_sha256", "manifest_pubkey", "local_engine") if k in bundle})
     config["endpoint_id"] = enrolled["endpoint_id"]

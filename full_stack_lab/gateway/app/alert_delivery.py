@@ -34,6 +34,9 @@ KINDS = {
                                 "콘솔 → 엔드포인트 → 미등록 MCP에서 항목을 확인하고, 사용 대상이 아니면 해당 PC 사용자에게 설정 제거를 요청하십시오.", "#/endpoints?t=shadow"),
     "endpoint-quarantined": ("엔드포인트 격리", "high",
                              "콘솔 → 엔드포인트 → 기기에서 격리 사유를 확인하고, 원인을 해소한 뒤 복구하십시오.", "#/endpoints?t=devices"),
+    "endpoint-registration": ("장치 등록 요청", "medium", "자산 목록과 소유자를 대조한 뒤 활성화하세요.", "#/endpoints?t=devices"),
+    "endpoint-registration-conflict": ("장치 등록 충돌", "high", "기존 장치는 유지했습니다. 자산과 소유자를 확인하세요.", "#/endpoints?t=devices"),
+    "endpoint-replaced": ("장치 교체", "medium", "기존 장치 인증과 교체 이력을 확인하세요.", "#/endpoints?t=devices"),
     "endpoint-report-lost": ("엔드포인트 보고 중단", "high",
                              "콘솔 → 엔드포인트 → 기기에서 마지막 보고 시각을 확인하고 해당 PC의 사용자에게 설치 키트 서비스가 실행 중인지 확인을 요청하십시오. "
                              "PC가 정상 보고를 다시 시작하거나 등록이 해제되면 경보가 해소됩니다. "

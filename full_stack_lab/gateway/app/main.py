@@ -2139,7 +2139,8 @@ class ListenerReport(StrictModel):
 
 
 class EndpointSettingsUpdate(StrictModel):
-    auto_activate: bool
+    auto_activate: bool = False
+    simple_allowed: bool | None = None
 
 
 class ScanPolicyUpdate(StrictModel):
@@ -2466,7 +2467,11 @@ async def endpoint_settings_read(user: dict = Depends(admin_caller)) -> dict:
 
 @app.put("/api/endpoint/settings")
 async def endpoint_settings_update(request: EndpointSettingsUpdate, user: dict = Depends(admin_caller)) -> dict:
-    return await endpoint_plane.set_endpoint_settings(user["principal"], request.auto_activate)
+    try:
+        return await endpoint_plane.set_endpoint_settings(user["principal"], request.auto_activate,
+                                                          simple_allowed=request.simple_allowed)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.post("/api/endpoint/inventory")

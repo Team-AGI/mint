@@ -60,6 +60,26 @@ def attempt(bundle, request, address, username, password):
     return {**config, **{k: grant[k] for k in ("enrollment_token", "expires_at") if k in grant}}
 
 
+def previous_install(bundle, paths):
+    """Use the installed credential only with its own pinned gateway transport.
+    The replacement key stays in the new enrollment body. No old secret enters
+    the new kit, the response, command-line arguments or diagnostics.
+    """
+    for path in paths:
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(old, dict) or not old.get("device_key") or not old.get("endpoint_id"):
+            continue
+        if not old.get("gateway_url") or not old.get("tailscale_node_id"):
+            continue
+        if all(old.get(k) == bundle.get(k) for k in
+               ("gateway_url", "tailscale_node_id", "ca_sha256", "ca_certificate")):
+            return old
+    return None
+
+
 def login(bundle, request, inputs, attempts=3):
     """Asks again after a mistake the employee can fix (password, address, network); a refused account or a
     throttled address ends it. The prompt gets the last reason so it can show it."""

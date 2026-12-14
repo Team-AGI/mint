@@ -384,7 +384,7 @@ async def me(authorization: str | None = Header(default=None)):
     return {**console_user(user), "principal": user["principal"], "solo_approval": review.solo_operator(user), "synthetic": not field,
             "managed_required": user["managed_required"],
             "managed_devices": await db.fetch_all(
-                "SELECT endpoint_id,hostname,managed_state,status,heartbeat_at,last_seen_at FROM endpoint_agents WHERE owner_token=%s AND device_epoch IS NOT NULL",
+                "SELECT endpoint_id,hostname,managed_state,status,heartbeat_at,last_seen_at,detail->>'mode' AS mode,platform FROM endpoint_agents WHERE owner_token=%s AND device_epoch IS NOT NULL",
                 (user["principal"],)),
             "git_url": git_url.rstrip("/") + f"/{GITEA_ORG}" if git_url else "", "kit": await pc_kit() if field else None}
 
@@ -425,10 +425,10 @@ async def pc_kit() -> dict | None:
     rows = await db.fetch_all(
         "SELECT id FROM mcp_servers WHERE status IN ('READY','DRIFT') AND COALESCE(lifecycle,'OPERATING')='OPERATING' ORDER BY id")
     servers = ",".join(row["id"] for row in rows)
-    automatic = await db.fetch_one("SELECT auto_activate FROM endpoint_settings WHERE id=1")
+    settings = await db.fetch_one("SELECT simple_allowed FROM endpoint_settings WHERE id=1")
     # The Console selects the first platform.
     return {"url": "/api/pc-kit", "servers": servers, "platforms": ["windows", "macos", "linux"],
-            "auto_activate": bool(automatic["auto_activate"]) if automatic else True}
+            "auto_activate": False, "simple_allowed": bool(settings and settings["simple_allowed"])}
 
 
 def kit_download_hash(ticket: str, platform: str, delivery: str, packaging: str, isolated: bool) -> str:

@@ -151,7 +151,7 @@ async def tunables() -> list[dict]:
                              else "신청자 또는 지정 직원" if principals else "지정 직원 없음"))
     try:
         mode = await core.enforcement_mode()
-        activation = (await endpoint_plane.endpoint_settings()).get("auto_activate", True)
+        activation = (await endpoint_plane.endpoint_settings()).get("auto_activate", False)
     except Exception:  # noqa: BLE001 - a failed lookup blanks these two values only
         mode, activation = None, None
     windows = " · ".join("1회" if w == 0 else f"{w}분" for w in core.APPROVAL_WINDOWS)

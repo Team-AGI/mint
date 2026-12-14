@@ -137,3 +137,45 @@ test("endpoint audit distinguishes observed activity, OS receipt and rejected re
   }
   assert.equal(osEventKind({ kind: "kill-attempt", details: { method: "restart" } }), "감시 재시작");
 });
+
+test("registration uses the server mode and does not restore legacy automatic activation", () => {
+  assert.match(source, /simple_allowed: select.value === "both"/);
+  assert.doesNotMatch(source, /data-act-change="endpoint-auto"|body: \{ auto_activate:/);
+  assert.match(source, /kit.simple_allowed === false \? raw\("checked disabled"\)/);
+  assert.match(source, /typeof data.simple_allowed !== "boolean"/);
+});
+
+test("monitor health separates record loss, enforcement and recovery", () => {
+  const body = source.slice(source.indexOf("function osEventTone("), source.indexOf("const MANAGED_MODE"));
+  const { osEventKind, osEventTone, watchDetails, modeCoverage } = new Function("when", body +
+    "\nreturn {osEventKind, osEventTone, watchDetails, modeCoverage};")((value) => value);
+  const event = { kind: "watch-health", details: { sensor: "windows_watch", state: "degraded",
+    cause: "etw_lost", dropped: 1, dropped_total: 3, enforcement: "unaffected" } };
+  assert.equal(osEventKind(event), "감시 이상");
+  assert.equal(osEventTone(event), "alert");
+  const values = Object.fromEntries(watchDetails(event.details));
+  assert.equal(values["집행 상태"], "집행 영향 없음");
+  assert.equal(values["기동 후 누적 손실"], 3);
+  assert.equal(values["마지막 정상"], "—");
+  event.details.state = "recovered";
+  event.details.dropped = 0;
+  assert.equal(osEventKind(event), "감시 복구");
+  assert.equal(osEventTone(event), "allow");
+  assert.equal(Object.fromEntries(watchDetails(event.details))["구간 손실"], 0);
+  Object.assign(event.details, {sensor_state: "degraded", open_causes: "scan_fallback"});
+  assert.equal(osEventKind(event), "감시 일부 복구");
+  assert.equal(osEventTone(event), "alert");
+  assert.equal(Object.fromEntries(watchDetails(event.details))["다른 미복구 원인"], "주기 검사로 전환");
+  for (const mode of ["simple", "isolated"]) assert.doesNotMatch(translate(modeCoverage(mode)), HANGUL);
+});
+
+test("an isolated-only policy preserves the update route for active standard installations", () => {
+  const fn = source.slice(source.indexOf("function mayUpdateSimple("), source.indexOf("function kitView("));
+  const mayUpdate = new Function(fn + "\nreturn mayUpdateSimple;")();
+  const kit = { simple_allowed: false };
+  const d = { platform: "Windows 11", status: "active", managed_state: "active", mode: "simple" };
+  assert.equal(mayUpdate(kit, "windows", [d]), true);
+  assert.equal(mayUpdate(kit, "linux", [d]), false);
+  assert.equal(mayUpdate(kit, "windows", [{ ...d, status: "revoked" }]), false);
+  assert.equal(mayUpdate(kit, "windows", []), false);
+});
