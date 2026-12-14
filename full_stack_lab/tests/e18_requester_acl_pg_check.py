@@ -7,7 +7,7 @@ import uuid
 from unittest.mock import patch
 
 import httpx
-from app import requester_acl
+from app import db, org_units, requester_acl
 from read_scope_support import Lab, add_person
 from termination_lab_support import Checks, apply_schema, run
 
@@ -33,8 +33,11 @@ async def main() -> int:
             {"read_doc": "r"}, {"read_doc": DOC_SCHEMA})
     lab.add("wiki-open", {"deployment": "provider", "allowed_principals": ["*"], "server_held_credentials": [{"id": "k"}]},
             {"read_doc": "r"}, {"read_doc": DOC_SCHEMA})
-    lab.add("wiki-org", {"deployment": "provider", "allowed_principals": ["emp-a"], "allowed_org_ids": [str(uuid.uuid4())],
-                         "allowed_departments": ["lab-unit"], "server_held_credentials": [{"id": "k"}]},
+    unit = await org_units.create(f"lab-unit-{uuid.uuid4().hex[:6]}", "lab")
+    await org_units.move(["emp-a"], unit["id"], "lab")
+    await db.execute("INSERT INTO server_org_audiences(server_id, org_unit_id) VALUES ('wiki-org', %s::uuid)", (unit["id"],))
+    lab.add("wiki-org", {"deployment": "provider", "allowed_principals": ["emp-a"], "allowed_org_ids": [unit["id"]],
+                         "allowed_departments": [unit["name"]], "server_held_credentials": [{"id": "k"}]},
             {"read_doc": "r"}, {"read_doc": DOC_SCHEMA})
     levels = {("emp-a@lab.test", "mint/payment-service"): "read", ("emp-b@lab.test", "mint/payment-service"): "none",
               ("emp-c@lab.test", "mint/payment-service"): "write", ("emp-a@lab.test", "mint/infra-secrets"): None}
@@ -89,6 +92,17 @@ async def main() -> int:
                       {"doc_id": "d1"}, "확인하지 못해")
         await refused("membership of an approved organisation unit proves no individual permission", "emp-a", "wiki-org", "read_doc",
                       {"doc_id": "d1"}, "확인하지 못해")
+        result, sent = await run_call("emp-b", "wiki-org", "read_doc", {"doc_id": "d1"})
+        CHECKS.ok("a person outside the approved unit is refused at the call check", result["decision"] == "Block"
+                  and result["policy_id"] == "MCP-REGISTRY-003" and sent == 0, policy=result["policy_id"])
+        await org_units.move(["emp-b"], unit["id"], "lab")
+        result, sent = await run_call("emp-b", "wiki-org", "read_doc", {"doc_id": "d1"})
+        CHECKS.ok("after joining the unit the call reaches the document check", result["policy_id"] == "POL-E-18" and sent == 0,
+                  policy=result["policy_id"])
+        await org_units.move(["emp-b"], None, "lab")
+        result, sent = await run_call("emp-b", "wiki-org", "read_doc", {"doc_id": "d1"})
+        CHECKS.ok("leaving the unit is refused on the next call, before any registry refresh",
+                  result["policy_id"] == "MCP-REGISTRY-003" and sent == 0, policy=result["policy_id"])
 
     # The lookup itself, against a double of the Git service's permission endpoint.
     seen: list[str] = []

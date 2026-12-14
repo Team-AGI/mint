@@ -975,6 +975,9 @@ async def register_server(request: dict, actor: str) -> dict:
         doc["usage_relationships"] = [r for r in doc["usage_relationships"] if r["id"] != relationship["id"]] + [relationship]
         doc["history"].append({"type": "registered", "server_id": server_id, "actor": actor,
                                "at": spec["registered_at"], "valid_until": valid_until, "residency": server_location})
+        # The final dispatch check and local runs read the unit audience from the database: written before the
+        # registry names the server, so no call is ever decided without it.
+        await _write_org_audience(server_id, spec.get("allowed_org_ids"))
         registry.save_runtime(doc)
         await registry.sync()
     if intake["intake_kind"] == "repository":
@@ -2929,10 +2932,9 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
                                     AND u.server_id=%s AND u.resumed_at IS NULL) AS server_suspended,
                       EXISTS (SELECT 1 FROM org_server_suspensions o WHERE o.org_unit_id=p.org_unit_id
                                     AND o.server_id=%s AND o.resumed_at IS NULL) AS org_suspended,
-                      (NOT EXISTS (SELECT 1 FROM server_org_audiences g WHERE g.server_id=%s)
-                       OR EXISTS (SELECT 1 FROM server_org_audiences g WHERE g.server_id=%s
-                                    AND g.org_unit_id=p.org_unit_id)) AS org_permitted
-                 FROM principals p WHERE p.token=%s""", (server_id, server_id, server_id, server_id, user_token)))
+                      EXISTS (SELECT 1 FROM server_org_audiences g WHERE g.server_id=%s
+                                    AND g.org_unit_id=p.org_unit_id) AS org_member
+                 FROM principals p WHERE p.token=%s""", (server_id, server_id, server_id, user_token)))
         role = principal["role"] if principal else "unknown"
         for key, value in (("mcp.server", server_id), ("mcp.tool", tool), ("mcp.role", role),
                            ("mcp.data_class", cls.data_class), ("mcp.action", cls.action)):
@@ -2977,8 +2979,9 @@ async def execute_call(payload: dict, approval_granted: bool = False, approval_i
         allowed = registry.allowed_principals(server_id)
         # An approval for organisation units is decided by the person's current unit (database), not by the
         # registry's member list, which follows a move only once it has been refreshed.
-        org_audience = bool((registry.server(server_id) or {}).get("allowed_org_ids"))
-        if org_audience and not principal.get("org_permitted"):
+        org_ids = (registry.server(server_id) or {}).get("allowed_org_ids") or []
+        org_audience = bool(org_ids)
+        if org_audience and not (str(principal.get("org_unit_id") or "") in org_ids and principal.get("org_member")):
             base_event.update(local_verdict("MCP-REGISTRY-003", "Block", "이 서비스는 다른 조직에 승인되었습니다. 소속 조직을 확인하세요."))
             return await _decision_payload(base_event, laps)
         if not org_audience and not registry.permits(allowed, user_token):

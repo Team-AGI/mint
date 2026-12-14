@@ -72,14 +72,16 @@ async def bootstrap_field_accounts() -> None:
     await db.execute("UPDATE principals SET status='disabled' WHERE email LIKE '%@mint.local'")
     # A second approver is a real administrator invited by root; no extra default administrators are created.
     # Earlier installs created admin1~3 (token, login and name all the account name). Those still exactly as created
-    # (password the name) and never used (no recorded action, no call, no session) are removed and signed out.
+    # (password the name) and never used (no recorded action, call, console session or issued token) are removed and signed out.
     unused = await db.fetch_all(
         """SELECT token, user_id FROM principals p
             WHERE token = ANY(%s) AND status <> 'deleted' AND user_id = token AND email = token AND display_name = token
               AND role = 'admin' AND password_hash = crypt(token, password_hash)
               AND NOT EXISTS (SELECT 1 FROM approval_events e WHERE e.actor = p.token OR e.applicant = p.token)
               AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.user_token = p.token)
-              AND NOT EXISTS (SELECT 1 FROM console_sessions c WHERE c.user_id = p.user_id)""",
+              AND NOT EXISTS (SELECT 1 FROM console_sessions c WHERE c.user_id = p.user_id)
+              AND NOT EXISTS (SELECT 1 FROM oauth_issued_tokens t WHERE t.user_id = p.user_id)
+              AND NOT EXISTS (SELECT 1 FROM oauth_refresh_tokens t WHERE t.user_id = p.user_id)""",
         (["admin1", "admin2", "admin3"],))
     for row in unused:
         await db.execute("""UPDATE principals SET status='deleted', status_changed_by='install', status_changed_at=now()
