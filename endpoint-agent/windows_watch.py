@@ -713,6 +713,7 @@ class Watch:
                     found = examine(pid, self.sid, self.decide, self.block)
                     if found:
                         self.record(pid, created, found, table.get(ppid, (0, 0, ""))[2])
+                    self.beat = time.monotonic()  # alive while it makes progress: the first round judges every process
                 self.seen.add((pid, created))
         self.pids, self.full = pids, time.monotonic()
         self.beat = self.full
@@ -778,6 +779,9 @@ class Watch:
         if os.name == "nt" and self.starts is None:
             self.starts = Starts(self.on_start)
             self.starts.start()
+        # The service sends its first heartbeat right after starting this thread. A watch that is running but still in
+        # its first round is alive; reporting it dead then quarantined a healthy PC on every service restart.
+        self.beat = time.monotonic()
         while True:
             try:
                 self.scan()
@@ -871,6 +875,22 @@ def self_check():
     assert judge(f"powershell -NoProfile -EncodedCommand {code}")["transport"] == "llm-api"
     assert judge("powershell -NoProfile -WindowStyle Hidden -File plain.py") is None
     assert judge("node cli.js -p 'use modelcontextprotocol'", harness=lambda c: True) is None
+    # A long first round stays alive while it makes progress (the service heartbeats at once).
+    saved = {name: globals()[name] for name in ("process_ids", "processes", "examine")}
+    probe, during = Watch("S", programs, markers, lambda c: False, lambda e: None, block=False, root=1), []
+
+    def slow(pid, sid, decide, block):
+        if pid == 11:
+            probe.beat = time.monotonic() - 10  # as if judging 10 and 11 had taken ten seconds
+        elif pid == 12:
+            during.append(probe.alive())
+    try:
+        globals().update(process_ids=lambda: {10, 11, 12}, processes=lambda: {10: (1, 5, "a"), 11: (1, 6, "b"), 12: (1, 7, "c")},
+                         examine=slow)
+        probe.scan()
+    finally:
+        globals().update(saved)
+    assert during == [True] and probe.alive()
     table = {10: (1, 100, "pythonw.exe"), 11: (10, 110, "python.exe"), 12: (11, 120, "node.exe"), 13: (10, 90, "python.exe"),
              14: (99, 130, "python.exe")}
     assert descends(11, table, 10) and descends(12, table, 10)
