@@ -618,21 +618,48 @@ def restart_codex_daemons(uid):
                 os.kill(int(entry.name), signal.SIGTERM)
 
 
-def gateway_route(url, socket_path):
-    """The relay adds the device-bound token: it serves the Gateway's MCP routes only. The account's status file (0644)
-    names the Gateway; without it the kernel watch still judges where the relay sends."""
-    user = Path(socket_path).name.removeprefix("mcpgw-").removesuffix(".sock")
+DEFAULT_PORTS = {"https": 443, "http": 80}
+ROUTE_PATH = re.compile(r"/mcp/[A-Za-z0-9][A-Za-z0-9._-]{0,127}/?")
+
+
+def trusted_gateway(user, folder=PROGRAMS, owner=0):
+    """The Gateway the managed service recorded for this account: a root-owned status file nobody else can write.
+    None when there is no such record."""
+    path = Path(folder) / f"status-{user}.json"
     try:
-        gateway = str(json.loads((PROGRAMS / f"status-{user}.json").read_text(encoding="utf-8")).get("gateway") or "")
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            return None
+        gateway = json.loads(path.read_text(encoding="utf-8")).get("gateway")
     except (OSError, ValueError, AttributeError):
-        gateway = ""
-    return not gateway or url.startswith(gateway.rstrip("/") + "/mcp/")
+        return None
+    return gateway if isinstance(gateway, str) and gateway else None
+
+
+def gateway_route(url, gateway):
+    """One of the Gateway's MCP routes: the recorded Gateway's scheme, host and port, a /mcp/<server>/ path, and no
+    credentials, query or fragment."""
+    try:
+        want, got = urlsplit(gateway), urlsplit(url)
+        same_port = (want.port or DEFAULT_PORTS[want.scheme]) == (got.port or DEFAULT_PORTS[got.scheme])
+    except (ValueError, KeyError):
+        return False
+    return (got.scheme == want.scheme and bool(got.hostname) and got.hostname == want.hostname and same_port
+            and want.path in ("", "/") and not (got.username or got.password or got.query or got.fragment)
+            and ROUTE_PATH.fullmatch(got.path) is not None)
 
 
 def bridge(args):
-    if not gateway_route(args.url, args.socket):
+    """The relay adds the device-bound token, so it relays to the recorded Gateway's MCP routes only; with no record
+    of the Gateway it relays nothing."""
+    user = Path(args.socket).name.removeprefix("mcpgw-").removesuffix(".sock")
+    gateway = trusted_gateway(user)
+    if not gateway:
+        print("게이트웨이 주소를 확인하지 못해 중계하지 않습니다. `mint --check`로 연결 상태를 확인하세요.", file=sys.stderr)
+        raise SystemExit(3)
+    if not gateway_route(args.url, gateway):
         print("게이트웨이의 MCP 경로만 중계합니다.", file=sys.stderr)
-        return 2
+        raise SystemExit(2)
     return load_module("mcp_relay", Path(__file__).with_name("mcp_relay.py")).bridge(
         args.url, lambda: broker_header(args.socket), args.ca)
 

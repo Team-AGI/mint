@@ -7,6 +7,7 @@ on a Linux PC with endpoint-agent/kwatch (CHANGELOG, 12-07).
 import ast
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -59,6 +60,29 @@ ok("unit: watches the employee in block mode; only the exact relay scripts and t
                                  "--relay-file /usr/local/lib/mcpgw-enforcement/mcpgw-emp/header-helper",
                                  "--exempt-unit mcpgw-managed-emp.service"))
    and "--exempt-prefix" not in unit)
+
+relay = definitions(AGENT / "managed-linux.py", {"PROGRAMS", "DEFAULT_PORTS", "ROUTE_PATH", "trusted_gateway", "gateway_route"},
+                    {"Path": Path, "json": json, "re": re, "stat": __import__("stat"), "urlsplit": __import__("urllib.parse").parse.urlsplit})
+route, trusted = relay["gateway_route"], relay["trusted_gateway"]
+gw = "https://100.83.175.111:443"
+ok("relay: only the recorded Gateway's MCP routes",
+   route(gw + "/mcp/time-b1a6d765/", gw) and route("https://100.83.175.111/mcp/time-b1a6d765", gw)
+   and not any(route(u, gw) for u in ("http://100.119.255.29:18765/t/x", "https://100.83.175.111:443.evil/mcp/a/",
+                                      "https://evil@100.83.175.111/mcp/a/", "https://100.83.175.111:8443/mcp/a/",
+                                      "http://100.83.175.111:443/mcp/a/", "https://100.83.175.111/mcp/../api/x",
+                                      "https://100.83.175.111/mcp/a/?u=http://x", "https://100.83.175.111/other/a/",
+                                      "https://100.83.175.111/mcp/a/b/c")))
+with TemporaryDirectory() as directory:
+    status = Path(directory) / "status-emp.json"
+    mine = os.getuid() if hasattr(os, "getuid") else 0
+    missing = trusted("emp", Path(directory), owner=mine)
+    status.write_text(json.dumps({"gateway": gw}))
+    status.chmod(0o644)
+    recorded = trusted("emp", Path(directory), owner=mine)
+    status.chmod(0o666)
+    loose = trusted("emp", Path(directory), owner=mine)
+    ok("relay: no recorded Gateway (missing or writable by others) means no relay", missing is None and recorded == gw
+       and (loose is None or not hasattr(os, "getuid")) and trusted("emp", Path(directory), owner=mine + 1) is None)
 
 with TemporaryDirectory() as directory:
     folder = Path(directory)

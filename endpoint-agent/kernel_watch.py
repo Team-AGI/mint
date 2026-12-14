@@ -243,13 +243,16 @@ def gateway_endpoints(url: str, ips: list[str]) -> set[tuple[str, int]]:
 
 
 class Health:
-    """Loss of observations (ring buffer full) and a stalled watcher, as `watch-health` reports: degraded once, at most
-    one update a minute while it lasts, recovered after 30 s without loss. Never a reason to cut traffic."""
+    """Loss of observations (ring buffer full) and a stalled watcher, as `watch-health` reports per cause: degraded
+    once, at most one update a minute while it lasts, recovered after 30 s without loss. Never a reason to cut
+    traffic. `enforcement` is what the cause does to blocking (nothing in observe mode, nothing once recovered);
+    `sensor_state` stays degraded while any other cause is still open. `last_ok_at` is the last check that found no
+    open cause, omitted until there has been one."""
 
-    def __init__(self, report, sensor="kernel_watch"):
-        self.report, self.sensor = report, sensor
+    def __init__(self, report, sensor="kernel_watch", enforce=True):
+        self.report, self.sensor, self.enforce = report, sensor, enforce
         self.total, self.open, self.lock = None, {}, threading.Lock()
-        self.last_ok = self.now()
+        self.last_ok = None
 
     @staticmethod
     def now():
@@ -283,16 +286,23 @@ class Health:
             now = self.now()
             for cause, item in list(self.open.items()):
                 if (now - item["last_loss"]).total_seconds() >= HEALTH_QUIET:
-                    self._send(cause, item, "recovered", now)
                     del self.open[cause]
-                    self.last_ok = now
+                    if not self.open:
+                        self.last_ok = now
+                    self._send(cause, item, "recovered", now)
                 elif item["pending"] and (now - item["sent"]).total_seconds() >= HEALTH_UPDATE:
                     self._send(cause, item, "degraded", now)
+            if not self.open:
+                self.last_ok = now
 
     def _send(self, cause, item, state, now):
+        open_causes = sorted(c for c in self.open if c != cause)
         details = {"sensor": self.sensor, "state": state, "cause": cause, "dropped": item["pending"],
                    "dropped_total": self.total or 0, "since": item["since"].isoformat(), "until": now.isoformat(),
-                   "enforcement": "degraded"}
+                   "enforcement": "degraded" if state == "degraded" and self.enforce else "unaffected",
+                   "sensor_state": "degraded" if state == "degraded" or open_causes else "ok"}
+        if open_causes:
+            details["open_causes"] = open_causes
         if self.last_ok:
             details["last_ok_at"] = self.last_ok.isoformat()
         item["pending"], item["sent"] = 0, now
@@ -410,7 +420,7 @@ class Watch:
         self.attached: set[str] = set()
         self.send_guard = False
         self.endpoints: set[tuple[str, int]] = set()
-        self.health = Health(report)
+        self.health = Health(report, enforce=args.mode == "block")
         self.relay_set = set(getattr(args, "relay_file", [])) | set(relay_files(getattr(args, "exempt_prefix", [])))
         self.relays: set[int] = set()
 
@@ -709,6 +719,18 @@ def load_module(name: str, path: Path):
     return module
 
 
+def kind_unsupported(body: bytes) -> bool:
+    """A 422 whose every validation error is the event kind refusing "watch-health" (a Gateway older than the kind).
+    Any other validation error is not this, and the records stay queued."""
+    try:
+        errors = json.loads(body).get("detail")
+    except (ValueError, AttributeError):
+        return False
+    return bool(errors) and isinstance(errors, list) and all(
+        isinstance(e, dict) and isinstance(e.get("loc"), list) and e["loc"][-1:] == ["kind"]
+        and e.get("type") in ("literal_error", "enum") and e.get("input") == "watch-health" for e in errors)
+
+
 class Reporter:
     """os-events로 보낸다(기기 관측). 게이트웨이가 안 되면 오프라인 버퍼에 쌓았다가 보낸다."""
 
@@ -759,8 +781,7 @@ class Reporter:
         try:
             return self.agent.call("POST", "/api/endpoint/os-events", {"endpoint_id": self.agent.endpoint_id(), "events": events})
         except urllib.error.HTTPError as exc:
-            body = exc.read(4096) if exc.code == 422 else b""
-            if exc.code == 422 and b"watch-health" in body:
+            if exc.code == 422 and kind_unsupported(exc.read(65536)):
                 self.unsupported += len(events)
                 print(json.dumps({"kernel_watch": "health_unsupported", "count": self.unsupported}), flush=True)
                 return {"received": len(events)}
@@ -790,7 +811,7 @@ def self_check():
     assert gateway_endpoints("https://100.83.175.111:443", []) == {("100.83.175.111", 443)}
     assert gateway_endpoints("https://10.0.0.5", ["fd00::5"]) == {("10.0.0.5", 443), ("fd00::5", 443)}
     assert gateway_endpoints("http://10.0.0.5:8080", []) == {("10.0.0.5", 8080)}
-    # watch-health: one degraded report, no repeat within a minute, recovered after 30 s quiet.
+    # watch-health: one degraded report, no repeat within a minute, recovered after 30 s quiet; enforcement per cause.
     sent, clock = [], [datetime(2026, 12, 14, tzinfo=timezone.utc)]
 
     class Clocked(Health):
@@ -798,22 +819,37 @@ def self_check():
         def now():
             return clock[0]
     health = Clocked(lambda details, event, kind, observed_at: sent.append((kind, details, observed_at)))
+    health.tick()  # a check with nothing open: the last normal observation
     health.dropped(0)
     health.dropped(5)
     clock[0] += timedelta(seconds=10)
     health.dropped(9)
     assert [d["state"] for _, d, _ in sent] == ["degraded"] and sent[0][1]["dropped"] == 5
     assert sent[0][0] == "watch-health" and sent[0][1]["enforcement"] == "degraded" and sent[0][1]["cause"] == "ringbuf_drop"
+    assert sent[0][1]["last_ok_at"] == "2026-12-14T00:00:00+00:00" and sent[0][1]["sensor_state"] == "degraded"
     clock[0] += timedelta(seconds=30)
-    health.dropped(12)  # still losing at 40 s: counted, not yet reported
+    health.stalled()  # a second cause opens while the first lasts
+    health.dropped(12)
     clock[0] += timedelta(seconds=21)
     health.tick()  # 61 s after the first report, the 7 lost since are reported
+    assert [(d["cause"], d["state"]) for _, d, _ in sent] == [("ringbuf_drop", "degraded"), ("watcher_stall", "degraded"),
+                                                            ("ringbuf_drop", "degraded")], sent
+    assert sent[2][1]["dropped"] == 7 and sent[2][1]["dropped_total"] == 12 and sent[1][1]["open_causes"] == ["ringbuf_drop"]
     clock[0] += timedelta(seconds=34)
-    health.tick()  # 30 s without loss
-    assert [d["state"] for _, d, _ in sent] == ["degraded", "degraded", "recovered"], sent
-    assert sent[1][1]["dropped"] == 7 and sent[1][1]["dropped_total"] == 12 and sent[2][1]["dropped"] == 0
-    assert sent[2][1]["since"] == sent[0][1]["since"] and sent[2][2].isoformat() == sent[2][1]["until"]
-    assert sent[0][1]["last_ok_at"] == "2026-12-14T00:00:00+00:00"
+    health.tick()  # 30 s without either: both recover; the first one out still reports the other as open
+    states = [(d["cause"], d["state"], d["sensor_state"], d["enforcement"]) for _, d, _ in sent[3:]]
+    assert states == [("ringbuf_drop", "recovered", "degraded", "unaffected"), ("watcher_stall", "recovered", "ok", "unaffected")], states
+    assert sent[3][1]["open_causes"] == ["watcher_stall"] and sent[3][1]["since"] == sent[0][1]["since"]
+    assert sent[4][1]["last_ok_at"] == sent[4][1]["until"] and sent[4][2].isoformat() == sent[4][1]["until"]
+    quiet = []
+    Clocked(lambda details, event, kind, observed_at: quiet.append(details), enforce=False).dropped(3)
+    assert quiet[0]["enforcement"] == "unaffected" and "last_ok_at" not in quiet[0]  # observe mode; nothing known yet
+    # Only a 422 that refuses the kind itself sets health records aside.
+    refused = {"detail": [{"type": "literal_error", "loc": ["body", "events", 0, "kind"], "input": "watch-health"}]}
+    assert kind_unsupported(json.dumps(refused).encode())
+    other = {"detail": refused["detail"] + [{"type": "missing", "loc": ["body", "events", 0, "event_id"], "input": {}}]}
+    assert not kind_unsupported(json.dumps(other).encode()) and not kind_unsupported(b"watch-health")
+    assert not kind_unsupported(json.dumps({"detail": "watch-health invalid"}).encode())
     init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"clientInfo": {"name": "editor"}, "capabilities": {}}}
     assert classify(K_WRITE, F_PIPE, json.dumps(init).encode(), "", {}) is None
