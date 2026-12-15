@@ -37,10 +37,12 @@ async def local_approval(client, post, row, found):
     # Use a pinned, already-scanned source and model only the external publication and PC transport.
     rid = row["id"]
     tools = found["tools"]
+    renamed = row["display_name"] == "renamed"
+    scanned = [dict(t, name="previous_name") if renamed and t["name"] == "save" else t for t in tools]
     await db.execute(
         """UPDATE mcp_intake_requests SET status='VALIDATED',commit_sha=%s,validated_at=now(),source_ref='lab@1',
                   evidence=evidence || %s, provenance=%s WHERE id=%s""",
-        ("c" * 40, Jsonb({"source_tools": tools}), Jsonb({"artifact": {"sha256": "1" * 64}}), rid))
+        ("c" * 40, Jsonb({"source_tools": scanned}), Jsonb({"artifact": {"sha256": "1" * 64}}), rid))
     grant = {"manifest": {"approval": {"generation": 1}}, "observer_device": "pc1",
              "manifest_sha256": "2" * 64, "signature": "test"}
     with ExitStack() as stack:
@@ -61,13 +63,27 @@ async def local_approval(client, post, row, found):
         path = f"/{rid}/source-approve"
         scope = {"audience": "departments", "audience_org_ids": [row["requested_org"]["id"]]}
         await post(dict(scope, blocked_tools=["unknown"]), path, 422)
-        await post(dict(scope, blocked_tools=["save"]), path)
+        requested = ["previous_name" if renamed else "save"]
+        await post(dict(scope, blocked_tools=requested), path)
         async def inventory():
             return [r for r in (await client.get("/api/mcp-catalog/unregistered")).json()["servers"] if r["id"] == rid]
         items = await inventory()
-        assert len(items) == 1 and items[0]["connecting"] and items[0]["blocked_tools"] == ["save"]
+        assert len(items) == 1 and items[0]["connecting"] and items[0]["blocked_tools"] == requested
         assert items[0]["departments"] == ["Lab"]
+        # A dynamic public name may differ from the static tool. No running registration
+        # until the administrator maps the block; preserve the original approval and audience.
         await core.provision_managed_sources()
+        if renamed:
+            assert (await inventory())[0]["connection_error"]
+            fix = f"/{rid}/pending-blocks"
+            updated = {"observed_tools": ["lookup", "save"], "blocked_tools": ["save"]}
+            with patch.object(console, "current_identity", AsyncMock(return_value=PERSON)):
+                await post(updated, fix, 403)
+            await post(dict(updated, observed_tools=["lookup"]), fix, 409)
+            await post(dict(updated, blocked_tools=["absent"]), fix, 422)
+            await post(updated, fix)
+            await post(updated, fix, 409)
+            await core.provision_managed_sources()
         linked = await db.fetch_one("SELECT registered_server_id,evidence->>'managed_source_error' AS error"
                                     " FROM mcp_intake_requests WHERE id=%s", (rid,))
         sid = linked["registered_server_id"]
@@ -194,6 +210,10 @@ async def check():
                 local = await post({"repository_url": "https://github.com/lab/local", "purpose": REQUEST["purpose"],
                                     "requested_org_id": units["Lab"]})
             await local_approval(client, post, local["request"], found)
+            with patch.object(console, "current_identity", AsyncMock(return_value=PERSON)):
+                renamed = await post({"repository_url": "https://github.com/lab/renamed", "purpose": REQUEST["purpose"],
+                                      "requested_org_id": units["Lab"]})
+            await local_approval(client, post, renamed["request"], found)
     print("Remote and local intake, audience, inventory, blocks and catalogs passed.")
     return 0
 

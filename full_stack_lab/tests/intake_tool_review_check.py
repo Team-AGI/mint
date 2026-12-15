@@ -26,6 +26,18 @@ from mcp.server.fastmcp import FastMCP, Context
 from mcp.types import Tool, ToolAnnotations
 mcp = FastMCP("demo")
 
+class PublicNames(str, Enum):
+    SEARCH = "search_public"
+    LOOKUP = "lookup_public"
+
+@mcp.tool(name=PublicNames.SEARCH.value)
+def search(q: str): pass
+
+@mcp.tool(name=dynamic_name())
+def internal_name(): pass
+
+aliases = [Tool(name=PublicNames.LOOKUP.value)]
+
 @mcp.tool()
 def read_note(path: str, ctx: Context) -> str:
     """Read a note file."""
@@ -60,6 +72,8 @@ def extractor_checks() -> dict:
     args = lambda name: set(tools[name]["input_schema"]["properties"])
     review = {t["name"]: t for t in ip.tools_review(list(tools.values()), static=True)["tools"]}
     return {
+        "declared enum values instead of implementation names": {"search_public", "lookup_public"} <= set(tools)
+            and not {"search", "internal_name"} & set(tools),
         "python decorated tool, context argument left out": args("read_note") == {"path"} and tools["read_note"]["description"] == "Read a note file.",
         "python tool name and annotations from the decorator": tools["drop_table"]["annotations"] == {"destructiveHint": True},
         "python Tool(...) with a literal schema": args("run_shell") == {"command"},
@@ -67,7 +81,7 @@ def extractor_checks() -> dict:
         "ts registerTool inputSchema and hints": args("delete_page") == {"page_id"} and tools["delete_page"]["annotations"] == {"destructiveHint": True},
         "ts tools list object": args("list_pages") == {"space"} and tools["list_pages"]["annotations"] == {"readOnlyHint": True},
         "test folders are skipped": "not_a_server_tool" not in tools,
-        "requested sub-folder only, never outside the checkout": len(sub) == 6 and outside == [],
+        "requested sub-folder only, never outside the checkout": len(sub) == 8 and outside == [],
         "source tools are judged the same way": review["run_shell"]["risk"] == "high" and review["drop_table"]["risk"] == "high"
             and review["send_mail"]["risk"] == "high" and review["list_pages"]["risk"] == "low",
         "a request without live tools uses the source tools": (ip.request_tools_review({"source_tools": list(tools.values())}) or {}).get("static") is True

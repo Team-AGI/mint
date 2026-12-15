@@ -223,6 +223,7 @@ const REVIEW_KIND = {
   "policy-editor-rollback": "이전 정책으로 복구", "policy-editor-restore": "배포 정책으로 복구",
   "user-consent": "사용자 동의", "self-confirm": "본인 확인", "self-confirm-use": "본인 확인 사용", "self-confirm-mismatch": "본인 확인 불일치", "intake-approve": "운영자 승인", "intake-source-approve": "소스 승인", "contract-review": "계약 검토", "risk-accept": "위험 수용",
   "risk-lapse": "위험 수용 만료", "intake-reject": "거부", "intake-hold": "보류", "provenance-mismatch": "보류",
+  "intake-tool-blocks": "등록 전 차단 도구 변경",
   "server-register": "게이트웨이 등록", "tool-scope-review": "범위 심사", "tool-block": "도구 차단", "tool-unblock": "도구 차단 해제", "tool-confirm-on": "본인 확인 켜기", "tool-confirm-off": "본인 확인 끄기", "tool-window-volume": "시간창 한도 변경", "residency-review": "처리 위치 검토", "intake-cosign": "1차 승인", "risk-input": "영향평가 입력", "intake-preapproval": "사전 승인", "provisional-settings": "선허용 설정",
   "tool-sunset": "자동 비활성", "tool-sunset-extension": "이용 기간 연장", "tool-sunset-review": "도구 재심사",
   "tool-sunset-check": "이용 상태 확인", "policy-exception": "시한부 예외", "server-extend": "사용 기한 연장", "tool-approval-extension": "승인 기간 연장",
@@ -3216,6 +3217,16 @@ function intakeProposalView(out) {
       ])}</fieldset>` : ""}
     </details></div>`;
 }
+function pendingBlockForm(r) {
+  const mismatch = r.evidence?.source_block_mismatch;
+  if (!mismatch) return "";
+  const blocked = (r.evidence.source_block_override || r.evidence.source_approval).blocked_tools;
+  return panel("차단 도구 이름 불일치", html`<form class="stack" data-form="pendingBlocks" data-id="${r.id}">
+    ${kv([["PC에 없는 도구", mismatch.missing.join(", ")]])}
+    <fieldset><legend>PC 도구 차단</legend><div class="check-list">${mismatch.tools.map((name) =>
+      html`<label class="check"><input type="checkbox" name="blocked_tools" value="${name}" ${blocked.includes(name) ? raw("checked") : ""} />${name}</label>`)}</div></fieldset>
+    <div><button type="submit" class="btn primary">차단 목록 저장 · 연결 재개</button></div></form>`);
+}
 function approvalAudience(r, fallback) {
   return r.requested_org ? audienceFields("departments", [r.requested_org.id]) : audienceFields(fallback);
 }
@@ -3316,7 +3327,7 @@ async function intakeDetail(id, tab) {
   const editable = sourceChoice || (out && !out.pending && !out.proposal.blockers.length);
   const review = out?.request.tool_review || r.tool_review;
   const currentBlocks = registered ? registered.blocked_tools
-    : (out?.pending?.scope || evidence.one_click_scope || evidence.source_approval)?.blocked_tools;
+    : (out?.pending?.scope || evidence.one_click_scope || evidence.source_block_override || evidence.source_approval)?.blocked_tools;
   const controls = editable ? { form: sourceChoice ? "source-approve" : "intake-approve",
     has: (name) => sourceChoice || Object.hasOwn(out.proposal.tools, name) } : null;
   const summary = kv([["신청자", r.submitter_name || r.submitted_by], ["신청 범위", r.requested_org ? r.requested_org.name + " 한정" : "조직 제한 없음"], ["사용 목적", r.purpose],
@@ -3325,14 +3336,14 @@ async function intakeDetail(id, tab) {
     ["공급자 평판", grade(evidence.supplier_reputation?.grade, SUPPLIER_GRADE)],
     ["패키지 평판", remote ? "해당 없음" : grade(evidence.reputation_summary?.grade, REPUTATION_GRADE)]]);
   const view = tabGroups([[
-    { key: "summary", label: "요약", body: html`<div class="stack">${choices}<div class="row-actions"><button class="btn sm" type="button" data-act="intake-reputation">선허용·평판 기준</button>
+    { key: "summary", label: "요약", body: html`<div class="stack">${choices}${pendingBlockForm(r)}<div class="row-actions"><button class="btn sm" type="button" data-act="intake-reputation">선허용·평판 기준</button>
       ${report.criteria ? chip("outline", report.criteria.provisional_enabled ? "선허용 사용" : "선허용 끔") : ""}</div>${panel("도구", toolReviewView(review, controls), { flush: true,
       end: editable && review?.tools.length ? html`<span class="small" data-block-count>차단 0개</span>`
         : currentBlocks?.length ? chip("block", "차단 · " + currentBlocks.join(", ")) : "",
       sub: [toolReviewLine(review), review?.static ? "소스에서 읽은 도구" : ""].filter(Boolean).join(" · ") })}${intakeCard ? html`<a class="intake-card-line" href="#/intake/${encodeURIComponent(id)}?t=policies">${chip(...CARD_LEVEL[intakeCard.level])}<span>${`도입 점검 ${intakeCard.total}개 · 충족 ${intakeCard.counts.pass} · 확인 필요 ${intakeCard.counts.watch} · 미충족 ${intakeCard.counts.fail}`}</span><b>${intakeCard.score ?? "—"}점</b></a>` : ""}${r.provisional?.open ? panel("선허용", html`<p>${r.provisional.kind === "source" ? "정식 승인하면 기한이 90일로 바뀌고, 승인 취소하면 바로 닫힙니다."
         : "정식 승인하면 사용 대상과 기한을 새로 정하고, 회수하면 바로 닫힙니다."}</p>
       ${kv([r.provisional.kind === "source" ? ["열린 범위", "소스 승인(신청자)"] : ["먼저 열린 도구", r.provisional.tools.join(", ")], ...(r.provisional.deferred?.length ? [["정식 승인 뒤 열리는 도구", r.provisional.deferred.join(", ")]] : []),
-        ["열린 근거", r.provisional.basis === "preapproval" ? "사전 승인 목록" : r.provisional.kind === "source" ? "High 이상 발견 없음 · 패키지 평판 높음" : "공급자 평판 높음 · 도구 설명 검사 통과"], ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? panel("신청 정보", intakeProposalView(out)) : ""}${previewError ? html`<div class="note warn" role="alert">${previewError}</div>` : ""}${evidence.managed_source_pending ? panel("PC 연결", evidence.managed_source_error ? html`<div class="note warn">PC에 연결하지 못했습니다: ${evidence.managed_source_error}</div>` : html`<p>PC에 등록하는 중</p>`) : ""}
+        ["열린 근거", r.provisional.basis === "preapproval" ? "사전 승인 목록" : r.provisional.kind === "source" ? "High 이상 발견 없음 · 패키지 평판 높음" : "공급자 평판 높음 · 도구 설명 검사 통과"], ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? panel("신청 정보", intakeProposalView(out)) : ""}${previewError ? html`<div class="note warn" role="alert">${previewError}</div>` : ""}${evidence.managed_source_pending && !evidence.source_block_mismatch ? panel("PC 연결", evidence.managed_source_error ? html`<div class="note warn">PC에 연결하지 못했습니다: ${evidence.managed_source_error}</div>` : html`<p>PC에 등록하는 중</p>`) : ""}
     ${reviewable && sourceRelease && r.status === "VALIDATED" && !sourceApproved && !sourceRunnable(r) ? html`<div class="note warn">실행 진입 파일을 찾지 못해 MCP 서버로 등록되지 않습니다. 승인하면 신청자가 소스를 내려받을 수만 있습니다.</div>` : ""}
     ${downloadable ? panel("소스 받기", html`${evidence.managed_source ? "" : html`<p>실행 진입 파일을 찾지 못해 MCP 서버로 등록하지 않았습니다.</p>`}<p>신청자는 CLIMINT의 <code>mint sources</code>에서 받을 수 있습니다.</p>`) : ""}
     ${by.summary?.body || (out ? "" : by.contract.body)}</div>` },
@@ -5969,6 +5980,13 @@ const FORMS = {
     if (location.hash === hash) route(); else location.hash = hash;
   },
 
+  async pendingBlocks(form) {
+    const boxes = [...form.querySelectorAll('[name="blocked_tools"]')];
+    await api(`/api/mcp-requests/${form.dataset.id}/pending-blocks`, { method: "POST",
+      body: { blocked_tools: new FormData(form).getAll("blocked_tools"), observed_tools: boxes.map((box) => box.value) } });
+    toast("차단 목록을 저장했습니다.");
+    reload();
+  },
   async intake(form) {
     if (form.dataset.submitting === "true") return;
     const fd = new FormData(form);

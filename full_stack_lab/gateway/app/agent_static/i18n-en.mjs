@@ -1,4 +1,11 @@
 export const EN = {
+  "차단 도구 이름 불일치": "Blocked tool names do not match",
+  "등록 전 차단 도구 변경": "Adjust blocked tools before registration",
+  "PC에 없는 도구": "Tools missing on the PC",
+  "PC 도구 차단": "Block PC tools",
+  "차단 목록 저장 · 연결 재개": "Save blocks and resume connection",
+  "차단 목록을 저장했습니다.": "Saved blocked tools.",
+  "등록 전 서버 없음": "No servers awaiting registration",
   "정책 엔진 장애 중 승인분 저하 판정": "Fallback for approved calls during a policy engine outage",
   "데이터베이스 장애 중 승인분 저하 판정": "Fallback for approved calls during a database outage",
   "조직별 MCP 서버 이용 중지": "Suspend MCP access by organization",

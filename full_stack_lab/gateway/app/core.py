@@ -977,7 +977,9 @@ async def register_server(request: dict, actor: str) -> dict:
         # Seed the same controls used by the post-approval editor before publishing the first catalog.
         # Replaying a completed registration must not undo an administrator's later unblock.
         grant = evidence.get("one_click_scope") or evidence.get("source_approval") or {}
-        blocks = set(grant.get("blocked_tools") or [])
+        blocks = set((evidence.get("source_block_override") or grant).get("blocked_tools") or [])
+        if blocks - set(spec["tools"]):
+            raise ValueError("차단할 도구가 실제 도구 목록과 다릅니다. 도입 심사에서 차단 대상을 확인하세요.")
         if blocks:
             spec["block_grant"] = grant.get("valid_until") or grant.get("at")
         if previous := doc["servers"].get(server_id):
@@ -1773,11 +1775,11 @@ async def apply_risk_grace(now: datetime | None = None) -> list[dict]:
 
 
 async def provision_managed_sources() -> None:
-    """도입 승인 한 번으로 PC 실행을 등록한다. 신청자 PC에서 관찰한 도구는 모두 허용하고(기본 통과),
-    제한은 관리자가 등록 뒤에 도구·직원·서버 단위로 건다."""
+    """도입 승인 한 번으로 PC 실행을 등록한다. 승인 때 지정한 도구만 처음부터 차단한다."""
     rows = await db.fetch_all(
         """SELECT * FROM mcp_intake_requests WHERE status='APPROVED' AND registered_server_id IS NULL
-           AND intake_kind='repository' AND evidence->>'managed_source_pending'='true' ORDER BY reviewed_at""")
+           AND intake_kind='repository' AND evidence->>'managed_source_pending'='true'
+           AND NOT (evidence ? 'source_block_mismatch') ORDER BY reviewed_at""")
     for row in rows:
         evidence = row["evidence"]
         try:
@@ -1797,6 +1799,18 @@ async def provision_managed_sources() -> None:
             tools = found["tools"]
             if not tools:
                 raise ValueError("신청자 PC에서 도구 목록을 받지 못했습니다.")
+            # A source scanner may see different names from the running MCP. Never turn a
+            # requested block into a silent allow. Keep this grant and let the operator remap it.
+            names = {tool["name"] for tool in tools}
+            missing = set((evidence.get("source_block_override") or grant).get("blocked_tools") or []) - names
+            if missing:
+                mismatch = {"missing": sorted(missing), "tools": sorted(names)}
+                await db.execute(
+                    """UPDATE mcp_intake_requests SET evidence=evidence || %s, updated_at=now()
+                         WHERE id=%s AND status='APPROVED' AND registered_server_id IS NULL AND evidence=%s""",
+                    (Jsonb({"source_block_mismatch": mismatch, "managed_source_error": "차단 도구 이름 불일치"}),
+                     row["id"], Jsonb(evidence)))
+                continue
             # 영향평가는 실제 도구로 다시 매긴다. 승인자는 그대로이고, 단독 운영의 root 승인은 등급과 관계없이 유효하다.
             stated = (row.get("risk_input") or {}).get("data_class") or evidence["managed_risk_input"]["data_class"]
             risk_input = {**intake_proposal.risk_input(row, tools), "data_class": stated}
@@ -1818,7 +1832,6 @@ async def provision_managed_sources() -> None:
                     (Jsonb(risk_input), Jsonb(current), row["id"], Jsonb(evidence))):
                 continue
             evidence = current
-            names = {tool["name"] for tool in tools}
             purpose = (row["purpose"] or "").strip()
             reviews = intake_proposal.tool_reviews(
                 {**row, "data_class": risk_input["data_class"],

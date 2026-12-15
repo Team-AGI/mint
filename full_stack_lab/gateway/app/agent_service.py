@@ -1630,7 +1630,8 @@ async def unregistered_servers(user: dict = Depends(admin_caller)):
                   evidence ? 'managed_source_pending' AS connecting,
                   evidence->'source_approval'->>'expires_at' AS expires_at,
                   evidence ? 'source_approval' AS source_only,
-                  COALESCE(evidence->'source_approval'->'blocked_tools',
+                  COALESCE(evidence->'source_block_override'->'blocked_tools',
+                           evidence->'source_approval'->'blocked_tools',
                            evidence->'one_click_scope'->'blocked_tools', '[]') AS blocked_tools
              FROM mcp_intake_requests
             WHERE registered_server_id IS NULL AND revision_server_id IS NULL
@@ -3218,6 +3219,34 @@ async def approve_intake_source(request_id: UUID, user: dict = Depends(admin_cal
             raise HTTPException(409, "저장소 검사가 끝난 신청만 승인할 수 있습니다.")
         await publish_source_approval(row, user["principal"], audience=chosen, blocked_tools=blocked)
     return {"message": "승인했습니다. 신청자가 CLIMINT에서 소스를 받을 수 있습니다."}
+
+
+class PendingToolBlocks(StrictModel):
+    blocked_tools: list[str] = Field(max_length=300)
+    observed_tools: list[str]
+
+
+@app.post("/api/mcp-requests/{request_id}/pending-blocks")
+async def change_pending_blocks(request_id: UUID, body: PendingToolBlocks, user: dict = Depends(admin_caller)):
+    row = await db.fetch_one(
+        """SELECT evidence FROM mcp_intake_requests WHERE id=%s AND status='APPROVED' AND registered_server_id IS NULL
+             AND evidence ? 'source_block_mismatch' AND evidence->>'managed_source_pending'='true'""", (request_id,))
+    evidence = row["evidence"] if row else {}
+    names = (evidence.get("source_block_mismatch") or {}).get("tools")
+    if not names or names != body.observed_tools:
+        raise HTTPException(409, "PC 도구 목록이 바뀌었습니다. 다시 열어 확인하세요.")
+    override = {"blocked_tools": approval_blocks(body.blocked_tools, names)}
+    previous = evidence.get("source_block_override") or evidence["source_approval"]
+    changed = await review.transition(
+        """UPDATE mcp_intake_requests SET evidence=(evidence-'source_block_mismatch'-'managed_source_error') || %s,
+                  updated_at=now() WHERE id=%s AND status='APPROVED' AND registered_server_id IS NULL
+                  AND evidence=%s RETURNING id""",
+        (Jsonb({"source_block_override": override}), request_id, Jsonb(evidence)),
+        kind="intake-tool-blocks", outcome="recorded", target_kind="intake", target_id=request_id,
+        actor=user["principal"], scope={"before": previous.get("blocked_tools", []), **override})
+    if not changed:
+        raise HTTPException(409, "신청이 변경되었습니다. 다시 열어 확인하세요.")
+    return override
 
 
 def env_warning(evidence: dict) -> dict:

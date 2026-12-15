@@ -59,14 +59,49 @@ def _annotations(node) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _decorated(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict | None:
+def _names(tree: ast.Module) -> dict[tuple[str, ...], str]:
+    """Read module string constants and enum members without importing the package."""
+    names = {}
+
+    def strings(body, prefix=()):
+        for node in body:
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                continue
+            value = _text(node.value)
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name) and value:
+                    names[(*prefix, target.id)] = value
+
+    strings(tree.body)
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            strings(node.body, (node.name,))
+    return names
+
+
+def _tool_name(node, names) -> str | None:
+    if isinstance(node, ast.Name):
+        return names.get((node.id,))
+    if isinstance(node, ast.Attribute):
+        if node.attr == "value" and isinstance(node.value, ast.Attribute):
+            node = node.value
+        if isinstance(node.value, ast.Name):
+            return names.get((node.value.id, node.attr))
+    return _text(node)
+
+
+def _decorated(fn: ast.FunctionDef | ast.AsyncFunctionDef, names) -> dict | None:
     """@mcp.tool / @server.tool() / @app.tool(name=..., description=..., annotations=...)."""
     for dec in fn.decorator_list:
         target = dec.func if isinstance(dec, ast.Call) else dec
         if not ((isinstance(target, ast.Attribute) and target.attr == "tool") or (isinstance(target, ast.Name) and target.id == "tool")):
             continue
         call = dec if isinstance(dec, ast.Call) else None
-        name = (_text(_kw(call, "name")) if call else None) or (_text(call.args[0]) if call and call.args else None) or fn.name
+        explicit = (_kw(call, "name") or (call.args[0] if call.args else None)) if call else None
+        name = _tool_name(explicit, names) if explicit else fn.name
+        if not name:  # A computed public name need not match the Python function.
+            continue
         description = (_text(_kw(call, "description")) if call else None) or ast.get_docstring(fn) or ""
         args = [a for a in fn.args.args + fn.args.kwonlyargs if a.arg not in CONTEXT_ARGS
                 and not (isinstance(a.annotation, ast.Name) and a.annotation.id == "Context")]
@@ -76,12 +111,12 @@ def _decorated(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict | None:
     return None
 
 
-def _tool_call(call: ast.Call) -> dict | None:
+def _tool_call(call: ast.Call, names) -> dict | None:
     """Tool(name="...", description="...", inputSchema={...}) / types.Tool(...)."""
     target = call.func
     if not ((isinstance(target, ast.Name) and target.id == "Tool") or (isinstance(target, ast.Attribute) and target.attr == "Tool")):
         return None
-    name = _text(_kw(call, "name"))
+    name = _tool_name(_kw(call, "name"), names)
     if not name:
         return None
     schema = _literal(_kw(call, "inputSchema")) if _kw(call, "inputSchema") is not None else None
@@ -96,10 +131,11 @@ def python_tools(path: Path) -> list[dict]:
     except (SyntaxError, ValueError, RecursionError):
         return []
     found = []
+    names = _names(tree)
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (tool := _decorated(node)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (tool := _decorated(node, names)):
             found.append(tool)
-        elif isinstance(node, ast.Call) and (tool := _tool_call(node)):
+        elif isinstance(node, ast.Call) and (tool := _tool_call(node, names)):
             found.append(tool)
     return found
 

@@ -36,6 +36,7 @@ EVENT_BASIS = {
     "user-consent": ["POL-R-21", "POL-R-22"], "self-confirm": ["POL-E-20", "POL-E-21"], "self-confirm-use": ["POL-E-20", "POL-E-21"],
     "self-confirm-mismatch": ["POL-E-21"], "intake-approve": ["POL-I-01", "POL-I-03", "POL-R-03"],
     "intake-one-click": ["POL-I-01", "POL-I-03", "POL-R-03"], "intake-cosign": ["POL-I-01", "POL-R-03"],
+    "intake-tool-blocks": ["POL-R-03", "POL-O-19"],
     "intake-source-approve": ["POL-I-01", "POL-O-06", "POL-R-03"], "intake-source-publish": ["POL-O-06"],
     "contract-review": ["POL-I-04", "POL-R-03"], "risk-accept": ["POL-O-08", "POL-R-02"], "risk-lapse": ["POL-R-02", "POL-O-08"],
     "intake-reject": ["POL-I-01"], "intake-hold": ["POL-I-01", "POL-O-07"], "provenance-mismatch": ["POL-I-01", "POL-O-06"],
