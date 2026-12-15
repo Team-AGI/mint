@@ -3,8 +3,10 @@
 OpenSSL TLS plaintext, including what an API-key script sends to a model API. Calls that do not go through the
 Gateway are stopped and reported as device observations; only shapes (transport, method, tool, target) leave the PC.
 
-A TLS write that may carry a request is held by the kernel (SIGSTOP before SSL_write runs) until this process
-decides; an MCP server outside the kit is ended by the kernel when it answers `initialize`.
+A TLS or plain HTTP write whose body carries an MCP mark (an unescaped "jsonrpc", "mcp_servers" or "mcp") and does
+not name the Gateway (SNI, else the Host header) is held by the kernel (SIGSTOP before SSL_write runs) until this
+process decides. Other requests are not held: an interactive shell reports a held foreground job as stopped. An MCP
+server outside the kit is ended by the kernel when it answers `initialize`.
 """
 from __future__ import annotations
 
@@ -420,6 +422,7 @@ class Watch:
         self.attached: set[str] = set()
         self.send_guard = False
         self.endpoints: set[tuple[str, int]] = set()
+        self.names: list[str] = []
         self.health = Health(report, enforce=args.mode == "block")
         self.relay_set = set(getattr(args, "relay_file", [])) | set(relay_files(getattr(args, "exempt_prefix", [])))
         self.relays: set[int] = set()
@@ -478,6 +481,13 @@ class Watch:
                 self.command(f"gateway {ip} {port}")
             self.endpoints = endpoints
             self.say({"kernel_watch": "gateway_endpoints", "count": len(endpoints)})
+        # The Gateway's names, for the kernel not to hold a request that names it (SNI, else Host) as is_gateway does.
+        names = sorted(h for h in self.gateway_hosts if 0 < len(h) < 128 and h.isprintable() and " " not in h)
+        if names != self.names:
+            self.command("gwnames-reset")
+            for name in names:
+                self.command(f"gwname {name}")
+            self.names = names
 
     def ticker(self):
         while self.sensor and self.sensor.poll() is None:
@@ -670,7 +680,9 @@ class Watch:
             return
         if self.enforce:
             accepted = self.block(tgid, target)
-            if kind == K_WRITE and event["ft"] == F_SOCK and not self.send_guard:
+            # Not held before it left: the kernel holds only bodies with an MCP mark that do not name the Gateway, and
+            # holds a plain socket write without the LSM guard only after the kernel sent it.
+            if (not stopped and event["a"] != A_KILLED) or (kind == K_WRITE and event["ft"] == F_SOCK and not self.send_guard):
                 found["delivery"] = "sent_before_stop"
             self.record(event, found, "blocked" if accepted else "block_failed")
         else:
