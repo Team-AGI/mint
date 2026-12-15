@@ -100,13 +100,60 @@ struct {
 	__type(value, u64);
 } dropped SEC(".maps");
 
-// 평문 HTTP에서 머리만 먼저 쓴 POST(프로세스·fd). 다음 '{' 본문 쓰기를 멈춘다.
+// 요청이 가리키는 곳: 게이트웨이 이름(NAMED_GW)인가 다른 곳(NAMED_OTHER)인가.
+#define NAMED_GW 1
+#define NAMED_OTHER 2
+
+// 평문 HTTP에서 머리만 먼저 쓴 POST(프로세스·fd)와 그 Host. 다음 '{' 본문 쓰기를 판정한다.
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, 4096);
 	__type(key, u64);
 	__type(value, u8);
 } posted SEC(".maps");
+
+// 게이트웨이 호스트 이름(적재기가 kernel_watch.py에서 받아 넣는다).
+struct gwname { char name[GWNAME]; };
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16);
+	__type(key, struct gwname);
+	__type(value, u8);
+} gateway_names SEC(".maps");
+
+// TLS 연결(프로세스·SSL 객체)이 가리키는 곳. sni_named: 접속 이름(SNI), head_named: 머리만 먼저 쓴 요청의 Host.
+// kernel_watch.py와 같은 순서로 본다: 접속 이름이 있으면 그것, 없으면 Host.
+struct conn { u32 tgid; u32 pad; u64 ssl; };
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 16384);
+	__type(key, struct conn);
+	__type(value, u8);
+} sni_named SEC(".maps");
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 16384);
+	__type(key, struct conn);
+	__type(value, u8);
+} head_named SEC(".maps");
+
+// 본문 표시 찾기(창마다 16바이트 더)와 요청 머리 읽기(호스트 이름 자리 더)에 쓰는 CPU별 버퍼. 뒤쪽은 0으로 채운다.
+#define SCANW 1008  /* SCANW + 16 = 1 KiB: memset이 펼쳐지고, 앞 글자 자리를 1023으로 가린다 */
+#define HEADW 768
+struct scanbuf { char b[SCANW + 16]; };
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, u32);
+	__type(value, struct scanbuf);
+} scanbuf SEC(".maps");
+struct headbuf { char b[HEADW + GWNAME + 16]; };
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, u32);
+	__type(value, struct headbuf);
+} headbuf SEC(".maps");
 
 // 감시기 판정을 기다리며 멈춘 쓰기(스레드별). 첫 시도는 LSM이 아무것도 보내지 않고 되돌린다(ERESTARTSYS):
 // 멈춘 채 판정받고, 허용돼 SIGCONT를 받으면 커널이 같은 시스템 호출을 다시 시작하며 그때 한 번 통과한다.
@@ -219,23 +266,192 @@ static __always_inline bool starts(const char *h, const char *p, int n)
 	return true;
 }
 
-// h[0..SCAN) 안에 p가 있는가. p 길이는 상수여야 반복이 검증된다.
-#define CONTAINS(h, lit, win) ({                                                   \
-	bool _f = false;                                                             \
-	for (int _i = 0; _i < (win) - (int)sizeof(lit) + 1; _i++) {                 \
-		if (h[_i] == lit[0] && starts(&h[_i], lit, sizeof(lit) - 1)) {       \
-			_f = true;                                                   \
-			break;                                                       \
-		}                                                                    \
-	}                                                                            \
-	_f;                                                                          \
-})
 
 // 감시기가 살아 있을 때만 멈춘다(3초 안에 심장 박동). 멈춘 채 버려지는 프로세스가 없게 한다.
 static __always_inline bool holdable(void)
 {
 	u64 beat = cfg(CFG_BEAT);
 	return cfg(CFG_ENFORCE) && beat && bpf_ktime_get_ns() - beat < 3000000000ULL;
+}
+
+// 8바이트 낱말 w에 바이트 b(pat = b를 여덟 번 늘어놓은 값)가 있는가.
+static __always_inline bool has_byte(u64 w, u64 pat)
+{
+	u64 v = w ^ pat;
+	return ((v - 0x0101010101010101ULL) & ~v & 0x8080808080808080ULL) != 0;
+}
+
+// s->b[i..i+8)의 따옴표 가운데 MCP 표시(이스케이프되지 않은 "jsonrpc"·"mcp"·"mcp_servers")로 시작하는 것이 있는가.
+__noinline int marks_at(u32 i)
+{
+	u32 z = 0;
+	struct scanbuf *s = bpf_map_lookup_elem(&scanbuf, &z);
+	if (!s || i >= SCANW)
+		return 0;
+#pragma unroll
+	for (u32 j = 0; j < 8; j++) {
+		u32 k = i + j;
+		if (k >= SCANW)
+			return 0;
+		if (s->b[k] != '"')
+			continue;
+		if (k > 0 && s->b[(k - 1) & (sizeof(s->b) - 1)] == '\\')
+			continue;
+		const char *p = &s->b[k];
+		if (starts(p, "\"jsonrpc\"", 9) || starts(p, "\"mcp\"", 5) || starts(p, "\"mcp_servers\"", 13))
+			return 1;
+	}
+	return 0;
+}
+
+// 한 창(SCANW)에 MCP 표시가 있는가. 창 끝에 걸친 표시도 보이게 16바이트를 더 읽는다. 읽지 못하면 멈추는 쪽(1).
+__noinline int marked_window(u64 uptr, u32 left)
+{
+	u32 z = 0;
+	struct scanbuf *s = bpf_map_lookup_elem(&scanbuf, &z);
+	if (!s)
+		return 1;
+	u32 n = left < SCANW + 16 ? left : SCANW + 16;
+	if (n < 5)
+		return 0;
+	__builtin_memset(s->b, 0, sizeof(s->b));
+	if (bpf_probe_read_user(s->b, n, (const void *)uptr) != 0)
+		return 1;
+	for (u32 i = 0; i < SCANW; i += 8) {
+		u64 w = *(u64 *)&s->b[i];
+		if (has_byte(w, 0x2222222222222222ULL) && marks_at(i))
+			return 1;
+	}
+	return 0;
+}
+
+// 판정을 기다리게 할 본문인가: 이스케이프되지 않은 "jsonrpc"(MCP JSON-RPC 봉투), "mcp_servers"·"mcp"(모델 API의
+// MCP 연결). 감시기 분류(kernel_watch.py classify)가 잡는 본문에는 이 가운데 하나가 있다. 일반 JSON 요청은 멈추지
+// 않는다(대화형 셸은 멈춘 전경 작업을 정지로 보인다).
+__noinline int marked(u64 uptr, u32 len)
+{
+	for (u32 off = 0; off < CHUNK * MAX_CHUNKS; off += SCANW) {
+		if (off >= len)
+			break;
+		if (marked_window(uptr + off, len - off))
+			return 1;
+	}
+	return 0;
+}
+
+// headbuf[i]의 줄바꿈 다음이 Host 머리면 그 값(':'·공백·줄 끝 앞까지, 소문자)이 게이트웨이 이름인가: NAMED_GW·NAMED_OTHER.
+// Host 머리가 아니면 0.
+__noinline int host_at(u32 i)
+{
+	u32 z = 0;
+	struct headbuf *h = bpf_map_lookup_elem(&headbuf, &z);
+	if (!h || i >= HEADW)
+		return 0;
+	const char *p = &h->b[i];
+	if ((p[1] | 0x20) != 'h' || (p[2] | 0x20) != 'o' || (p[3] | 0x20) != 's' || (p[4] | 0x20) != 't' || p[5] != ':')
+		return 0;
+	const char *v = p[6] == ' ' || p[6] == '\t' ? p + 7 : p + 6;
+	struct gwname key = {};
+	for (int k = 0; k < GWNAME - 1; k++) {
+		char c = v[k];
+		if (c == ':' || c == '\r' || c == '\n' || c == ' ' || c == '\t' || c == 0)
+			break;
+		key.name[k] = c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+	}
+	return bpf_map_lookup_elem(&gateway_names, &key) ? NAMED_GW : NAMED_OTHER;
+}
+
+// headbuf[i..i+8)의 줄바꿈 가운데 Host 머리가 있으면 그 판정.
+__noinline int hosts_at(u32 i)
+{
+	u32 z = 0;
+	struct headbuf *h = bpf_map_lookup_elem(&headbuf, &z);
+	if (!h || i >= HEADW)
+		return 0;
+	for (int j = 0; j < 8; j++) {
+		if (h->b[i + j] != '\n')
+			continue;
+		int named = host_at(i + j);
+		if (named)
+			return named;
+	}
+	return 0;
+}
+
+// HTTP/1 요청 머리의 Host가 게이트웨이 이름인가: NAMED_GW·NAMED_OTHER, 앞 768바이트에 Host가 없으면 0.
+__noinline int host_named(u64 uptr, u32 len)
+{
+	u32 z = 0;
+	struct headbuf *h = bpf_map_lookup_elem(&headbuf, &z);
+	if (!h)
+		return 0;
+	u32 n = len < HEADW ? len : HEADW;
+	if (n < 16)
+		return 0;
+	__builtin_memset(h->b, 0, sizeof(h->b));
+	if (bpf_probe_read_user(h->b, n, (const void *)uptr) != 0)
+		return 0;
+	for (u32 i = 0; i < HEADW; i += 8) {
+		u64 w = *(u64 *)&h->b[i];
+		if (has_byte(w, 0x0a0a0a0a0a0a0a0aULL)) {
+			int named = hosts_at(i);
+			if (named)
+				return named;
+		}
+	}
+	return 0;
+}
+
+// scratch(쓰기 앞부분, 뒤쪽은 0)의 [i, i+8) 따옴표 가운데 last 이하 자리에서 "protocolVersion"(lit 0)·"serverInfo"(lit 1)로
+// 시작하는 것이 있는가.
+__noinline int lit_at(u32 i, u32 last, int lit)
+{
+	u32 z = 0;
+	struct scratch *s = bpf_map_lookup_elem(&scratch, &z);
+	if (!s || i >= SCAN)
+		return 0;
+#pragma unroll
+	for (u32 j = 0; j < 8; j++) {
+		u32 k = i + j;
+		if (k > last || k >= SCAN - 32)
+			return 0;
+		if (s->head[k] != '"')
+			continue;
+		const char *p = &s->head[k];
+		if (lit == 0 ? starts(p, "\"protocolVersion\"", 17) : starts(p, "\"serverInfo\"", 12))
+			return 1;
+	}
+	return 0;
+}
+
+// 쓰기 앞 win바이트 안에 문자열 전체가 들어 있는가(lit 0: "protocolVersion" 128바이트, lit 1: "serverInfo" 512바이트).
+// 8바이트씩 따옴표가 있는 자리만 맞춰 본다.
+__noinline int head_has(int lit)
+{
+	u32 z = 0;
+	struct scratch *s = bpf_map_lookup_elem(&scratch, &z);
+	if (!s)
+		return 0;
+	u32 last = lit == 0 ? 128 - 18 : 512 - 13;
+	for (u32 i = 0; i < 512; i += 8) {
+		if (i > last)
+			break;
+		u64 w = *(u64 *)&s->head[i];
+		if (has_byte(w, 0x2222222222222222ULL) && lit_at(i, last, lit))
+			return 1;
+	}
+	return 0;
+}
+
+// 게이트웨이로 가는 요청은 멈추지 않는다. LSM 송신 차단과 게이트웨이 실제 주소가 있으면 다음 TCP 송신이 그 주소일
+// 때만 나가게 표시한다(감시기의 gwresume과 같은 표시). 없으면 감시기도 이름으로만 판정해 되살리던 것과 같다.
+static __always_inline void go_gateway(void)
+{
+	if (!cfg(CFG_GUARD) || !cfg(CFG_GWREADY))
+		return;
+	u64 id = bpf_get_current_pid_tgid();
+	struct gate g = {.at = bpf_ktime_get_ns(), .state = GATE_GW};
+	bpf_map_update_elem(&gate, &id, &g, BPF_ANY);
 }
 
 // 쓰기 앞부분이 MCP·HTTP 요청일 수 있는가.
@@ -311,6 +527,46 @@ static __always_inline bool restarted(void)
 	return fresh;
 }
 
+// 평문 HTTP 요청 쓰기를 판정 때까지 멈출 것인가(1). MCP 표시가 있는 본문만 멈추고(TLS 쪽과 같은 판정), Host가
+// 게이트웨이면 멈추지 않는다. 머리만 먼저 쓴 POST는 Host를 남겨 다음 '{' 본문 쓰기에서 본다. 따로 검증되는 함수라
+// 호출한 쪽의 검증 경로가 늘지 않는다.
+__noinline int sock_hold(int fd, u64 uptr, u64 count)
+{
+	if (!holdable() || count < 2)
+		return 0;
+	const char *ubuf = (const char *)uptr;
+	char head[8] = {};
+	if (bpf_probe_read_user(head, count < 8 ? 2 : 8, ubuf) != 0)
+		return 0;
+	u32 len = count > (u64)CHUNK * MAX_CHUNKS ? CHUNK * MAX_CHUNKS : (u32)count;
+	u64 key = (bpf_get_current_pid_tgid() & 0xffffffff00000000ULL) | (u32)fd;
+	u8 named = 0;
+	if (starts(head, "POST ", 5)) {
+		char tail[4] = {};
+		bool head_only = count >= 4 && bpf_probe_read_user(tail, 4, ubuf + count - 4) == 0 && tail[0] == '\r'
+		                 && tail[1] == '\n' && tail[2] == '\r' && tail[3] == '\n';
+		named = host_named(uptr, len) == NAMED_GW ? NAMED_GW : NAMED_OTHER;
+		if (head_only) {
+			bpf_map_update_elem(&posted, &key, &named, BPF_ANY);
+			return 0;
+		}
+	} else if (head[0] == '{') {
+		u8 *seen = bpf_map_lookup_elem(&posted, &key);
+		if (!seen)
+			return 0;
+		named = *seen;
+		bpf_map_delete_elem(&posted, &key);
+	} else {
+		return 0;
+	}
+	if (!marked(uptr, len))
+		return 0;
+	if (named != NAMED_GW)
+		return 1;
+	go_gateway();
+	return 0;
+}
+
 // 파이프·소켓 쓰기 한 조각. MCP 서버의 initialize 응답이면 그 서버를 바로 끝낸다(게이트웨이 밖 MCP 서버).
 // 멈추거나 끝낸 쓰기는 GATE_HOLD로 표시해 LSM이 이번 시도를 보내지 않게 한다(bpf_send_signal은 시스템 호출이
 // 끝난 뒤에 걸리므로, 표시가 없으면 첫 요청이 이미 나간다). 조치했으면 1. writev가 조각마다 부르므로 따로 검증되는 함수다.
@@ -339,32 +595,12 @@ __noinline int on_write(int fd, u64 uptr, u64 count)
 	if (!candidate(s->head, K_WRITE, ftype))
 		return 0;
 	u8 action = A_NONE;
-	bool stop = false;
-	if (ftype == F_SOCK && holdable()) {
-		// 평문 HTTP 요청: 본문이 있는 POST는 보내기 전에 멈춘다(TLS 쪽과 같은 판정).
-		u64 key = (bpf_get_current_pid_tgid() & 0xffffffff00000000ULL) | (u32)fd;
-		if (starts(s->head, "POST ", 5)) {
-			char tail[4] = {};
-			bool head_only = count >= 4 && bpf_probe_read_user(tail, 4, ubuf + count - 4) == 0 && tail[0] == '\r'
-			                 && tail[1] == '\n' && tail[2] == '\r' && tail[3] == '\n';
-			if (head_only) {
-				u8 one = 1;
-				bpf_map_update_elem(&posted, &key, &one, BPF_ANY);
-			} else {
-				stop = true;
-			}
-		} else if (s->head[0] == '{' && bpf_map_lookup_elem(&posted, &key)) {
-			bpf_map_delete_elem(&posted, &key);
-			stop = true;
-		}
-	}
+	u32 len = count > (u64)CHUNK * MAX_CHUNKS ? CHUNK * MAX_CHUNKS : (u32)count;
 	// initialize 응답의 protocolVersion은 앞쪽(SDK마다 40자 안), serverInfo는 capabilities 뒤에 온다.
-	if (s->head[0] == '{' && cfg(CFG_ENFORCE) && CONTAINS(s->head, "\"protocolVersion\"", 128)
-	    && CONTAINS(s->head, "\"serverInfo\"", 512)) {
+	if (s->head[0] == '{' && cfg(CFG_ENFORCE) && head_has(0) && head_has(1))
 		action = bpf_send_signal(SIGKILL) ? A_BLOCK_FAILED : A_KILLED;
-		stop = false;
-	}
-	u8 done = emit(K_WRITE, ftype, action, fd, fd, ubuf, count > (u64)CHUNK * MAX_CHUNKS ? CHUNK * MAX_CHUNKS : (u32)count, stop);
+	bool stop = action == A_NONE && ftype == F_SOCK && sock_hold(fd, uptr, count);
+	u8 done = emit(K_WRITE, ftype, action, fd, fd, ubuf, len, stop);
 	if (done != A_STOPPED && done != A_KILLED)
 		return 0;
 	u64 id = bpf_get_current_pid_tgid();
@@ -528,7 +764,33 @@ static __always_inline bool h2_json(const char *ubuf, u32 num, const char *head)
 	return false;
 }
 
-// TLS 평문 쓰기. 본문이 있는 요청이면 감시기가 판정할 때까지 멈춘다(SIGSTOP은 SSL_write가 보내기 전에 걸린다).
+// 본문이 있는 TLS 요청 쓰기를 판정 때까지 멈출 것인가(1). 게이트웨이 이름은 접속 이름(SNI)이 있으면 그것, 없으면
+// 이 요청이나 앞서 머리만 쓴 요청의 Host로 본다(kernel_watch.py와 같은 순서). 머리 쓰기(post, 본문 없음)는 Host만 남긴다.
+__noinline int tls_hold(u64 ssl, u64 uptr, u32 len, int post, int body)
+{
+	if (!holdable())
+		return 0;
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct conn c = {.tgid = vpid(task), .ssl = ssl};
+	u8 *sni = bpf_map_lookup_elem(&sni_named, &c);
+	u8 named = sni ? *sni : 0;
+	if (!sni && post) {
+		named = host_named(uptr, len) == NAMED_GW ? NAMED_GW : NAMED_OTHER;
+		bpf_map_update_elem(&head_named, &c, &named, BPF_ANY);
+	} else if (!sni) {
+		u8 *head = bpf_map_lookup_elem(&head_named, &c);
+		named = head ? *head : 0;
+	}
+	if (!body || !marked(uptr, len))
+		return 0;
+	if (named != NAMED_GW)
+		return 1;
+	go_gateway();
+	return 0;
+}
+
+// TLS 평문 쓰기. 본문에 MCP 표시가 있고 게이트웨이로 가는 요청이 아니면 감시기가 판정할 때까지 멈춘다(SIGSTOP은
+// SSL_write가 보내기 전에 걸린다). 멈춤은 대화형 셸에 작업 정지로 보이므로, 판정할 것이 없는 요청은 멈추지 않는다.
 static __always_inline int on_ssl_write(void *ssl, const char *ubuf, int num)
 {
 	if (num < 2)
@@ -544,7 +806,8 @@ static __always_inline int on_ssl_write(void *ssl, const char *ubuf, int num)
 	if (bpf_probe_read_user(s->head, 16, ubuf) != 0)
 		return 0;
 	bool body = s->head[0] == '{';
-	if (starts(s->head, "POST ", 5)) {
+	bool post = starts(s->head, "POST ", 5);
+	if (post) {
 		// 머리만 쓴 것(끝이 빈 줄)은 멈추지 않는다. 본문은 다음 쓰기에서 '{'로 온다.
 		char tail[4] = {};
 		body = num >= 4 && bpf_probe_read_user(tail, 4, ubuf + num - 4) == 0
@@ -554,8 +817,9 @@ static __always_inline int on_ssl_write(void *ssl, const char *ubuf, int num)
 		if (!body)
 			return 0;
 	}
-	bool stop = body && holdable();
-	emit(K_SSL_WRITE, F_SOCK, A_NONE, -1, (u64)ssl, ubuf, num > CHUNK * MAX_CHUNKS ? CHUNK * MAX_CHUNKS : (u32)num, stop);
+	u32 len = num > CHUNK * MAX_CHUNKS ? CHUNK * MAX_CHUNKS : (u32)num;
+	bool stop = (body || post) && tls_hold((u64)ssl, (u64)ubuf, len, post, body);
+	emit(K_SSL_WRITE, F_SOCK, A_NONE, -1, (u64)ssl, ubuf, len, stop);
 	return 0;
 }
 
@@ -580,6 +844,15 @@ int BPF_UPROBE(ssl_ctrl, void *ssl, int cmd, long larg, const char *name)
 	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 	if (!watched(task))
 		return 0;
+	struct gwname key = {};
+	if (bpf_probe_read_user_str(key.name, sizeof(key.name), name) > 0) {
+		for (int i = 0; i < GWNAME; i++)
+			if (key.name[i] >= 'A' && key.name[i] <= 'Z')
+				key.name[i] += 'a' - 'A';
+		u8 named = bpf_map_lookup_elem(&gateway_names, &key) ? NAMED_GW : NAMED_OTHER;
+		struct conn c = {.tgid = vpid(task), .ssl = (u64)ssl};
+		bpf_map_update_elem(&sni_named, &c, &named, BPF_ANY);
+	}
 	struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
 	if (!e)
 		return 0;

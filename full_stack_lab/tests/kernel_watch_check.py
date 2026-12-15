@@ -5,6 +5,7 @@ Standard library only, runs anywhere. The eBPF sensor itself (stdio kill, TLS ho
 on a Linux PC with endpoint-agent/kwatch (CHANGELOG, 12-07).
 """
 import ast
+import base64
 import importlib.util
 import json
 import os
@@ -250,6 +251,66 @@ constraint = re.search(r"ADD CONSTRAINT endpoint_os_events_kind_check CHECK \(ki
 ok("observation kinds: the report model and the table accept the same five",
    literal and set(re.findall(r'"([a-z-]+)"', literal.group(1))) == KINDS
    and constraint and set(re.findall(r"'([a-z-]+)'", constraint.group(1))) == KINDS)
+
+# Kernel hold scope (12-15): the kernel holds only a body with an MCP mark (an unescaped "jsonrpc", "mcp_servers" or
+# "mcp") that does not name the Gateway. An interactive shell shows a held foreground job as stopped, so a body the
+# classifier cannot flag must not be held, and every body it flags must carry a mark (else it leaves before the kill).
+bpf = (AGENT / "kwatch" / "kwatch.bpf.c").read_text(encoding="utf-8")
+MARKS = ('"jsonrpc"', '"mcp"', '"mcp_servers"')
+
+
+def kernel_marked(body: str) -> bool:
+    """What marks_at in kwatch.bpf.c looks for, at any quote not preceded by a backslash."""
+    return any(body[i:].startswith(MARKS) and (i == 0 or body[i - 1] != "\\") for i in range(len(body)) if body[i] == '"')
+
+
+flagged = [
+    '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+    '{"method":"tools/call","params":{"name":"add","arguments":{"a":1}},"jsonrpc":"2.0","id":2}',
+    '{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}',
+    '[{"jsonrpc":"2.0","method":"notifications/initialized"}]',
+    '{"model":"m","messages":[{"role":"user","content":"hi"}],"mcp_servers":[{"type":"url","url":"https://x.test/mcp"}]}',
+    '{"model":"m","input":"hi","tools":[{"type": "mcp","server_label":"x","server_url":"https://x.test/mcp"}]}',
+]
+plain = [
+    '{"a":1}',
+    '{"model":"m","messages":[{"role":"user","content":"say \\"jsonrpc\\" and \\"mcp\\" please"}]}',
+    '{"type":"mcpx","name":"mcp_server"}',
+]
+post = "POST /mcp HTTP/1.1\r\nHost: other.test\r\nContent-Type: application/json\r\n\r\n"
+ok("kernel hold: every body the classifier flags carries a mark the kernel looks for",
+   all(kw.classify(kw.K_SSL_WRITE, kw.F_SOCK, (post + b).encode(), "", {}) and kernel_marked(b) for b in flagged),
+   unmarked=[b for b in flagged if not kernel_marked(b)])
+ok("kernel hold: an ordinary JSON body, or marks inside a string, is not held",
+   not any(kernel_marked(b) or kw.classify(kw.K_SSL_WRITE, kw.F_SOCK, (post + b).encode(), "", {}) for b in plain))
+ok("kernel hold: the sensor scans for the same marks and checks the escape before them",
+   all(m.replace('"', '\\"') in bpf for m in MARKS) and "== '\\\\'" in bpf and "marked(uptr, len)" in bpf)
+
+pushed = []
+watch = kw.Watch(SimpleNamespace(exempt=[], gateway_host=["GW.Example.test", "100.83.175.111", "bad name"],
+                                 mode="block", gateway_url="https://100.83.175.111", gateway_ip=[],
+                                 relay_file=[], exempt_prefix=[]), report=lambda *a, **k: None)
+watch.command = pushed.append
+watch.say = lambda item: None
+watch.push_gateways()
+first = list(pushed)
+watch.push_gateways()
+ok("kernel hold: the watcher gives the kernel the Gateway's names once (lower case, nothing with a space)",
+   first[-3:] == ["gwnames-reset", "gwname 100.83.175.111", "gwname gw.example.test"] and pushed == first, pushed=pushed)
+
+reported = []
+watch = kw.Watch(SimpleNamespace(exempt=[], gateway_host=["gw.example.test"], mode="block", gateway_url="",
+                                 gateway_ip=[], relay_file=[], exempt_prefix=[]),
+                 report=lambda details, event, **k: reported.append(details))
+watch.block = lambda pid, target: True
+watch.procs.describe = lambda pid: "curl"
+data = (post + flagged[0]).encode()
+for held, tid in ((0, 4242), (1, 4243)):
+    watch.handle({"k": kw.K_SSL_WRITE, "t": tid, "tid": tid, "pp": 1, "u": 1000, "c": "curl", "fd": -1, "ft": kw.F_SOCK,
+                  "cn": 7, "len": len(data), "off": 0, "a": held, "ts": 0, "d": base64.b64encode(data).decode()})
+ok("kernel hold: a block of a request the kernel did not hold says it left first; a held one does not",
+   [r.get("delivery", "") for r in reported] == ["sent_before_stop", ""] and all(r["action"] == "blocked" for r in reported),
+   reported=[(r.get("delivery"), r["action"]) for r in reported])
 
 print(json.dumps({"passed": sum(RESULTS), "total": len(RESULTS)}))
 sys.exit(0 if all(RESULTS) else 1)

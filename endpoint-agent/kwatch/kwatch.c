@@ -1,8 +1,9 @@
 // MINT 커널 MCP 감시 적재기: eBPF를 붙이고 사건을 JSON 줄로 표준 출력에 낸다.
 // 판정은 부모(kernel_watch.py)가 한다. 표준 입력 명령: exempt <pid> | protect <pid> | enforce 0|1 | unprotect
-// | gateway <ip> <port> | gateways-reset | gwresume <tgid> <tid>
+// | gateway <ip> <port> | gateways-reset | gwname <host> | gwnames-reset | gwresume <tgid> <tid>
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <linux/perf_event.h>
@@ -81,6 +82,30 @@ static void gateways_reset(void)
 {
 	struct { unsigned char addr[16]; unsigned short port, pad; } key, next;
 	int fd = bpf_map__fd(skel->maps.gateways);
+	while (bpf_map_get_next_key(fd, NULL, &next) == 0) {
+		key = next;
+		bpf_map_delete_elem(fd, &key);
+	}
+	set_cfg(CFG_GWREADY, 0);
+}
+
+// 게이트웨이 호스트 이름(소문자, 남는 자리는 0): 커널이 접속 이름(SNI)·Host 머리와 견준다.
+static int gateway_name_add(const char *name)
+{
+	struct { char name[GWNAME]; } key = {};
+	size_t n = strlen(name);
+	if (!n || n >= sizeof(key.name))
+		return -1;
+	for (size_t i = 0; i < n; i++)
+		key.name[i] = (char)tolower((unsigned char)name[i]);
+	unsigned char one = 1;
+	return bpf_map__update_elem(skel->maps.gateway_names, &key, sizeof(key), &one, sizeof(one), BPF_ANY);
+}
+
+static void gateway_names_reset(void)
+{
+	struct { char name[GWNAME]; } key, next;
+	int fd = bpf_map__fd(skel->maps.gateway_names);
 	while (bpf_map_get_next_key(fd, NULL, &next) == 0) {
 		key = next;
 		bpf_map_delete_elem(fd, &key);
@@ -175,13 +200,19 @@ static void command(char *line)
 		set_cfg(CFG_UNPROTECT, 1);
 	} else if (!strncmp(line, "gateways-reset", 14)) {
 		gateways_reset();
+	} else if (!strncmp(line, "gwnames-reset", 13)) {
+		gateway_names_reset();
 	} else {
-		char ip[64] = {};
+		char ip[64] = {}, name[GWNAME] = {};
 		unsigned int tid;
-		if (sscanf(line, "gateway %63s %u", ip, &v) == 2)
-			gateway_add(ip, v);
-		else if (sscanf(line, "gwresume %u %u", &v, &tid) == 2)
+		if (sscanf(line, "gateway %63s %u", ip, &v) == 2) {
+			if (gateway_add(ip, v) == 0)
+				set_cfg(CFG_GWREADY, 1);
+		} else if (sscanf(line, "gwname %127s", name) == 1) {
+			gateway_name_add(name);
+		} else if (sscanf(line, "gwresume %u %u", &v, &tid) == 2) {
 			gateway_resume(v, tid);
+		}
 	}
 }
 
@@ -434,6 +465,7 @@ int main(int argc, char **argv)
 	set_cfg(CFG_UID, uid);
 	set_cfg(CFG_SELF, (unsigned long long)getpid());
 	set_cfg(CFG_ENFORCE, enforce);
+	set_cfg(CFG_GUARD, send_guard);
 	set_cfg(CFG_BEAT, now_ns());
 	for (int k = 0; k < nrelay; k++) {
 		struct { char path[128]; } p = {};
