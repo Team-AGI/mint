@@ -648,13 +648,14 @@ const INTAKE_BASIS = { VALIDATION_QUEUED: ["POL-I-01", "POL-O-06"], VALIDATING: 
 const TOOL_RISK = { low: ["allow", "낮음"], medium: ["alert", "보통"], high: ["block", "높음"], very_high: ["block", "매우 높음"] };
 const toolReviewLine = (review) => review ? [`도구 ${review.tools.length}`, ...["very_high", "high"].filter((k) => review.counts[k])
   .map((k) => `${TOOL_RISK[k][1]} ${review.counts[k]}`), ...(review.violations ? [`정책 위반 ${review.violations}`] : [])].join(" · ") : "";
-function toolReviewView(review) {
+function toolReviewView(review, controls = null) {
   if (!review) return empty("도구 목록 수집 전");
-  return html`<table class="data tool-review"><thead><tr><th>도구</th><th>행위</th><th>위험</th><th>발견</th><th>해당 정책</th></tr></thead><tbody>
+  return html`<table class="data tool-review"><thead><tr><th>도구</th><th>행위</th><th>위험</th><th>발견</th><th>해당 정책</th>${controls ? html`<th class="num">차단</th>` : ""}</tr></thead><tbody>
     ${review.tools.map((t) => html`<tr class="${t.findings.some((f) => f.violation) ? "tone-block" : ""}"><td><code>${breakName(t.name)}</code></td>
       <td class="nowrap">${ACTION[t.action] || t.action}</td><td>${chip(...TOOL_RISK[t.risk])}</td>
       <td>${t.findings.length ? t.findings.map((f) => html`<div class="finding">${f.violation ? chip("block", "위반") : ""}<span>${f.label}</span>${(f.detail || []).length ? html`<span class="sub">${f.detail.join(" · ")}</span>` : ""}</div>`) : NONE}</td>
-      <td>${[...new Set(t.findings.flatMap((f) => f.policies))].sort(byPolicyId).map((id) => html`<a class="basis-chip" href="${policyHref(id)}" title="${policyTitle(id)}">${id}</a>`)}</td></tr>`)}
+      <td>${[...new Set(t.findings.flatMap((f) => f.policies))].sort(byPolicyId).map((id) => html`<a class="basis-chip" href="${policyHref(id)}" title="${policyTitle(id)}">${id}</a>`)}</td>
+      ${controls ? html`<td class="num">${controls.has(t.name) ? html`<input type="checkbox" form="${controls.form}" name="blocked_tools" value="${t.name}" aria-label="${t.name} 차단" />` : NONE}</td>` : ""}</tr>`)}
   </tbody></table>`;
 }
 const INBOX_BASIS = { approval: ["POL-I-10", "POL-E-20"], intake: ["POL-I-01", "POL-R-03"], endpoint: ["POL-E-06", "POL-I-01"],
@@ -1786,7 +1787,26 @@ const serverToolCounts = (s, tools, registration) => {
   return { allowed: own.filter((t) => t.enabled && !blocked.includes(t.name)).length, total: own.length };
 };
 const toolRatio = ({ allowed, total }) => (total ? html`<span class="ratio"><b>${allowed}/${total}</b><span class="ratio-bar"><i class="on" data-w="${allowed}"></i><i class="off" data-w="${total - allowed}"></i></span></span>` : NONE);
-const serverAudience = (registration) => (!registration?.intake_id ? NONE : (registration.allowed_principals || []).includes("*") ? "전체" : `${(registration.allowed_principals || []).length}명`);
+const serverAudience = (registration) => (!registration?.intake_id ? NONE : registration.allowed_departments?.length ? registration.allowed_departments.join(", ") : (registration.allowed_principals || []).includes("*") ? "전체" : `${(registration.allowed_principals || []).length}명`);
+function unregisteredState(r) {
+  if (r.status !== "APPROVED") return chip(...intakeStatusChip(r));
+  if (r.expires_at && Date.parse(r.expires_at) <= Date.now()) return chip("outline", "기한 만료");
+  if (r.connection_error) return chip("alert", "PC 연결 확인");
+  if (r.connecting) return chip("outline", "PC 연결 대기");
+  return chip("outline", r.source_only ? "소스 승인" : "등록 대기");
+}
+function pendingInventory(rows) {
+  if (!rows) return html`<p class="note warn" role="alert">미등록 서버 조회 실패</p>`;
+  if (!rows.length) return "";
+  return panel("등록 전", html`<table class="data"><thead><tr><th>서버</th><th>상태</th><th>사용 대상</th><th>차단 도구</th><th>신청</th><th></th></tr></thead>
+    <tbody id="pending-servers">${rows.map((r) => html`<tr class="clickable" tabindex="0" data-act="goto" data-href="#/intake/${r.id}">
+      <td><b>${r.display_name}</b><span class="sub">${r.intake_kind === "repository" ? "로컬 MCP" : "원격 MCP"}</span></td>
+      <td>${unregisteredState(r)}</td><td>${r.status === "APPROVED" ? r.departments?.join(", ") || (r.everyone ? "전체 직원" : r.recipient_count ? `${r.recipient_count}명` : "신청자만")
+        : r.requested_org ? r.requested_org.name + " 한정 신청" : NONE}</td>
+      <td>${r.blocked_tools?.join(", ") || NONE}</td><td>${when(r.created_at)}</td><td class="num"><a href="#/intake/${r.id}">도입 심사</a></td>
+    </tr>`)}</tbody></table><p class="empty" role="status" data-list-empty="pending-servers" hidden>조건에 맞는 결과 없음</p>`,
+    { flush: true, sub: String(rows.length), tools: listToolbar("pending-servers", "미등록 서버 검색") });
+}
 let serverMatrix = { capabilities: [], runtime_envelopes: [] };
 ROUTES.servers = async (id, tab, query) => {
   const snapshot = planes();
@@ -1795,9 +1815,10 @@ ROUTES.servers = async (id, tab, query) => {
   const caseParams = new URLSearchParams();
   if (termAttention) caseParams.set("attention", termAttention);
   if (casePage > 1) caseParams.set("page", casePage);
-  const [reg, o, pl, matrix, rels, termination, cards] = await Promise.all([gw("registry"), gw("overview"), snapshot, gw("policy/matrix"),
+  const [reg, o, pl, matrix, rels, termination, cards, waiting] = await Promise.all([gw("registry"), gw("overview"), snapshot, gw("policy/matrix"),
     gw("termination/relationships").catch(() => ({ relationships: [] })), gw(`termination/cases${caseParams.size ? `?${caseParams}` : ""}`).catch(() => null),
-    tab && tab !== "servers" ? null : gw("policy/scorecards").catch(() => null)]);
+    tab && tab !== "servers" ? null : gw("policy/scorecards").catch(() => null),
+    api("/api/mcp-catalog/unregistered").catch(() => null)]);
   const scoreOf = Object.fromEntries((cards?.servers || []).map((c) => [c.server_id, c]));
   registry = reg;
   serverMatrix = matrix;
@@ -1808,11 +1829,13 @@ ROUTES.servers = async (id, tab, query) => {
     ...(counts[s.id] ? { calls: counts[s.id].calls, blocked: counts[s.id].blocked, tools: counts[s.id].tools } : {}) }));
   const isDue = (s) => { const left = daysLeft(reg.registrations?.[s.id]?.valid_until); return s.lifecycle !== "RETIRED" && !reg.registrations?.[s.id]?.provisional && left != null && left <= 14; };
   const serverFilters = { attention: serverNeedsAttention, due: isDue, disabled: (s) => s.status === "DISABLED" };
-  const f = Object.hasOwn(serverFilters, query.get("f")) ? query.get("f") : query.get("attention") === "required" && tab !== "termination" ? "attention" : "";
+  const f = query.get("f") === "pending" || Object.hasOwn(serverFilters, query.get("f")) ? query.get("f") : query.get("attention") === "required" && tab !== "termination" ? "attention" : "";
   const live = servers.filter((s) => !s.lifecycle || s.lifecycle === "OPERATING");
-  const serverRows = serverOrder(f ? live.filter(serverFilters[f]) : live, reg.registrations);
+  const serverRows = serverOrder(f && serverFilters[f] ? live.filter(serverFilters[f]) : live, reg.registrations);
+  const registeredIds = new Set(Object.values(reg.registrations || {}).map((item) => item.intake_id));
+  const pending = waiting?.servers.filter((item) => !registeredIds.has(item.id));
   const serverCount = (key) => live.filter(serverFilters[key]).length;
-  const serverChipsRow = filterChips([["all", "전체", live.length, "#/servers?t=servers"], ["attention", "점검 필요", serverCount("attention"), "#/servers?t=servers&f=attention"],
+  const serverChipsRow = filterChips([["all", "전체", live.length + (pending?.length || 0), "#/servers?t=servers"], ["pending", "등록 전", pending?.length || 0, "#/servers?t=servers&f=pending"], ["attention", "점검 필요", serverCount("attention"), "#/servers?t=servers&f=attention"],
     ["due", "기한 임박", serverCount("due"), "#/servers?t=servers&f=due"], ["disabled", "긴급 중지", serverCount("disabled"), "#/servers?t=servers&f=disabled"]], f || "all");
   return {
     html: page({
@@ -1820,7 +1843,7 @@ ROUTES.servers = async (id, tab, query) => {
       kpis: "",
       active: SERVER_TABS.includes(tab) ? tab : "servers",
       tabs: [
-        { key: "servers", label: "운영 중", n: live.length, body: html`<div class="stack">${serverChipsRow}${panel("서버", serverRows.length ? html`<table class="data"><thead><tr><th>서버</th><th>상태</th><th>정책 점수</th><th>허용 도구</th><th>사용 대상</th><th class="num">호출 24시간</th><th class="num">차단</th><th>기한</th><th></th></tr></thead><tbody id="server-list">
+        { key: "servers", label: "서버 목록", n: live.length + (pending?.length || 0), body: html`<div class="stack">${serverChipsRow}${f === "pending" ? "" : panel("운영 중", serverRows.length ? html`<table class="data"><thead><tr><th>서버</th><th>상태</th><th>정책 점수</th><th>허용 도구</th><th>사용 대상</th><th class="num">호출 24시간</th><th class="num">차단</th><th>기한</th><th></th></tr></thead><tbody id="server-list">
             ${serverRows.map((s) => { const rate = blockRate(s); return html`<tr class="clickable" tabindex="0" data-act="goto" data-href="#/servers/${encodeURIComponent(s.id)}">
               <td><b>${s.display_name}</b></td><td>${serverChips(s)}</td><td>${scoreCell(scoreOf[s.id])}</td>
               <td>${toolRatio(serverToolCounts(s, reg.tools, s.registration))}</td>
@@ -1828,11 +1851,11 @@ ROUTES.servers = async (id, tab, query) => {
               <td class="num">${s.calls || 0}</td>
               <td class="num">${rate == null ? "—" : html`${s.blocked || 0}<span class="sub">${rate}%</span>`}</td>
               <td>${validityChip(s.registration)}</td><td class="num muted" aria-hidden="true">›</td></tr>`; })}</tbody></table><p class="empty" role="status" data-list-empty="server-list" hidden>조건에 맞는 결과 없음</p>`
-            : f ? empty("", { filtered: true }) : servers.length ? empty("운영 중인 서버 없음", { href: "#/servers?t=termination", action: "종료·폐기 보기" })
+            : f ? empty("", { filtered: true }) : pending?.length ? empty("운영 중인 서버 없음") : servers.length ? empty("운영 중인 서버 없음", { href: "#/servers?t=termination", action: "종료·폐기 보기" })
               : empty("등록된 MCP 서버 없음", { href: "#/intake", action: "도입 신청" }),
             { flush: true, end: f ? html`<a class="btn sm" href="#/servers?t=servers">전체 보기</a>` : "",
               tools: html`${listToolbar("server-list", "서버 검색")}<div class="server-list-actions"><button class="btn" type="button" data-act="catalog-refresh">정의 변경 확인</button>
-                <select data-registry-export aria-label="도입 승인 등록부 내보내기"><option value="">내보내기</option><option value="csv">CSV</option><option value="json">JSON</option></select></div>` })}</div>` },
+                <select data-registry-export aria-label="도입 승인 등록부 내보내기"><option value="">내보내기</option><option value="csv">CSV</option><option value="json">JSON</option></select></div>` })}${!f || f === "pending" ? pendingInventory(pending) || (f ? empty("등록 전 서버 없음") : "") : ""}</div>` },
         { key: "termination", label: "종료·폐기", n: termination?.summary?.total_cases, hot: Boolean(termination?.summary?.action_required),
           body: terminationList(termination, rels.relationships, termAttention, casePage) },
         { key: "supply", label: "취약점 영향", body: await supplyChainImpact(tab === "supply" ? query : new URLSearchParams(), Object.fromEntries(rels.relationships.map((r) => [r.server_id, r.users]))) },
@@ -2972,7 +2995,7 @@ function showAvailableMcp(server) {
   ]);
 }
 
-function intakeNewBody(query, catalog) {
+function intakeNewBody(query, catalog, units = viewer.admin ? orgUnitList : viewer.org_unit ? [viewer.org_unit] : []) {
   const pre = { name: query.get("name") || "", purpose: query.get("purpose") || "", source: query.get("source") || "", asked: query.get("asked") || "" };
   return html`<div class="stack intake-entry">
     ${panel("새 신청", html`<form class="stack form" data-form="intake">
@@ -2983,6 +3006,9 @@ function intakeNewBody(query, catalog) {
       <label for="intake-purpose">사용 목적 <span class="muted small">10~1,000자</span></label>
       <textarea id="intake-purpose" name="purpose" aria-invalid="false" aria-describedby="intake-purpose-error" required minlength="10" maxlength="1000" placeholder="${t("예: 공개 라이브러리 문서를 찾아 코드 작성에 참고")}">${pre.purpose}</textarea>
       <span id="intake-purpose-error" data-field-error="purpose" role="alert"></span>
+      ${units.length ? html`<label for="intake-unit">신청 범위</label>
+      <select name="requested_org_id" id="intake-unit"><option value="">조직 제한 없음</option>
+        ${units.map((u) => html`<option value="${u.id}">${u.name} 한정</option>`)}</select>` : ""}
       ${pre.name.trim().length >= 2 && pre.name.length <= 80 ? html`<input type="hidden" name="display_name" value="${pre.name}" />` : ""}
       ${pre.asked ? html`<input type="hidden" name="endpoint_request_id" value="${pre.asked}" />` : ""}
       <div class="row-actions"><button class="btn primary" type="submit">신청</button><div data-intake-status role="status"></div></div></form>`)}
@@ -2998,7 +3024,7 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
     tab === "new" ? api("/api/mcp-catalog/search") : Promise.resolve(null),
     viewer.admin ? gw("endpoint/requests") : Promise.resolve({ requests: [] }),
     viewer.admin ? gw("registry").catch(() => null) : Promise.resolve(null),
-    viewer.admin ? gw("provisional/settings").catch(() => null) : Promise.resolve(null)]);
+    viewer.admin ? gw("provisional/settings").catch(() => null) : Promise.resolve(null), loadOrgUnits()]);
   const waiting = requests.filter((r) => ["HOLD", "VALIDATED", "REMOTE_REVIEWED"].includes(r.status));
   const rank = (r) => ({ very_high: 0, high: 1, medium: 2, low: 3 })[r.risk?.tier] ?? 4;
   waiting.sort((a, b) => rank(a) - rank(b) || Date.parse(a.created_at) - Date.parse(b.created_at));
@@ -3029,7 +3055,7 @@ ROUTES.intake = async (arg, tab, query = new URLSearchParams()) => {
       tabs: [
         ...(viewer.admin ? [{ key: "review", label: "심사 대기", hot: waiting.length > 0, body: panel("심사 대기", shownWaiting.length ? html`<table class="data intake-review"><thead><tr><th>서버</th><th>신청자</th><th>사용 목적</th><th>검사 결과</th><th class="num">대기</th><th></th></tr></thead><tbody>
           ${shownWaiting.map((r) => html`<tr class="clickable" tabindex="0" data-act="goto" data-href="#/intake/${r.id}"><td><b>${r.display_name}</b>${r.tool_review ? html`<span class="sub ${r.tool_review.violations || ["high", "very_high"].includes(r.tool_review.top) ? "bad-text" : ""}">${toolReviewLine(r.tool_review)}</span>` : ""}${isHigh(r) ? chip(...RISK_TIER[r.risk.tier]) : ""}${r.risk?.status === "ok" && r.risk.required > 1 ? html`<span class="sub">승인 ${r.risk.approvals}/${r.risk.required}</span>` : ""}</td>
-            <td>${r.submitter_name || r.submitted_by || "—"}<span class="sub">${r.intake_kind === "remote-endpoint" ? "원격" : "소스"}</span></td>
+            <td>${r.submitter_name || r.submitted_by || "—"}${r.requested_org ? chip("outline", r.requested_org.name + " 한정") : ""}<span class="sub">${r.intake_kind === "remote-endpoint" ? "원격" : "소스"}</span></td>
             <td class="small">${short(r.purpose || "—", 72)}</td><td>${intakeLightsView(r)}</td>
             <td class="num nowrap" title="${when(r.created_at)}">${waitText(Date.now() - Date.parse(r.created_at))}</td>
             <td class="num"><a class="btn sm" href="#/intake/${r.id}">심사</a></td></tr>`)}</tbody></table>` : html`<div class="idle-state"><p class="empty" role="status">${f ? "조건에 맞는 신청 없음" : "처리할 신청이 없습니다."}</p><a class="btn sm" href="#/overview?t=todo&f=review">사후 검토 열기</a>${requests.length ? html`<a class="btn sm" href="#/intake?t=list">전체 신청 ${requests.length}건 보기</a>` : ""}</div>`, { flush: true }) }] : []),
@@ -3190,6 +3216,9 @@ function intakeProposalView(out) {
       ])}</fieldset>` : ""}
     </details></div>`;
 }
+function approvalAudience(r, fallback) {
+  return r.requested_org ? audienceFields("departments", [r.requested_org.id]) : audienceFields(fallback);
+}
 function intakeScopeFields(out) {
   const p = out.proposal, pending = out.pending, scope = pending?.scope;
   const selected = new Set(scope?.tools || Object.keys(p.tools));
@@ -3202,7 +3231,7 @@ function intakeScopeFields(out) {
     const addressed = (p.address_tools || []).includes(t.name);
     const hosts = scope?.destinations?.[t.name] ?? p.tool_reviews[t.name].destinations;
     return html`<div class="intake-tool">
-      <div class="row-actions"><b>${t.name}</b><span class="chip" data-intake-action>${ACTION[action]}</span></div>
+      <div class="row-actions"><b>${t.name}</b><span class="chip" data-intake-action>${ACTION[action]}</span>${scope?.blocked_tools?.includes(t.name) ? chip("block", "차단") : ""}</div>
       ${t.description ? html`<div class="sub">${t.description}</div>` : ""}
       ${addressed ? html`<div class="sub">허용 주소 · <span data-intake-hosts>${destinationText(hosts)}</span></div>` : ""}
       ${(t.warnings || []).length ? chip("alert", "도구 설명 경고") : ""}
@@ -3216,7 +3245,7 @@ function intakeScopeFields(out) {
       </div></details></div>`;
   })}</fieldset>` : ""}
   ${pending || p.blockers.length ? "" : html`<details class="intake-options"><summary>사용 대상·기한</summary>
-    <div class="grid c2">${field.select("valid_days", "사용 기한", VALIDITY, "90")}${audienceFields("all")}</div></details>`}
+    <div class="grid c2">${field.select("valid_days", "사용 기한", VALIDITY, "90")}${approvalAudience(out.request, "all")}</div></details>`}
   ${!p.blockers.length && count && !pending ? field.text("critical_reason", "치명적 발견 수용 사유", reasonAttrs) : ""}
   ${!p.blockers.length && p.risk.tier === "very_high" ? field.text("risk_reason", "위험 수용 사유", reasonAttrs) : ""}`;
 }
@@ -3225,7 +3254,7 @@ function intakeDock(out, id, formal = false) {
   const need = p.risk.tier === "high" || p.risk.tier === "very_high" ? 2 : 1;
   return html`<div class="row-actions docked">
     ${pending ? html`<span class="small muted">${pending.approvers.length} / ${need} · ${scope.valid_days}일 · ${AUDIENCE[scope.audience || "all"]}${scope.audience_users?.length ? ` · ${scope.audience_users.join(", ")}` : ""}${scope.audience_departments?.length ? ` · ${scope.audience_departments.join(", ")}` : ""}</span>`
-      : p.blockers.length ? "" : html`<button type="button" class="link-btn small" data-act="intake-audience" data-intake-approval-scope>${AUDIENCE.all} · ${VALIDITY["90"]}</button>`}
+      : p.blockers.length ? "" : html`<button type="button" class="link-btn small" data-act="intake-audience" data-intake-approval-scope>${out.request.requested_org?.name || AUDIENCE.all} · ${VALIDITY["90"]}</button>`}
     <button class="btn" type="button" data-act="intake-reject" data-id="${id}">거부</button>
     <button class="btn primary" type="button" data-act="intake-confirm" data-id="${id}" ${p.blockers.length ? raw("disabled") : ""}>${formal ? "정식 승인" : "승인"}</button></div>`;
 }
@@ -3248,7 +3277,8 @@ async function intakeDetail(id, tab) {
   const registered = r.registered_server_id ? (await gw("registry").catch(() => null))?.registrations?.[r.registered_server_id] : null;
   let out = null;
   let previewError = "";
-  if (reviewable && !sourceRelease && APPROVABLE.includes(r.status) && (!r.registered_server_id || r.endpoint_reapproval_required || r.provisional?.open)) {
+  const sourceFormal = r.intake_kind === "repository" && r.provisional?.open && sourceApproved;
+  if (reviewable && !sourceRelease && !sourceFormal && APPROVABLE.includes(r.status) && (!r.registered_server_id || r.endpoint_reapproval_required || r.provisional?.open)) {
     for (let attempt = 0; attempt < 2 && !out; attempt += 1) {
       try {
         out = await api(`/api/mcp-requests/${id}/approval-preview`, { method: "POST", body: {} });
@@ -3281,14 +3311,25 @@ async function intakeDetail(id, tab) {
   const tier = RISK_TIER[proposedRisk?.tier || report.risk?.tier];
   const grade = (value, map) => (map[value] ? chip(...map[value]) : "");
   const dataClass = proposed?.data_class || r.risk_input?.data_class;
-  const summary = kv([["신청자", r.submitter_name || r.submitted_by], ["사용 목적", r.purpose],
+  const sourceChoice = reviewable && (sourceFormal || (sourceRelease && r.status === "VALIDATED" && !sourceApproved));
+  const choices = sourceChoice ? panel("승인 범위", html`<form id="source-approve" class="form stack">${approvalAudience(r, r.own ? "all" : "requester")}</form>`) : "";
+  const editable = sourceChoice || (out && !out.pending && !out.proposal.blockers.length);
+  const review = out?.request.tool_review || r.tool_review;
+  const currentBlocks = registered ? registered.blocked_tools
+    : (out?.pending?.scope || evidence.one_click_scope || evidence.source_approval)?.blocked_tools;
+  const controls = editable ? { form: sourceChoice ? "source-approve" : "intake-approve",
+    has: (name) => sourceChoice || Object.hasOwn(out.proposal.tools, name) } : null;
+  const summary = kv([["신청자", r.submitter_name || r.submitted_by], ["신청 범위", r.requested_org ? r.requested_org.name + " 한정" : "조직 제한 없음"], ["사용 목적", r.purpose],
     ["주소", r.endpoint_url ? html`<span class="mono">${r.endpoint_url}</span>` : html`<span class="mono">${[r.repository_url, r.repository_path].filter(Boolean).join("/")}</span>`],
     ["종류", remote ? "원격 MCP" : "소스 코드"], ["데이터 등급", DATA_CLASS[dataClass]], ["위험 등급", tier ? chip(...tier) : ""],
     ["공급자 평판", grade(evidence.supplier_reputation?.grade, SUPPLIER_GRADE)],
     ["패키지 평판", remote ? "해당 없음" : grade(evidence.reputation_summary?.grade, REPUTATION_GRADE)]]);
   const view = tabGroups([[
-    { key: "summary", label: "요약", body: html`<div class="stack">${panel("도구", toolReviewView(r.tool_review), { flush: true,
-      sub: [toolReviewLine(r.tool_review), r.tool_review?.static ? "소스에서 읽은 도구" : ""].filter(Boolean).join(" · ") })}${intakeCard ? html`<a class="intake-card-line" href="#/intake/${encodeURIComponent(id)}?t=policies">${chip(...CARD_LEVEL[intakeCard.level])}<span>${`도입 점검 ${intakeCard.total}개 · 충족 ${intakeCard.counts.pass} · 확인 필요 ${intakeCard.counts.watch} · 미충족 ${intakeCard.counts.fail}`}</span><b>${intakeCard.score ?? "—"}점</b></a>` : ""}${r.provisional?.open ? panel("선허용", html`<p>${r.provisional.kind === "source" ? "정식 승인하면 기한이 90일로 바뀌고, 승인 취소하면 바로 닫힙니다."
+    { key: "summary", label: "요약", body: html`<div class="stack">${choices}<div class="row-actions"><button class="btn sm" type="button" data-act="intake-reputation">선허용·평판 기준</button>
+      ${report.criteria ? chip("outline", report.criteria.provisional_enabled ? "선허용 사용" : "선허용 끔") : ""}</div>${panel("도구", toolReviewView(review, controls), { flush: true,
+      end: editable && review?.tools.length ? html`<span class="small" data-block-count>차단 0개</span>`
+        : currentBlocks?.length ? chip("block", "차단 · " + currentBlocks.join(", ")) : "",
+      sub: [toolReviewLine(review), review?.static ? "소스에서 읽은 도구" : ""].filter(Boolean).join(" · ") })}${intakeCard ? html`<a class="intake-card-line" href="#/intake/${encodeURIComponent(id)}?t=policies">${chip(...CARD_LEVEL[intakeCard.level])}<span>${`도입 점검 ${intakeCard.total}개 · 충족 ${intakeCard.counts.pass} · 확인 필요 ${intakeCard.counts.watch} · 미충족 ${intakeCard.counts.fail}`}</span><b>${intakeCard.score ?? "—"}점</b></a>` : ""}${r.provisional?.open ? panel("선허용", html`<p>${r.provisional.kind === "source" ? "정식 승인하면 기한이 90일로 바뀌고, 승인 취소하면 바로 닫힙니다."
         : "정식 승인하면 사용 대상과 기한을 새로 정하고, 회수하면 바로 닫힙니다."}</p>
       ${kv([r.provisional.kind === "source" ? ["열린 범위", "소스 승인(신청자)"] : ["먼저 열린 도구", r.provisional.tools.join(", ")], ...(r.provisional.deferred?.length ? [["정식 승인 뒤 열리는 도구", r.provisional.deferred.join(", ")]] : []),
         ["열린 근거", r.provisional.basis === "preapproval" ? "사전 승인 목록" : r.provisional.kind === "source" ? "High 이상 발견 없음 · 패키지 평판 높음" : "공급자 평판 높음 · 도구 설명 검사 통과"], ["만료", when(r.provisional.valid_until)]])}`) : ""}${out ? panel("신청 정보", intakeProposalView(out)) : ""}${previewError ? html`<div class="note warn" role="alert">${previewError}</div>` : ""}${evidence.managed_source_pending ? panel("PC 연결", evidence.managed_source_error ? html`<div class="note warn">PC에 연결하지 못했습니다: ${evidence.managed_source_error}</div>` : html`<p>PC에 등록하는 중</p>`) : ""}
@@ -3302,14 +3343,14 @@ async function intakeDetail(id, tab) {
       actions: Object.values(proposed?.tools || {}).map((a) => (typeof a === "string" ? a : a?.action)).filter(Boolean) }) }] : []),
   ], [
     ...(by.findings || by.secrets || by.scanners ? [{ key: "scan", label: "검사", body: part(["scanners", "findings", "secrets"]) }] : []),
-    { key: "reputation", label: "평판", body: by.reputation.body },
+    { key: "reputation", label: "평판", body: html`<div class="stack">${reviewCriteria(report)}${by.reputation.body}</div>` },
     ...(by.sbom ? [{ key: "sbom", label: "구성요소", n: by.sbom.n, body: by.sbom.body }] : []),
     { key: "source", label: "출처", body: html`<div class="stack">${by.provenance.body}${r.internal_repo_url ? html`<div class="row-actions"><a class="btn sm" href="${sameSite(r.internal_repo_url)}" target="_blank" rel="noopener noreferrer">사내 저장소 ↗</a></div>` : ""}</div>` },
     { key: "exit", label: "종료 조건", body: termsBody },
     { key: "records", label: "기록", n: by.records.n, body: by.records.body },
   ]], ["", "증거"]);
   const dockCase = out && !needLocal;
-  const primary = html`${reviewable && r.intake_kind === "repository" && r.provisional?.open ? html`<button class="btn primary" data-act="intake-source-approve" data-id="${id}">정식 승인</button>` : ""}${reviewable && sourceRelease && r.status === "VALIDATED" ? html`<button class="btn primary" data-act="intake-source-approve" data-id="${id}" ${!sourceApproved && sourceRunnable(r) ? raw(`data-audience="${r.own ? "all" : "requester"}"`) : ""}>${sourceApproved ? "게시 재시도" : sourceRunnable(r) ? "승인" : "소스만 승인"}</button>` : ""}
+  const primary = html`${reviewable && r.intake_kind === "repository" && r.provisional?.open ? html`<button class="btn primary" data-act="intake-source-approve" data-id="${id}">정식 승인</button>` : ""}${reviewable && sourceRelease && r.status === "VALIDATED" ? html`<button class="btn primary" data-act="intake-source-approve" data-id="${id}" >${sourceApproved ? "게시 재시도" : sourceRunnable(r) ? "승인" : "소스만 승인"}</button>` : ""}
     ${reviewable && !dockCase && ["HOLD", "VALIDATED", "FAILED", "REMOTE_REVIEWED"].includes(r.status) ? html`<button class="btn" data-act="intake-reject" data-id="${id}">거부</button>` : ""}`;
   const more = html`${r.intake_kind !== "remote-endpoint" && (["HOLD", "FAILED"].includes(r.status) || r.endpoint_reapproval_required) ? html`<button type="button" data-act="intake-queue" data-id="${id}">재검증</button>` : ""}
     ${reviewable && report.gate?.critical?.count && !report.gate.critical.covered && ["HOLD", "VALIDATED"].includes(r.status) ? html`<button type="button" data-act="intake-accept-risk" data-id="${id}" data-name="${r.display_name}">위험 수용</button>` : ""}
@@ -3471,7 +3512,7 @@ function reputationScope(m, dep) {
 const OUT_OF_SCOPE = "신청 경로 밖 · 판정 제외";
 const SUPPLIER_GRADE = { trusted: ["allow", "높음"], review: ["alert", "보통"], unknown: ["outline", "판별 불가"], failed: ["block", "낮음"] };
 const SUPPLIER_REASON = { REGISTRY_DEPRECATED: "공식 목록에서 지원 중단 표시", REPOSITORY_ARCHIVED: "저장소 보관 처리됨", TLS_EXPIRED: "인증서 만료",
-  TLS_UNVERIFIED: "인증서 검증 실패", DOMAIN_NEW: "도메인 등록 30일 이내", REGISTRY_VERIFIED: "공식 목록 등재·게시자 확인", DOMAIN_AGED: "도메인 등록 1년 이상",
+  TLS_UNVERIFIED: "인증서 검증 실패", DOMAIN_NEW: "도메인 등록 30일 미만", REGISTRY_VERIFIED: "공식 목록 등재·게시자 확인", DOMAIN_AGED: "도메인 등록 1년 이상",
   TLS_ORGANIZATION: "조직 확인 인증서", GITHUB_VERIFIED: "GitHub 조직 도메인 확인", GITHUB_ESTABLISHED: "GitHub 1년 이상·별 100개 이상", LOOKUP_FAILED: "조회 실패" };
 const SUPPLIER_PUBLISHER = { domain: "도메인 소유 확인", github: "GitHub 계정 확인" };
 function supplierRows(sig) {
@@ -3482,10 +3523,34 @@ function supplierRows(sig) {
       reg?.listed ? [reg.name, SUPPLIER_PUBLISHER[reg.publisher]].filter(Boolean).join(" · ") : "—")],
     ["TLS 인증서", lookup(tls, tls?.verified && !tls?.expired ? chip("allow", "확인") : chip("block", tls?.expired ? "만료" : "검증 실패"),
       tls?.verified ? [`발급 ${tls.issuer || "—"}`, tls.organization ? `조직 ${tls.organization}` : "조직 확인 없음", `만료까지 ${tls.days_left}일`].join(" · ") : tls?.error || "—")],
-    ["도메인 등록", lookup(dom, dom?.age_days < 30 ? chip("block", "30일 이내") : chip("allow", "확인"), `${dom?.domain || ""} · ${dom?.registered || "—"} (${dom?.age_days}일 전)`)],
+    ["도메인 등록", lookup(dom, dom?.age_days < 30 ? chip("block", "30일 미만") : chip("allow", "확인"), `${dom?.domain || ""} · ${dom?.registered || "—"} (${dom?.age_days}일 전)`)],
     ["GitHub 게시자", lookup(git, git?.found ? (git.archived ? chip("block", "보관됨") : git.verified ? chip("allow", "조직 확인") : chip("outline", "미확인")) : chip("outline", "계정 없음"),
-      git?.found ? [git.owner, git.kind, git.created ? `생성 ${git.created}` : "", git.stars != null ? `별 ${git.stars}` : "", git.pushed ? `마지막 푸시 ${git.pushed}` : ""].filter(Boolean).join(" · ") : git?.owner || "—")],
+      git?.found ? [git.owner, git.kind, git.created ? `생성 ${git.created} (${git.account_days}일 전)` : "", git.stars != null ? `별 ${git.stars}` : "", git.pushed ? `마지막 푸시 ${git.pushed}` : ""].filter(Boolean).join(" · ") : git?.owner || "—")],
   ].filter(([, cell]) => cell);
+}
+function reviewCriteria(report) {
+  const c = report.criteria;
+  if (!c) return "";
+  const remote = report.request.intake_kind === "remote-endpoint";
+  const opening = remote
+    ? [["대상", "미등록 주소 · 도구 조회 성공 · 설명 경고 없음 · 공급자 평판 높음"],
+       ["데이터 등급", c.classes.map((x) => DATA_CLASS[x]).join(" · ")],
+       ["위험 등급", c.tiers.map((x) => RISK_TIER[x][1]).join(" · ")],
+       ["열리는 범위", "신청자만 · 읽기 도구 · 주소 인자가 있으면 허용 호스트 확인"]]
+    : [["대상", "직원 신청 · 소스 검증 완료 · 검사 통과"],
+       ["검사", "High 이상 발견 없음 · 악성 패키지 없음 · 패키지 평판 높음"],
+       ["열리는 범위", "신청자만 · 소스 승인"]];
+  return html`<div class="stack">
+    ${panel("선허용 기준", kv([...opening, ["기한", `${c.days}일`]]),
+      { status: c.provisional_enabled ? chip("allow", "사용") : chip("outline", "끔") })}
+    ${panel("공급자 평판 기준", kv([
+      ["낮음 · 우선 적용", `도메인 등록 ${c.new_days}일 미만 · 저장소 보관 처리 · TLS 만료 또는 검증 실패 · 공식 목록 지원 중단 중 하나`],
+      ["높음", `GitHub 조직 도메인 확인 또는 긍정 신호 ${c.signals}개 이상`],
+      ["GitHub", `계정 생성 ${c.old_days}일 이상이고 저장소 별 ${c.stars}개 이상이면 긍정 신호 1개`],
+      ["도메인 등록", `등록 ${c.old_days}일 이상이면 긍정 신호 1개`],
+      ["기타 긍정 신호", "공식 MCP 목록 등재 및 게시자 확인 · 조직 확인 TLS 인증서"],
+      ["보통", "조회 성공 · 높음과 낮음 기준에 해당 없음"],
+      ["판별 불가", "조회에 성공한 항목 없음"]]))}</div>`;
 }
 function supplierView(sum) {
   if (!sum) return empty("조사 전");
@@ -5367,19 +5432,15 @@ const ACTIONS = {
     const r = await api(`/api/mcp-requests/${el.dataset.id}/exit-terms`, { method: "PUT", body });
     toast(r.message); reload();
   },
+  async "intake-reputation"() { await ACTIONS.tab($("#p-tab-reputation")); },
   async "intake-audience"() {
     await ACTIONS.tab($("#p-tab-scope"));
     const box = [...document.querySelectorAll("#intake-approve details.intake-options")].find((d) => d.querySelector("[data-audience]"));
     if (box) { box.open = true; box.querySelector("[data-audience]").focus(); }
   },
   async "intake-source-approve"(el) {
-    let body;
-    if (el.dataset.audience) {
-      await loadOrgUnits();
-      const fd = await ask({ title: "승인 · 사용 대상", fields: audienceFields(el.dataset.audience), confirm: "승인" });
-      if (!fd) return;
-      body = audienceBody(fd);
-    }
+    const form = $("#source-approve"), fd = form && new FormData(form);
+    const body = fd ? { ...audienceBody(fd), blocked_tools: fd.getAll("blocked_tools") } : null;
     const r = await api(`/api/mcp-requests/${el.dataset.id}/source-approve`, { method: "POST", ...(body ? { body } : {}) });
     toast(r.message);
     route();
@@ -5411,6 +5472,7 @@ const ACTIONS = {
     const assurance = scope?.supplier_assurance || Object.fromEntries(Object.keys(ASSURANCE_LABELS).map((key) => [key, given(out.proposal.supplier_assurance, key)])
       .filter(([, value]) => typeof value === "string"));
     const result = await api(`/api/mcp-requests/${ctx.id}/approve-and-register`, { method: "POST", body: {
+      blocked_tools: scope ? scope.blocked_tools || [] : fd.getAll("blocked_tools"),
       proposal_sha256: out.proposal_sha256, valid_days: scope?.valid_days ?? Number(validDays),
       critical_reason: critical, risk_reason: accepted, supplier_assurance: assurance, actions, destinations,
       ...(scope ? { audience: scope.audience || "all", audience_users: scope.audience_users || [], audience_org_ids: scope.audience_org_ids || [],
@@ -5920,7 +5982,7 @@ const FORMS = {
       return;
     }
     const body = { intake_kind: repository ? "repository" : "remote-endpoint", [address]: target, purpose: String(fd.get("purpose")).trim() };
-    for (const key of ["display_name", "endpoint_request_id"]) {
+    for (const key of ["display_name", "endpoint_request_id", "requested_org_id"]) {
       const value = String(fd.get(key) || "").trim();
       if (value) body[key] = value;
     }
@@ -6076,6 +6138,11 @@ document.addEventListener("change", (event) => {
     ACTIONS["registry-export"]({ dataset: { format } }).catch((error) => toast(error.message, true))
       .finally(() => { select.value = ""; select.disabled = false; });
     return;
+  }
+  if (event.target.name === "blocked_tools" && event.target.form) {
+    const count = new FormData(event.target.form).getAll("blocked_tools").length;
+    const label = $("[data-block-count]");
+    if (label) label.textContent = `차단 ${count}개`;
   }
   if (event.target.matches("[data-audience]")) {
     const users = event.target.form.querySelector("[data-audience-users]");

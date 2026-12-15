@@ -721,6 +721,7 @@ input::placeholder,textarea::placeholder{color:var(--ink-3);opacity:1}
 .inline-filter{display:inline-flex;flex-direction:row;align-items:center;gap:8px;font-size:13px;color:var(--ink-2);font-weight:600}.inline-filter select{min-width:200px}
 .data th.num{text-align:right}
 .link-btn{background:none;border:0;padding:0;color:var(--ink-2);text-decoration:underline dotted;text-underline-offset:3px;cursor:pointer;font:inherit}.link-btn:hover{color:var(--ink)}
+.tool-review input[type="checkbox"]{width:18px;height:18px;margin:2px 4px;cursor:pointer;accent-color:var(--red)}
 .tool-review td{vertical-align:top}.tool-review .finding{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-height:24px}.tool-review .finding .sub{flex-basis:100%}.tool-review .basis-chip{margin:0 4px 4px 0}
 
 /* Home: work and current state on top, the chosen period's calls below. */

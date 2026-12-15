@@ -518,6 +518,8 @@ ALTER TABLE mcp_tools ADD COLUMN IF NOT EXISTS observed_output_schema_hash text
   DEFAULT '74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b';
 ALTER TABLE mcp_tools ADD COLUMN IF NOT EXISTS approved_output_schema_hash text;
 
+-- The applicant's requested unit is a snapshot, separate from scan evidence and from the approved audience.
+ALTER TABLE mcp_intake_requests ADD COLUMN IF NOT EXISTS requested_org jsonb;
 ALTER TABLE mcp_intake_requests ADD COLUMN IF NOT EXISTS requested_tools jsonb NOT NULL DEFAULT '[]';
 
 -- Credentials an employee connects for a service that must see that employee (GitHub). Ciphertext only

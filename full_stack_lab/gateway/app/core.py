@@ -974,6 +974,12 @@ async def register_server(request: dict, actor: str) -> dict:
                     "allowed_resources": []}
     async with REGISTER_LOCK:
         doc = registry.runtime()
+        # Seed the same controls used by the post-approval editor before publishing the first catalog.
+        # Replaying a completed registration must not undo an administrator's later unblock.
+        grant = evidence.get("one_click_scope") or evidence.get("source_approval") or {}
+        blocks = set(grant.get("blocked_tools") or [])
+        if blocks:
+            spec["block_grant"] = grant.get("valid_until") or grant.get("at")
         if previous := doc["servers"].get(server_id):
             # Registering a live id again (provisional to formal approval) rebuilds the spec from the approval;
             # what an administrator changed after approval stays unless the new approval dropped the tool.
@@ -981,8 +987,12 @@ async def register_server(request: dict, actor: str) -> dict:
                 for key in ("window_document_limit", "window_minutes", "confirm"):
                     if key not in item and key in ((previous.get("tool_reviews") or {}).get(name) or {}):
                         item[key] = previous["tool_reviews"][name][key]
-            if kept := sorted(set(previous.get("blocked_tools") or []) & set(spec["tools"])):
-                spec["blocked_tools"] = kept
+            if (spec.get("block_grant") and spec["block_grant"] == previous.get("block_grant")
+                    and previous.get("intake_id") == spec["intake_id"]):
+                blocks.clear()
+            blocks.update(previous.get("blocked_tools") or [])
+        if kept := sorted(blocks & set(spec["tools"])):
+            spec["blocked_tools"] = kept
         doc["servers"][server_id] = spec
         doc["contracts"][server_id] = contract
         doc["usage_relationships"] = [r for r in doc["usage_relationships"] if r["id"] != relationship["id"]] + [relationship]
@@ -1027,7 +1037,8 @@ async def register_server(request: dict, actor: str) -> dict:
     await review.record_event(
         "server-register", "approved", "server", server_id, actor, applicant=intake["submitted_by"],
         reason=request.get("purpose") or request["display_name"],
-        scope={"intake": str(intake_id), "tools": spec["tools"], "valid_until": valid_until, "data_class": request["data_class"],
+        scope={"intake": str(intake_id), "tools": spec["tools"], "blocked_tools": spec.get("blocked_tools", []),
+               "valid_until": valid_until, "data_class": request["data_class"],
                "residency": server_location,
                "artifact_sha256": ((spec["provenance"].get("artifact") or {}).get("sha256")), "version": spec["provenance"].get("version"),
                "impact": {name: high_impact.normalize(item) for name, item in tool_reviews.items()},

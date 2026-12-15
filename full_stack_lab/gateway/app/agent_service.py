@@ -312,6 +312,8 @@ class McpIntake(StrictModel):
     # Optional on the wire for older clients; approval holds a request that has none.
     risk_input: ImpactInput | None = None
     data_class: Literal["public", "nonimportant", "important"] = "nonimportant"
+    # An employee may request only their own active unit. A reviewer can approve a different scope.
+    requested_org_id: UUID | None = None
     requested_tools: list[str] = Field(default_factory=list, max_length=300)
     # An administrator writing up an employee's request from their PC (`mint request`): the employee is the applicant.
     endpoint_request_id: UUID | None = None
@@ -419,7 +421,10 @@ async def me(authorization: str | None = Header(default=None)):
     # 직원도 사내 저장소를 읽을 수 있다. 다운로드는 /auth/gitea가 막는다.
     git_url = os.getenv("GITEA_PUBLIC_URL", "") if field else ""
     # The org page keeps company repositories separate from the personal dashboard.
-    return {**console_user(user), "principal": user["principal"], "solo_approval": review.solo_operator(user), "synthetic": not field,
+    unit = await db.fetch_one(
+        """SELECT u.id::text, u.name FROM principals p JOIN org_units u ON u.id=p.org_unit_id
+           WHERE p.token=%s AND u.status='active'""", (user["principal"],))
+    return {**console_user(user), "org_unit": unit, "principal": user["principal"], "solo_approval": review.solo_operator(user), "synthetic": not field,
             "managed_required": user["managed_required"],
             "managed_devices": await db.fetch_all(
                 "SELECT endpoint_id,hostname,managed_state,status,heartbeat_at,last_seen_at,detail->>'mode' AS mode,platform FROM endpoint_agents WHERE owner_token=%s AND device_epoch IS NOT NULL",
@@ -1539,7 +1544,7 @@ async def intake_rows(user: dict) -> list[dict]:
     query = """SELECT r.id, r.submitted_by, r.display_name, r.repository_url, r.repository_path, r.requested_transport, r.purpose,
                       r.status, r.risk_level, r.review_note, r.reviewed_by, r.reviewed_at, r.created_at, r.updated_at,
                       r.commit_sha, r.source_ref, r.evidence, r.validated_at, r.exit_terms, r.internal_repo_url,
-                      r.registered_server_id, r.intake_kind, r.endpoint_url, r.provenance, r.risk_input, r.requested_tools,
+                      r.registered_server_id, r.intake_kind, r.endpoint_url, r.provenance, r.risk_input, r.requested_tools, r.requested_org,
                       (r.submitted_by = %s OR p.user_id = %s) AS own, s.endpoint AS registered_endpoint, s.lifecycle AS registered_lifecycle, s.status AS registered_status,
                       COALESCE(p.display_name, p.user_id, r.submitted_by) AS submitter_name,
                       EXISTS (SELECT 1 FROM mcp_runtimes rt WHERE rt.intake_id=r.id) AND
@@ -1611,6 +1616,27 @@ async def list_mcp_requests(authorization: str | None = Header(default=None)):
     """도입 신청 목록. 관리자는 전체, 그 외에는 자기 신청만 본다."""
     user = await current_identity(authorization)
     return {"requests": await intake_rows(user)}
+
+
+@app.get("/api/mcp-catalog/unregistered")
+async def unregistered_servers(user: dict = Depends(admin_caller)):
+    """Inventory only. Do not promote a pending intake into either execution catalog."""
+    rows = await db.fetch_all(
+        """SELECT id, display_name, intake_kind, status, requested_org, created_at,
+                  evidence->'audience_departments' AS departments,
+                  evidence->'audience_principals' ? '*' AS everyone,
+                  jsonb_array_length(evidence->'audience_principals') AS recipient_count,
+                  evidence ? 'managed_source_error' AS connection_error,
+                  evidence ? 'managed_source_pending' AS connecting,
+                  evidence->'source_approval'->>'expires_at' AS expires_at,
+                  evidence ? 'source_approval' AS source_only,
+                  COALESCE(evidence->'source_approval'->'blocked_tools',
+                           evidence->'one_click_scope'->'blocked_tools', '[]') AS blocked_tools
+             FROM mcp_intake_requests
+            WHERE registered_server_id IS NULL AND revision_server_id IS NULL
+              AND status NOT IN ('REJECTED','FAILED') AND NOT (evidence ? 'deregistered')
+            ORDER BY created_at DESC, id""")
+    return {"servers": rows}
 
 
 @app.get("/api/mcp-catalog/search")
@@ -1851,18 +1877,27 @@ async def create_mcp_request(request: McpIntake, authorization: str | None = Hea
     # Submitting is the applicant's own consent to use this service for this purpose; it is recorded as
     # such, apart from the operator approval that may follow.
     async with db.transaction() as connection:
+        requested_org = None
+        if request.requested_org_id:
+            requested_org = await db.fetch_one(
+                """SELECT u.id::text, u.name FROM org_units u JOIN principals p ON p.token=%s
+                   WHERE u.id=%s AND u.status='active' AND p.status='active'
+                     AND (p.org_unit_id=u.id OR %s) FOR SHARE OF u,p""",
+                (applicant, request.requested_org_id, "admin" in user["roles"]), connection=connection)
+            if not requested_org:
+                raise HTTPException(422, "신청할 수 있는 조직을 다시 확인하세요.")
         row = await (await connection.execute(
             """INSERT INTO mcp_intake_requests(
                      id, submitted_by, display_name, repository_url, requested_transport,
-                     purpose, exit_terms, status, intake_kind, endpoint_url, risk_input, requested_tools, repository_path, evidence
-                 ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                     purpose, exit_terms, status, intake_kind, endpoint_url, risk_input, requested_tools, repository_path, evidence, requested_org
+                 ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                  RETURNING id, display_name, repository_url, repository_path, requested_transport, purpose,
-                           status, risk_level, exit_terms, created_at, intake_kind, endpoint_url""",
+                           status, risk_level, exit_terms, created_at, intake_kind, endpoint_url, requested_org""",
             (uuid4(), applicant, display_name, repository_url,
              transport, request.purpose, Jsonb({}),
              "HOLD" if endpoint else "VALIDATION_QUEUED", request.intake_kind, endpoint,
              Jsonb(applicant_input), Jsonb(sorted(requested)),
-             "" if endpoint else repository_path, Jsonb(collected)))).fetchone()
+             "" if endpoint else repository_path, Jsonb(collected), Jsonb(requested_org) if requested_org else None))).fetchone()
         if row and request.endpoint_request_id:
             await connection.execute(
                 "UPDATE endpoint_mcp_requests SET status='CLOSED', intake_id=%s, closed_by=%s, closed_at=now() WHERE id=%s AND status='OPEN'",
@@ -1871,7 +1906,7 @@ async def create_mcp_request(request: McpIntake, authorization: str | None = Hea
             await review.record_event("user-consent", "recorded", "intake", row["id"], applicant,
                                       applicant=applicant, reason=request.purpose,
                                       scope={"kind": request.intake_kind, "target": endpoint or "/".join(filter(None, (repository_url, repository_path))),
-                                             "transport": transport}, connection=connection)
+                                             "transport": transport, "requested_org": requested_org}, connection=connection)
     if row:
         # The administrator hears of a waiting review where the team already talks (Slack or a webhook); best-effort.
         from . import alert_delivery
@@ -1989,7 +2024,11 @@ async def intake_report(request_id: UUID, authorization: str | None = Header(def
     if (row.get("evidence") or {}).get("provisional"):
         server = await db.fetch_one("SELECT status FROM mcp_servers WHERE id=%s", (row.get("registered_server_id"),))
         row = {**row, "provisional": provisional_state({**row, "registered_status": server and server["status"]})}
-    return {"request": row, "reports": reports, "artifacts": available,
+    return {"request": row, "reports": reports,
+            "criteria": {"provisional_enabled": await provisional_enabled(), "days": provisional.DEFAULT_DAYS,
+                         "classes": provisional.DATA_CLASSES, "tiers": provisional.TIERS,
+                         "new_days": supplier_reputation.NEW_DAYS, "old_days": supplier_reputation.OLD_DAYS,
+                         "stars": supplier_reputation.STARS, "signals": supplier_reputation.MIN_SIGNALS}, "artifacts": available,
             "risk": {**risk_tier.assess(row.get("risk_input")), "package": risk_tier.package(row.get("risk_input"), row)},
             "exit_terms_discovery": (row.get("evidence") or {}).get("exit_terms_discovery"),
             "gate": await review.intake_gate(row), "events": await review.events_for("intake", request_id),
@@ -2703,7 +2742,15 @@ class ApprovalPreview(StrictModel):
     pass
 
 
+def approval_blocks(names: list[str], available) -> list[str]:
+    blocked = set(names)
+    if blocked and not blocked.issubset(available):
+        raise HTTPException(422, "차단 도구가 승인 범위에 없습니다. 도구 목록을 확인하세요.")
+    return sorted(blocked)
+
+
 class OneClickApproval(StrictModel):
+    blocked_tools: list[str] = Field(default_factory=list, max_length=300)
     proposal_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     tools: list[str] = Field(default_factory=list, min_length=1, max_length=300)
     valid_days: int = Field(default=90, ge=1, le=365)
@@ -2976,7 +3023,8 @@ async def managed_source_plan(row: dict, decision: dict) -> dict:
 
 
 async def publish_source_approval(row: dict, actor: str, *, days: int = SOURCE_APPROVAL_DAYS,
-                                  provisional_marker: dict | None = None, audience: dict | None = None) -> None:
+                                  provisional_marker: dict | None = None, audience: dict | None = None,
+                                  blocked_tools: list[str] | None = None) -> None:
     request_id = row["id"]
     evidence = row.get("evidence") or {}
     previous = evidence.get("source_approval") or {}
@@ -3007,6 +3055,8 @@ async def publish_source_approval(row: dict, actor: str, *, days: int = SOURCE_A
     decision = {"commit_sha": row["commit_sha"], "scan_sha256": scanned, "artifact_sha256": artifact,
                 "actor": previous["actor"] if previous else actor, "at": approved_at.isoformat(),
                 "expires_at": until.isoformat()}
+    if blocks := previous.get("blocked_tools", []) if previous else blocked_tools:
+        decision["blocked_tools"] = blocks
     if acceptance:
         decision["risk_acceptance_id"] = acceptance["id"]
     record["verification"] = {**(record.get("verification") or {}), **checked, "by": actor, "at": now.isoformat()}
@@ -3024,7 +3074,7 @@ async def publish_source_approval(row: dict, actor: str, *, days: int = SOURCE_A
         kind="intake-source-publish" if previous else "intake-source-approve",
         outcome="recorded" if previous else "approved", target_kind="intake", target_id=request_id,
         actor=actor, applicant=row["submitted_by"], reason="검사 기준 선허용" if provisional_marker else None,
-        scope={**decision, **({"provisional": True, **provisional_marker} if provisional_marker else {})})
+        scope={**decision, **(audience or {}), **({"provisional": True, **provisional_marker} if provisional_marker else {})})
     if not updated:
         raise HTTPException(409, "검사 결과가 바뀌었습니다. 보고서를 다시 확인하세요.")
 
@@ -3107,15 +3157,21 @@ async def provisional_source_watch() -> None:
         await asyncio.sleep(30)
 
 
-async def formalize_provisional_source(row: dict, actor: str) -> None:
+async def formalize_provisional_source(row: dict, actor: str, audience: dict | None = None,
+                                       blocked_tools: list[str] | None = None) -> None:
     """An administrator's approval of a source opened by the checks: the full period, the administrator as approver,
     and a fresh registration from it (the provisional one is not renewed)."""
     evidence = row["evidence"]
     now = datetime.now(UTC)
     decision = {**evidence["source_approval"], "actor": actor, "at": now.isoformat(),
                 "expires_at": (now + timedelta(days=SOURCE_APPROVAL_DAYS)).isoformat()}
-    plan = await managed_source_plan(row, decision)
-    updated = {**{k: v for k, v in evidence.items() if k != "provisional"}, **plan, "source_approval": decision,
+    if blocked_tools:
+        decision["blocked_tools"] = blocked_tools
+    base = {k: v for k, v in evidence.items() if k != "provisional"
+            and not (audience and k in ("audience_org_ids", "audience_departments"))}
+    base.update(audience or {})
+    plan = await managed_source_plan({**row, "evidence": base}, decision)
+    updated = {**base, **plan, "source_approval": decision,
                "provisional_ended": {"by": actor, "at": now.isoformat(), "how": "formal-approval"}}
     changed = await review.transition(
         """UPDATE mcp_intake_requests SET evidence=%s, reviewed_by=%s, reviewed_at=now(), updated_at=now(),
@@ -3123,12 +3179,13 @@ async def formalize_provisional_source(row: dict, actor: str) -> None:
             WHERE id=%s AND status='APPROVED' AND evidence=%s RETURNING id""",
         (Jsonb(updated), actor, bool(plan), row["id"], Jsonb(evidence)),
         kind="intake-source-approve", outcome="approved", target_kind="intake", target_id=row["id"],
-        actor=actor, applicant=row["submitted_by"], scope={**decision, "provisional_ended": True})
+        actor=actor, applicant=row["submitted_by"], scope={**decision, **(audience or {}), "provisional_ended": True})
     if not changed:
         raise HTTPException(409, "신청이 변경되었습니다. 다시 열어 확인하세요.")
 
 
 class SourceAudience(StrictModel):
+    blocked_tools: list[str] = Field(default_factory=list, max_length=300)
     audience: Literal["all", "requester", "selected", "departments"]
     audience_users: list[str] = Field(default_factory=list, max_length=100)
     audience_org_ids: list[UUID] = Field(default_factory=list, max_length=50)
@@ -3138,7 +3195,13 @@ class SourceAudience(StrictModel):
 async def approve_intake_source(request_id: UUID, user: dict = Depends(admin_caller), body: SourceAudience | None = None):
     async with INTAKE_APPROVAL_LOCK:
         row = await approval_row(request_id, user)
-        if body and row["intake_kind"] == "repository" and row["status"] == "VALIDATED":
+        if not body and row.get("requested_org"):
+            body = SourceAudience(audience="departments", audience_org_ids=[row["requested_org"]["id"]])
+        blocked = []
+        if body and row["intake_kind"] == "repository":
+            if body.blocked_tools:
+                known = intake_proposal.request_tools_review(row.get("evidence") or {})
+                blocked = approval_blocks(body.blocked_tools, {t["name"] for t in (known or {}).get("tools", [])})
             # The same audience choice as any other approval: the PC run this source is registered for follows it.
             units = await resolve_units(body.audience_org_ids, None) if body.audience == "departments" else []
             chosen = {"audience_principals": await resolve_audience(body.audience, body.audience_users, row["submitted_by"],
@@ -3149,11 +3212,11 @@ async def approve_intake_source(request_id: UUID, user: dict = Depends(admin_cal
             chosen = None
         if (row["intake_kind"] == "repository" and row["status"] == "APPROVED"
                 and (provisional_state(row) or {}).get("open") and (row.get("evidence") or {}).get("source_approval")):
-            await formalize_provisional_source(row, user["principal"])
+            await formalize_provisional_source(row, user["principal"], chosen, blocked)
             return {"message": "정식 승인했습니다. 선허용을 정식 승인으로 바꿨습니다."}
         if row["intake_kind"] != "repository" or row["status"] != "VALIDATED" or not row.get("commit_sha"):
             raise HTTPException(409, "저장소 검사가 끝난 신청만 승인할 수 있습니다.")
-        await publish_source_approval(row, user["principal"], audience=chosen)
+        await publish_source_approval(row, user["principal"], audience=chosen, blocked_tools=blocked)
     return {"message": "승인했습니다. 신청자가 CLIMINT에서 소스를 받을 수 있습니다."}
 
 
@@ -3236,6 +3299,7 @@ async def preview_intake_approval(request_id: UUID, request: ApprovalPreview, us
                 "approval_proposal": proposal}), request_id, Jsonb(evidence), row["status"]))
     if not changed:
         raise HTTPException(409, "신청이 변경되었습니다. 다시 열어 확인하세요.")
+    row["tool_review"] = intake_proposal.tools_review(tools)
     return {"proposal": proposal, "proposal_sha256": intake_proposal.digest(proposal), "request": row, "gate": gate,
             "local_run_preset": intake_proposal.local_run_preset(row),
             "local_run_status": intake_proposal.local_run_status(row), **env_warning(evidence)}
@@ -3264,6 +3328,8 @@ async def approve_and_register(request_id: UUID, request: OneClickApproval, user
                 raise HTTPException(422, "승인 도구 목록이 비어 있거나 신청 범위를 벗어났습니다.")
             if len(selected) > 300:
                 raise HTTPException(422, "한 번에 등록할 수 있는 도구는 최대 300개입니다.")
+            blocked = approval_blocks(request.blocked_tools if "blocked_tools" in request.model_fields_set
+                                      else pending["scope"].get("blocked_tools", []) if pending else [], selected)
             actions = {name: action for name, action in request.actions.items() if action != proposal["tools"].get(name)}
             # 위험 등급은 제안 분류로 산정했다. 올리면 등급이 낮게 남으므로 낮추기만 받는다.
             if not set(actions) <= set(selected) or any("rwx".index(a) > "rwx".index(proposal["tools"][n]) for n, a in actions.items()):
@@ -3276,6 +3342,9 @@ async def approve_and_register(request_id: UUID, request: OneClickApproval, user
                     len(hosts) > 10 or not all(review.DESTINATION.fullmatch(h) for h in hosts) for hosts in destinations.values()):
                 raise HTTPException(422, "허용 주소는 주소 인자가 있는 선택 도구에 호스트 이름 10개 이하로 적으세요.")
             # 두 번째 관리자까지 가기 전에, 첫 클릭에서 사용 대상을 확인한다.
+            if row.get("requested_org") and "audience" not in request.model_fields_set and not pending:
+                request.audience = "departments"
+                request.audience_org_ids = [UUID(row["requested_org"]["id"])]
             audience = await resolve_audience(request.audience, request.audience_users, row["submitted_by"], connection=lock,
                                               departments=request.audience_departments, org_ids=request.audience_org_ids)
             units = (await resolve_units(request.audience_org_ids, request.audience_departments, connection=lock)
@@ -3295,6 +3364,7 @@ async def approve_and_register(request_id: UUID, request: OneClickApproval, user
                 raise HTTPException(422, " / ".join(errors))
             scope = {"proposal_sha256": request.proposal_sha256, "tools": selected, **({"actions": actions} if actions else {}),
                      **({"destinations": destinations} if destinations else {}),
+                     **({"blocked_tools": blocked} if blocked else {}),
                      "valid_days": request.valid_days,
                      **({"audience": request.audience, "audience_users": sorted(request.audience_users)}
                         if request.audience != "all" else {}),

@@ -1,10 +1,14 @@
 """Address and purpose through approval, registration and both catalogs in an isolated lab."""
 import os
-from unittest.mock import AsyncMock, patch
+from contextlib import ExitStack
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 
-from app import agent_service as console, alert_delivery, core, main, mcp_facade, registry, supplier_reputation, upstream
+from app import agent_service as console, alert_delivery, core, db, main, mcp_facade, org_units, registry, supplier_reputation, upstream
+from app import intake_proposal, local_jobs, local_sources, review
+from app.core import canonical_hash
+from psycopg.types.json import Jsonb
 from termination_lab_support import add_principal, apply_schema, run
 
 ROOT = {"principal": "root", "user_id": "root", "roles": ["admin"]}
@@ -29,10 +33,60 @@ async def check_lists(sid, expected):
     assert {t.name for t in await mcp_facade._approved_tools("employee", sid, "staff")} == expected
 
 
+async def local_approval(client, post, row, found):
+    # Use a pinned, already-scanned source and model only the external publication and PC transport.
+    rid = row["id"]
+    tools = found["tools"]
+    await db.execute(
+        """UPDATE mcp_intake_requests SET status='VALIDATED',commit_sha=%s,validated_at=now(),source_ref='lab@1',
+                  evidence=evidence || %s, provenance=%s WHERE id=%s""",
+        ("c" * 40, Jsonb({"source_tools": tools}), Jsonb({"artifact": {"sha256": "1" * 64}}), rid))
+    grant = {"manifest": {"approval": {"generation": 1}}, "observer_device": "pc1",
+             "manifest_sha256": "2" * 64, "signature": "test"}
+    with ExitStack() as stack:
+        def stub(module, name, result, sync=False):
+            stack.enter_context(patch.object(module, name, (Mock if sync else AsyncMock)(return_value=result)))
+
+        stub(console, "collect_proposal_provenance", ({"artifact": {"sha256": "1" * 64}}, None))
+        stub(console, "publish_internal_repo", ("https://git.lab/repo", {"match": True, "sha256": "1" * 64}))
+        stub(review, "intake_gate", {"ok": True, "blockers": []})
+        stub(intake_proposal, "managed_source_spec", {"source": {"runtime": "python"}}, True)
+        stub(local_sources, "source_errors", [], True)
+        stub(console, "signed_local_run", grant)
+        stub(local_jobs, "applicant_device", "pc1")
+        stub(local_jobs, "local_block", grant, True)
+        stub(local_jobs, "approve_manifest", None)
+        stub(local_jobs, "_device", {"local_uid": 1001})
+        stub(core, "discover_for_registration", dict(found, catalog_hash=canonical_hash(tools)))
+        path = f"/{rid}/source-approve"
+        scope = {"audience": "departments", "audience_org_ids": [row["requested_org"]["id"]]}
+        await post(dict(scope, blocked_tools=["unknown"]), path, 422)
+        await post(dict(scope, blocked_tools=["save"]), path)
+        async def inventory():
+            return [r for r in (await client.get("/api/mcp-catalog/unregistered")).json()["servers"] if r["id"] == rid]
+        items = await inventory()
+        assert len(items) == 1 and items[0]["connecting"] and items[0]["blocked_tools"] == ["save"]
+        assert items[0]["departments"] == ["Lab"]
+        await core.provision_managed_sources()
+        linked = await db.fetch_one("SELECT registered_server_id,evidence->>'managed_source_error' AS error"
+                                    " FROM mcp_intake_requests WHERE id=%s", (rid,))
+        sid = linked["registered_server_id"]
+        assert sid and not await inventory(), linked
+        assert registry.server(sid)["blocked_tools"] == ["save"] and not registry.usable(sid, "outside")
+        await check_lists(sid, {"lookup"})
+        await core.set_tool_blocked(sid, "save", False, "root")
+        await check_lists(sid, {"lookup", "save"})
+        await core.set_tool_blocked(sid, "save", True, "root")
+        await check_lists(sid, {"lookup"})
+
+
 async def check():
     await apply_schema()
     await add_principal("root", "admin")
-    await add_principal("staff")
+    await add_principal("staff", department="Lab")
+    await add_principal("outside", department="Sales")
+    await org_units.migrate_departments()
+    units = {u["name"]: u["id"] for u in await org_units.units()}
     tools = [{"name": name, "description": name, "input_schema": {"type": "object", "properties": {}},
               "output_schema": None, "annotations": {"readOnlyHint": name == "lookup"}} for name in ("lookup", "save")]
     tools[1]["description"] = "Save health reports"
@@ -104,7 +158,43 @@ async def check():
                 if "save" in expected:
                     await core.set_tool_blocked(sid, "save", True, "root")
                     await check_lists(sid, expected - {"save"})
-    print("Remote intake, approved MCP list and gateway tools passed.")
+            for index, expand in enumerate((False, True)):
+                request = dict(REQUEST, endpoint_url=f"https://docs.example.test/org{index}", requested_org_id=units["Lab"])
+                with patch.object(console, "current_identity", AsyncMock(return_value=PERSON)):
+                    await post(dict(request, requested_org_id=units["Sales"]), status=422)
+                    assert (await client.get("/api/mcp-catalog/unregistered")).status_code == 403
+                    row = (await post(request))["request"]
+                rid = row["id"]
+                assert row["requested_org"] == {"id": units["Lab"], "name": "Lab"}
+                assert any(r["id"] == rid for r in (await client.get("/api/mcp-catalog/unregistered")).json()["servers"])
+                prefix = f"/{rid}/"
+                out = await post({}, prefix + "approval-preview")
+                report = (await client.get(f"/api/mcp-requests/{rid}/report")).json()
+                assert report["criteria"]["stars"] == supplier_reputation.STARS
+                assert report["request"]["requested_org"] == row["requested_org"]
+                body = {"proposal_sha256": out["proposal_sha256"], "blocked_tools": ["save", "save"]}
+                if expand:
+                    body["audience"] = "all"
+                approve = prefix + "approve-and-register"
+                await post(dict(body, blocked_tools=["missing"]), approve, 422)
+                result = await post(body, approve)
+                sid = result["server_id"]
+                assert result["status"] == "READY" and set(result["tools"]) == {"lookup", "save"}
+                assert registry.server(sid)["blocked_tools"] == ["save"]
+                assert registry.usable(sid, "outside") == expand
+                assert registry.usable(sid, "staff")
+                await check_lists(sid, {"lookup"})
+                assert not any(r["id"] == rid for r in (await client.get("/api/mcp-catalog/unregistered")).json()["servers"])
+                assert not (await db.fetch_one("SELECT enabled FROM mcp_tools WHERE server_id=%s AND name='save'", (sid,)))["enabled"]
+                await core.set_tool_blocked(sid, "save", False, "root")
+                await check_lists(sid, {"lookup", "save"})
+                await core.set_tool_blocked(sid, "save", True, "root")
+                await check_lists(sid, {"lookup"})
+            with patch.object(console, "current_identity", AsyncMock(return_value=PERSON)):
+                local = await post({"repository_url": "https://github.com/lab/local", "purpose": REQUEST["purpose"],
+                                    "requested_org_id": units["Lab"]})
+            await local_approval(client, post, local["request"], found)
+    print("Remote and local intake, audience, inventory, blocks and catalogs passed.")
     return 0
 
 

@@ -87,7 +87,7 @@ export async function myRoute(c, tab, query) {
     { key: "consent", label: "내 동의", n: pending.n || null, hot: pending.hot, body: c.html`<div class="stack">${pending.body}${history.body}</div>` },
     { key: "confirm", label: "확인 요청", n: confirm.n || null, hot: confirm.n > 0, body: confirm.body },
     { key: "mine", label: "전체 신청", n: requests.length, body: c.panel("내 신청", requests.length ? c.html`<table class="data"><thead><tr><th>서비스</th><th>상태</th><th>다음 단계</th><th>신청</th></tr></thead><tbody>
-      ${requests.map((r) => { const [stage, next] = requestStage(c, r, servers, rows); return c.html`<tr><td><b>${r.display_name}</b></td><td class="nowrap">${c.chip(...STAGE[stage])}</td>
+      ${requests.map((r) => { const [stage, next] = requestStage(c, r, servers, rows); return c.html`<tr><td><b>${r.display_name}</b>${r.requested_org ? c.html`<span class="sub">${r.requested_org.name} 한정</span>` : ""}</td><td class="nowrap">${c.chip(...STAGE[stage])}</td>
         <td class="small">${next}</td>
         <td class="small nowrap">${c.when(r.created_at)}</td></tr>`; })}</tbody></table>` : c.html`<div class="idle-state">${c.empty("신청 없음")}<a class="btn sm" href="#/my?t=new">새 신청</a></div>`, { flush: true }) },
     { key: "new", label: "새 신청", body: c.intakeNewBody(query, catalog) },

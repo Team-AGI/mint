@@ -56,7 +56,7 @@ test("the close button is the primary action only when the closing step is curre
 
 test("the running servers tab and the vulnerability scan use the same lifecycle rule", () => {
   assert.match(source, /const live = servers\.filter\(\(s\) => !s\.lifecycle \|\| s\.lifecycle === "OPERATING"\)/);
-  assert.match(source, /label: "운영 중", n: live\.length/);
+  assert.match(source, /label: "서버 목록", n: live\.length \+ \(pending\?\.length/);
 });
 
 test("duplicate numbers are removed from tabs and headers", () => {
@@ -98,10 +98,13 @@ test("the sidebar separates the people and endpoint icons and uses the glossary 
 test("the shared request form only asks for the URL and purpose and keeps the endpoint reference", () => {
   const render = new Function("t", `
     ${source.slice(source.indexOf("class Raw "), source.indexOf("const short ="))}
-    const panel = (_, body) => body, catalogResults = () => "";
+    const panel = (_, body) => body, catalogResults = () => "", viewer = {};
     ${source.slice(source.indexOf("function intakeNewBody("), source.indexOf("ROUTES.intake ="))}
     return intakeNewBody;`)(translate);
   const markup = String(render(new URLSearchParams({ asked: "request-7", source: "https://example.org", purpose: "</textarea>" })));
+  const org = String(render(new URLSearchParams(), null, [{ id: "unit-7", name: "R&D" }]));
+  assert.match(org, /name="requested_org_id"[^>]*><option value="">/);
+  assert.match(org, /value="unit-7">R&amp;D 한정/);
   const form = markup.split("</form>")[0];
   assert.deepEqual([...form.matchAll(/name="([^"]+)"/g)].map((m) => m[1]), ["source_url", "purpose", "endpoint_request_id"]);
   assert.match(form, /type="hidden" name="endpoint_request_id" value="request-7"/);

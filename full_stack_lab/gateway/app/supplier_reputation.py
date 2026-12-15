@@ -24,6 +24,7 @@ GITHUB_URL = "https://api.github.com"
 NEW_DAYS = 30
 OLD_DAYS = 365
 STARS = 100
+MIN_SIGNALS = 2
 SECOND_LEVEL = {"co", "or", "go", "ac", "ne", "com", "net", "org"}
 _REPO = re.compile(r"(?:git\+)?https?://github\.com/([^/\s]+)/([^/\s#?]+?)(?:\.git)?/?$")
 DONE, FAILED, NA = "DONE", "FAILED", "NOT_APPLICABLE"
@@ -146,7 +147,7 @@ def grade(signals: dict) -> dict:
         ("GITHUB_VERIFIED", git.get("found") and git.get("verified")),
         ("GITHUB_ESTABLISHED", git.get("found") and (git.get("account_days") or 0) >= OLD_DAYS and (git.get("stars") or 0) >= STARS)) if hit]
     # GitHub checked that a verified organization owns its domain: that alone is a known supplier.
-    trusted = len(positive) >= 2 or "GITHUB_VERIFIED" in positive
+    trusted = len(positive) >= MIN_SIGNALS or "GITHUB_VERIFIED" in positive
     return {"grade": "trusted" if trusted else "review", "reasons": positive}
 
 
