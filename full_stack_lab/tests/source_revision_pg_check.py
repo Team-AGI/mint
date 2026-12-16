@@ -171,7 +171,8 @@ async def main() -> int:
     CHECKS.ok("관찰은 신청자의 지금 활성 PC로(재설치로 바뀐 기기에 다시 묶음)",
               rebound.await_args.args[0] == "emp-sr" and approved.await_args.args[0]["device"] == "dev-now")
     CHECKS.ok("관찰 결과로 바뀐·새·사라진 도구와 서버 판본을 냄",
-              observed == {"version": "2.1", "tools": {"added": ["convert"], "removed": ["old_tool"], "changed": ["get_time"]}}, observed=observed)
+              set(observed["definitions"]) == {"convert", "get_time"} and
+              {k: observed[k] for k in ("version", "tools")} == {"version": "2.1", "tools": {"added": ["convert"], "removed": ["old_tool"], "changed": ["get_time"]}}, observed=observed)
     with patch.object(registry, "runtime", return_value=runtime), \
             patch.object(local_jobs, "applicant_device", AsyncMock(return_value="dev-now")), \
             patch.object(local_jobs, "local_block", side_effect=lambda m, s, d, sid: {"manifest": m}), \

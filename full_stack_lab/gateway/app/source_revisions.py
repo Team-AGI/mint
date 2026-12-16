@@ -202,6 +202,31 @@ async def rollback(server_id: str, rev: int, reason: str, user: dict, authorizat
 
 # ── Gateway 쪽: 등록부와 승인 매니페스트 교체 ──────────────────────────────────────────────
 
+def stage_tools(spec, contract, intake_id, observed):
+    """A signed source swap changes availability, never the list of granted tools.
+
+    Keep candidate-only definitions separate from approved hashes. On rollback
+    retire tools introduced after the target, without restoring old grants.
+    """
+    pinned = contract.setdefault("tools", {})
+    pending = spec.pop("pending_source_tools", {})
+    history = spec.setdefault("source_tool_sets", {})
+    history.setdefault(spec["intake_id"], sorted(set(pinned) | set(pending)))
+    if observed is None:
+        if intake_id in history:
+            target = set(history[intake_id])
+            for name in set(pinned) - target:
+                pinned.pop(name)
+                for field in ("tools", "tool_reviews", "reviewed_definitions", "parameter_constraints", "poisoning_review"):
+                    (spec.get(field) or {}).pop(name, None)
+            spec["pending_source_tools"] = {n: t for n, t in pending.items() if n in target}
+        return
+    definitions = observed["definitions"]
+    history[intake_id] = sorted(definitions)
+    spec["pending_source_tools"] = {n: t for n, t in definitions.items()
+                                    if n not in pinned and n not in spec.get("tools", {})}
+
+
 async def apply_swap(server_id: str, intake_id: str, action: str, rev: int, actor: str) -> dict:
     """Console이 서명해 신청에 묶어 둔 매니페스트로 같은 서버 ID의 운영 판을 바꾼다. 승인 세대가 올라가 PC가 새 판을 받는다.
     채택은 먼저 새 판을 관찰 PC에서 후보 자신의 ID로 띄워 도구 목록을 받는다. 거기서 실패하면 운영 판은 그대로다."""
@@ -230,6 +255,12 @@ async def apply_swap(server_id: str, intake_id: str, action: str, rev: int, acto
         if local["manifest"]["source"]["commit"] != row["commit_sha"]:
             raise ValueError("서명한 소스 커밋이 승인한 커밋과 다릅니다.")
         stopped = await db.fetch_one("SELECT 1 FROM local_run_stops WHERE server_id=%s AND user_token='' AND device_id=''", (server_id,))
+        # The next intake contains a source scan, not the original tool review.
+        # Carry forward the last approved definitions for a later side-by-side review.
+        reviewed = await core._reviewed_definitions(spec)
+        pinned = (doc["contracts"].get(server_id) or {}).get("tools", {})
+        spec["reviewed_definitions"] = {name: core._definition(tool) for name, tool in reviewed.items()
+                                        if registry.review_matches(pinned.get(name), tool)}
         # Adoption: PCs that have not prepared the new revision keep the replaced one for a while (local_jobs.authorized).
         # A rollback leaves the revision it replaces at once: that one is being taken back.
         if action == "adopt":
@@ -248,13 +279,14 @@ async def apply_swap(server_id: str, intake_id: str, action: str, rev: int, acto
             await db.execute("INSERT INTO local_run_stops(server_id,user_token,device_id) VALUES(%s,'','') ON CONFLICT DO NOTHING", (server_id,))
         commit = row["commit_sha"]
         before = {"commit": spec.get("version"), "intake_id": spec["intake_id"]}
+        contract = doc["contracts"].setdefault(server_id, {"tools": {}})
+        stage_tools(spec, contract, str(intake_id), observed)
         spec.update(local=local, version=commit, intake_id=str(intake_id), provenance=row.get("provenance") or {})
         if license_id := ((row.get("provenance") or {}).get("license") or {}).get("spdx"):
             spec["license"] = license_id
         stated = risk_tier.assess((spec.get("risk_assessment") or {}).get("input"))
         if stated["status"] == "ok":
             spec["risk_assessment"] = {**spec["risk_assessment"], **{k: stated[k] for k in ("tier", "score", "floors", "input_sha256", "version")}}
-        contract = doc["contracts"].get(server_id) or {}
         replaced_version = contract.get("server_version")
         # The new revision's own server version becomes the approved one (POL-O-09 compares it), the per-tool hashes stay:
         # a tool whose definition changed is held until its new definition is approved (stage 1 「정의 변경 검토」).
@@ -326,8 +358,12 @@ async def probe(server_id: str, intake_id: str) -> dict:
     if not found.get("tools"):
         raise ValueError("새 판이 관찰 PC에서 도구 목록을 내놓지 않아 운영 판을 그대로 둡니다.")
     approved = (registry.runtime()["contracts"].get(server_id) or {}).get("tools") or {}
-    now = {tool["name"]: registry.tool_hashes(tool) for tool in found["tools"]}
-    return {"version": found.get("version") or "", "tools": {
+    from .core import _definition
+    definitions = {tool["name"]: _definition(tool) for tool in found["tools"]}
+    if len(definitions) != len(found["tools"]) or not all(definitions):
+        raise ValueError("새 판의 도구 이름이 비었거나 서로 겹칩니다.")
+    now = {name: registry.tool_hashes(tool) for name, tool in definitions.items()}
+    return {"version": found.get("version") or "", "definitions": definitions, "tools": {
         "added": sorted(set(now) - set(approved)), "removed": sorted(set(approved) - set(now)),
         "changed": sorted(name for name in set(now) & set(approved)
                           if {k: v for k, v in now[name].items() if k in approved[name]} != approved[name])}}

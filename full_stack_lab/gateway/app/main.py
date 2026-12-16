@@ -618,6 +618,8 @@ async def registry_view(user: dict = Depends(admin_caller)) -> dict:
                                                                     "data_class", "tools", "tool_reviews", "provenance", "provisional",
                                                                     "allowed_principals", "allowed_departments", "allowed_org_ids", "supplier_assurance", "supplier_assurance_unconfirmed", "residency", "residency_review", "risk_assessment",
                                                                     "blocked_tools")}
+                                  | {"source_reviewable": core._source_reviewable(spec),
+                                     "pending_source_tools": sorted(spec.get("pending_source_tools") or {})}
                                   | {"address_tools": sorted(name for name, constraint in (spec.get("parameter_constraints") or {}).items()
                                                              if review.pinned_addresses(constraint))}
                                   | {"risk_review": risk_tier.legacy_review(spec, doc.get("risk_tier_grace_started_at"))}
@@ -1387,12 +1389,15 @@ class ToolBlock(StrictModel):
 
 class ToolApprove(StrictModel):
     reason: str = Field(min_length=4, max_length=500)
+    intake_id: str | None = Field(default=None, max_length=64)
 
 
 @app.post("/api/registry/servers/{server_id}/tools/{tool}/approve")
 async def registry_tool_approve(server_id: str, tool: str, request: ToolApprove, user: dict = Depends(admin_caller)) -> dict:
     try:
-        return await core.approve_tool(server_id, tool, request.reason, user["principal"])
+        return await core.approve_tool(server_id, tool, request.reason, user["principal"], request.intake_id)
+    except core.ToolCatalogUnavailable as exc:
+        raise HTTPException(502, str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(404, "도입 승인으로 Console에서 등록한 서버가 아닙니다.") from exc
     except review.NotIndependent as exc:

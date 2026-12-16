@@ -224,9 +224,11 @@ async def sync() -> dict:
         # Every advertised tool gets a row, approved or not: an unapproved tool that
         # appears or disappears is still a change to the contract.
         from .core import suggested_action  # lazy: core imports registry
-        for name in sorted(set(approved) | set(pinned_tools)):
+        pending = spec.get("pending_source_tools") or {}
+        known = set(approved) | set(pinned_tools) | set(pending)
+        for name in sorted(known):
             # An unapproved tool stays disabled; its row shows what the tool does, not a placeholder risk class.
-            entry = pinned_tools.get(name)
+            entry = pinned_tools.get(name) or pending.get(name)
             action = approved.get(name) or suggested_action((entry or {}).get("annotations") if isinstance(entry, dict) else None, name)
             enabled = (name in approved and (console_reviews is None or name in console_reviews)
                        and name not in (spec.get("blocked_tools") or []))
@@ -259,7 +261,7 @@ async def sync() -> dict:
         # Tools that neither the catalog nor the lock know any more.
         await db.execute(
             "DELETE FROM mcp_tools WHERE server_id=%s AND NOT (name = ANY(%s::text[]))",
-            (server_id, sorted(set(approved) | set(pinned_tools))),
+            (server_id, sorted(known)),
         )
 
     # Servers that left the catalog are switched off, not deleted: their audit rows

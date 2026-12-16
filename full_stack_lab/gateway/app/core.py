@@ -299,7 +299,10 @@ async def refresh_catalog(server_id: str) -> dict:
                 (Jsonb(tool.get("output_schema")), canonical_hash(tool.get("output_schema")), server_id, name))
     registered_rows = await db.fetch_all("SELECT * FROM mcp_tools WHERE server_id=%s ORDER BY name", (server_id,))
     registered = {row["name"]: row for row in registered_rows}
-    names_match = set(observed) == set(registered)
+    # A pending source tool has a row for the console, but no approved contract.
+    # Keep it in the added-tool finding until reviewed (including the first alert).
+    known = set(registered) - set((registry.server(server_id) or {}).get("pending_source_tools") or {})
+    names_match = set(observed) == known
     # Only enabled tools reach a client. Unexposed provider helpers cannot inject
     # their descriptions into that client, but the entire catalog remains pinned.
     reviewed = (registry.server(server_id) or {}).get("poisoning_review") or {}
@@ -312,8 +315,8 @@ async def refresh_catalog(server_id: str) -> dict:
     if not names_match:
         findings.append({
             "type": "tool-set-drift",
-            "added": sorted(set(observed) - set(registered)),
-            "missing": sorted(set(registered) - set(observed)),
+            "added": sorted(set(observed) - known),
+            "missing": sorted(known - set(observed)),
         })
     if not metadata_safe:
         findings.append({"type": "unsafe-description",
@@ -337,7 +340,7 @@ async def refresh_catalog(server_id: str) -> dict:
     enabled_missing = sorted(enabled - set(observed))
     hashes_match = not enabled_missing
     version_only = []
-    for name in set(observed) & set(registered):
+    for name in set(observed) & known:
         row = registered[name]
         tool = observed[name]
         mismatches = []
@@ -1150,7 +1153,11 @@ async def review_tool_scopes(server_id: str, reviews: dict, actor: str) -> dict:
             "unreviewed": sorted(set(spec["tools"]) - set(spec["tool_reviews"]))}
 
 
-async def approve_tool(server_id: str, tool: str, reason: str, actor: str) -> dict:
+class ToolCatalogUnavailable(RuntimeError):
+    pass
+
+
+async def approve_tool(server_id: str, tool: str, reason: str, actor: str, intake_id: str | None = None) -> dict:
     """Opens a tool the approval left out, on the definition and class reviewed for that approval.
 
     The definition must still be the one pinned at registration and the one the approval screen showed; a
@@ -1166,15 +1173,35 @@ async def approve_tool(server_id: str, tool: str, reason: str, actor: str) -> di
             raise LookupError(server_id)
         if tool in spec["tools"]:
             raise ValueError(f"이미 승인된 도구입니다: {tool}")
+        pending = (spec.get("pending_source_tools") or {}).get(tool)
+        if (pending or intake_id is not None) and intake_id != spec["intake_id"]:
+            raise ValueError("운영 판이 바뀌었습니다. 새로고침한 뒤 도구를 다시 확인하세요.")
         pinned = ((doc["contracts"].get(server_id) or {}).get("tools") or {}).get(tool)
         intake = await db.fetch_one("SELECT * FROM mcp_intake_requests WHERE id=%s::uuid", (spec["intake_id"],))
         proposal = ((intake or {}).get("evidence") or {}).get("approval_proposal") or {}
         reviewed = (spec.get("reviewed_definitions") or {}).get(tool) or next(
             (t for t in (proposal.get("catalog") or {}).get("tools") or [] if t.get("name") == tool), None)
+        if pending:
+            if not _source_reviewable(spec) or tool in (spec.get("blocked_tools") or []):
+                raise ValueError("현재 승인할 수 없는 소스 도구입니다.")
+            try:
+                live = await _discover(server_id)
+            except Exception as exc:
+                raise ToolCatalogUnavailable("관찰 PC에서 도구 목록을 읽지 못했습니다. PC 연결과 판 준비 상태를 확인하세요.") from exc
+            matches = [t for t in live["tools"] if t["name"] == tool]
+            contract = doc["contracts"][server_id]
+            if (len(matches) != 1 or _definition(matches[0]) != pending
+                    or (contract.get("server_version") and live["version"] != contract["server_version"])):
+                raise ValueError("채택한 판의 도구 정의가 달라졌습니다. 정의 변경 검토에서 확인하세요.")
+            if poisoning.findings(pending):
+                raise ValueError("지시성 문구가 있습니다. 정의 변경 검토에서 확인하세요.")
+            reviewed = spec["pending_source_tools"].pop(tool)
+            pinned = contract["tools"][tool] = registry.tool_hashes(reviewed)
+            spec.setdefault("reviewed_definitions", {})[tool] = reviewed
         if not pinned or not reviewed or not registry.review_matches(pinned, reviewed):
             raise ValueError(f"{tool}: 승인 검토 때 확인한 도구 정의가 아닙니다. 새 도입 신청에서 검토하세요.")
         await review.require_independent("tool-approve", "server", server_id, actor, intake["submitted_by"])
-        action = (proposal.get("tools") or {}).get(tool) or suggested_action(reviewed.get("annotations"), tool)
+        action = (None if pending else (proposal.get("tools") or {}).get(tool)) or suggested_action(reviewed.get("annotations"), tool)
         addressed = {tool} if review.has_address_argument(reviewed.get("input_schema")) else set()
         item = {**intake_proposal.tool_reviews(intake, [reviewed], addressed)[tool], **({"confirm": True} if action == "x" else {})}
         normalized = review.normalize_tool_reviews({tool: action}, {tool: item}, actor)
@@ -1209,15 +1236,19 @@ async def _reviewed_definitions(spec: dict) -> dict:
             **(spec.get("reviewed_definitions") or {})}
 
 
+def _source_reviewable(spec: dict) -> bool:
+    return bool(((spec.get("local") or {}).get("manifest") or {}).get("source"))
+
+
 async def revision_changes(server_id: str) -> dict:
-    """What a remote server now advertises against what was approved, tool by tool (the candidate revision).
+    """Compare the live remote or managed source catalog with the approved definitions.
 
     Read live, so the review shows what a client would get now; the catalog hash goes back with the decision
     and a server that changed again in between is refused rather than approved unseen."""
     spec = (registry.runtime()["servers"] or {}).get(server_id)
     if not spec or not spec.get("intake_id"):
         raise LookupError(server_id)
-    if spec.get("local"):
+    if spec.get("local") and not _source_reviewable(spec):
         raise ValueError("PC에서 실행하는 서버는 PC 실행기가 호출마다 정의를 대조합니다.")
     discovered = await _discover(server_id)
     observed = {t["name"]: t for t in discovered["tools"]}
@@ -1248,7 +1279,8 @@ async def revision_changes(server_id: str) -> dict:
                         "action": action, "poisoning": poisoning.findings(tool),
                         "old": {"description": (old or {}).get("description"), "input_schema": (old or {}).get("input_schema")},
                         "new": {"description": tool.get("description"), "input_schema": tool.get("input_schema")}})
-    return {"server_id": server_id, "version": discovered["version"], "catalog_hash": canonical_hash(discovered["tools"]),
+    return {"server_id": server_id, "source_review": _source_reviewable(spec),
+            "version": discovered["version"], "catalog_hash": canonical_hash(discovered["tools"]),
             "changes": changes, "observed": observed}
 
 
@@ -1293,6 +1325,7 @@ async def adopt_revision(server_id: str, catalog_hash: str, decisions: dict, act
             change = by_tool[name]
             if decision == "keep":
                 continue
+            (spec.get("pending_source_tools") or {}).pop(name, None)
             if decision == "drop":
                 for key in ("tools", "tool_reviews", "parameter_constraints", "reviewed_definitions", "poisoning_review"):
                     (spec.get(key) or {}).pop(name, None)

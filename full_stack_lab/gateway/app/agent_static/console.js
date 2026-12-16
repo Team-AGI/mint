@@ -1879,12 +1879,12 @@ const REVISION_CHOICES = {
 // A changed approved tool whose class does not rise and whose text carries no instruction-like phrase is adopted by default.
 const revisionDefault = (c) => c.change === "removed" ? "drop" : c.change !== "changed-approved" ? "pin"
   : !c.poisoning?.length && "rwx".indexOf(c.action) <= "rwx".indexOf(c.action_now || c.action) ? "adopt" : "keep";
-const revisionRow = (c) => html`<div class="revision-row">
+const revisionRow = (c, sourceReview) => html`<div class="revision-row">
   <div><code>${breakName(c.tool)}</code> ${chip(...REVISION_CHANGE[c.change])}${(c.fields || []).map((f) => chip("outline", REVISION_FIELD[f]))}
     ${c.action ? html`<span class="sub">행위 ${c.action_now && c.action_now !== c.action ? `${ACTION[c.action_now]} → ` : ""}${ACTION[c.action]}</span>` : ""}
     ${c.poisoning?.length ? html`<span class="sub">${chip("block", "지시성 문구")} ${c.poisoning.join(", ")}</span>` : ""}
     ${c.change !== "removed" ? html`<details><summary>설명 비교</summary>${c.old?.description != null ? html`<p class="sub">이전: ${short(c.old.description, 300)}</p>` : ""}<p class="sub">지금: ${short(c.new?.description, 300)}</p></details>` : ""}</div>
-  ${field.select(`d:${c.tool}`, "결정", REVISION_CHOICES[c.change], revisionDefault(c))}
+  ${field.select(`d:${c.tool}`, "결정", REVISION_CHOICES[c.change], sourceReview ? "keep" : revisionDefault(c))}
   ${c.action && c.action !== "r" && c.change !== "removed" ? field.select(`a:${c.tool}`, "행위", Object.fromEntries([..."rwx"].slice(0, "rwx".indexOf(c.action) + 1).reverse().map((a) => [a, ACTION[a]])), c.action) : html`<span></span>`}
 </div>`;
 
@@ -1995,7 +1995,7 @@ async function showServer(id) {
       ${(rel?.readiness?.blockers || []).length ? html`<ul class="small">${rel.readiness.blockers.map((b) => html`<li>${b}</li>`)}</ul>` : ""}</div>`;
   const access = [...(serverMatrix.capabilities || []).filter((g) => (g.servers || []).includes(id)), ...(serverMatrix.runtime_envelopes || []).filter((g) => g.server_id === id)];
   const changes = (history?.events || []).filter((e) => !["user-consent", "runtime-egress"].includes(e.kind));
-  const reviewable = registration?.intake_id && s.deployment !== "local" && s.lifecycle === "OPERATING";
+  const reviewable = registration?.intake_id && (s.deployment !== "local" || registration.source_reviewable) && s.lifecycle === "OPERATING";
   const primary = html`${s.status === "DRIFT" && !registration ? html`<button class="btn sm primary" data-act="approve-contract" data-id="${s.id}">승인본 갱신</button>` : ""}
     ${reviewable && s.status === "DRIFT" ? html`<button class="btn sm primary" type="button" data-act="revision-review" data-id="${s.id}" data-name="${s.display_name}">변경 검토</button>` : ""}
     ${s.status === "DRIFT" && (s.status_reason || "").startsWith("승인 기준과 다름") ? html`<button class="btn sm primary" data-act="approve-baseline" data-id="${s.id}">변경 승인</button>` : ""}
@@ -2037,9 +2037,10 @@ async function showServer(id) {
       ["마지막 확인", s.last_seen_at ? `${when(s.last_seen_at)} · ${ago(s.last_seen_at)}` : ""]])}${terminating ? "" : html`<h3>종료 조건</h3>${exitBody}`}</details>`, [
     { key: "tools", label: "도구", n: tools.length, body: html`<div class="stack"><table class="data"><thead><tr><th>도구</th><th>행위</th><th>상태</th><th>마지막 사용</th><th>기한</th><th>이용 상태</th><th></th></tr></thead><tbody>
       ${tools.map((t) => { const [lastUse, deadline, sunsetStatus] = toolSunsetRow(id, t.name); const blocked = (registration?.blocked_tools || []).includes(t.name);
+        const pending = !t.enabled && registration?.pending_source_tools?.includes(t.name);
         return html`<tr><td><code>${breakName(t.name)}</code>${registration?.tool_reviews?.[t.name]?.confirm ? html`<span class="sub">호출마다 본인 확인</span>` : ""}${registration?.tool_reviews?.[t.name]?.window_document_limit || registration?.tool_reviews?.[t.name]?.window_minutes ? html`<span class="sub">시간창 한도 ${registration.tool_reviews[t.name].window_document_limit ?? "기본"}건 / ${registration.tool_reviews[t.name].window_minutes ?? "기본"}분</span>` : ""}</td><td>${chip({ r: "allow", w: "alert", x: "block" }[t.action] || "", ACTION[t.action] || t.action)}</td>
-        <td>${blocked ? chip("block", "차단") : !t.enabled ? (registration?.tools?.[t.name] ? chip("block", "범위 미심사") : chip("outline", "미승인")) : t.contract_ok ? chip("allow", "일치") : chip("alert", "불일치")}</td>
-        <td>${lastUse}</td><td>${deadline}</td><td>${blocked ? chip("block", "사용 불가") : sunsetStatus}</td><td class="num">${registration?.intake_id && registration.tools?.[t.name] ? html`<div class="row-actions"><button class="btn sm ${blocked ? "" : "danger"}" type="button" data-act="tool-block" data-id="${s.id}" data-tool="${t.name}" data-blocked="${blocked ? "" : "1"}">${blocked ? "차단 해제" : "차단"}</button>${registration.tool_reviews?.[t.name] ? html`<button class="btn sm" type="button" data-act="tool-confirm" data-id="${s.id}" data-tool="${t.name}" data-confirm="${registration.tool_reviews[t.name].confirm ? "" : "1"}">${registration.tool_reviews[t.name].confirm ? "본인 확인 끄기" : "본인 확인 켜기"}</button>` : ""}${registration.tool_reviews?.[t.name] && t.action === "r" ? html`<button class="btn sm" type="button" data-act="tool-window" data-id="${s.id}" data-tool="${t.name}" data-limit="${registration.tool_reviews[t.name].window_document_limit ?? ""}" data-minutes="${registration.tool_reviews[t.name].window_minutes ?? ""}" title="한 사람이 정해진 시간 안에 이 도구로 받을 수 있는 문서 수">시간창 한도</button>` : ""}</div>` : registration?.intake_id && !blocked && s.lifecycle === "OPERATING" ? html`<div class="row-actions"><button class="btn sm" type="button" data-act="tool-approve" data-id="${s.id}" data-tool="${t.name}" data-action="${t.action}">승인</button></div>` : ""}</td></tr>`; })}</tbody></table>
+        <td>${blocked ? chip("block", "차단") : pending ? chip("approval", "승인 필요") : !t.enabled ? (registration?.tools?.[t.name] ? chip("block", "범위 미심사") : chip("outline", "미승인")) : t.contract_ok ? chip("allow", "일치") : chip("alert", "불일치")}</td>
+        <td>${lastUse}</td><td>${deadline}</td><td>${blocked ? chip("block", "사용 불가") : pending ? chip("outline", "보류") : sunsetStatus}</td><td class="num">${registration?.intake_id && registration.tools?.[t.name] ? html`<div class="row-actions"><button class="btn sm ${blocked ? "" : "danger"}" type="button" data-act="tool-block" data-id="${s.id}" data-tool="${t.name}" data-blocked="${blocked ? "" : "1"}">${blocked ? "차단 해제" : "차단"}</button>${registration.tool_reviews?.[t.name] ? html`<button class="btn sm" type="button" data-act="tool-confirm" data-id="${s.id}" data-tool="${t.name}" data-confirm="${registration.tool_reviews[t.name].confirm ? "" : "1"}">${registration.tool_reviews[t.name].confirm ? "본인 확인 끄기" : "본인 확인 켜기"}</button>` : ""}${registration.tool_reviews?.[t.name] && t.action === "r" ? html`<button class="btn sm" type="button" data-act="tool-window" data-id="${s.id}" data-tool="${t.name}" data-limit="${registration.tool_reviews[t.name].window_document_limit ?? ""}" data-minutes="${registration.tool_reviews[t.name].window_minutes ?? ""}" title="한 사람이 정해진 시간 안에 이 도구로 받을 수 있는 문서 수">시간창 한도</button>` : ""}</div>` : registration?.intake_id && !blocked && s.lifecycle === "OPERATING" ? html`<div class="row-actions"><button class="btn sm" type="button" data-act="tool-approve" data-intake="${registration.intake_id}" data-id="${s.id}" data-tool="${t.name}" data-action="${t.action}">승인</button></div>` : ""}</td></tr>`; })}</tbody></table>
       ${registration ? scopeTable(registration.tools, registration.tool_reviews, registration.data_class, registration.intake_id ? s.id : null, registration.address_tools || [], false, !String(s.endpoint || "").startsWith("local:")) : ""}</div>` },
     ...(applied ? [{ key: "policies", label: "정책 점검표", body: scorecardPanel(applied) }] : featureLedger ? [{ key: "policies", label: "적용 정책", body: applicablePanel({ remote: s.deployment !== "local",
       actions: Object.values(registration?.tools || {}).length ? Object.values(registration.tools) : tools.map((t) => t.action) }) }] : []),
@@ -5547,7 +5548,7 @@ const ACTIONS = {
     const flagged = view.changes.some((c) => c.poisoning?.length);
     const fd = await ask({ title: `정의 변경 검토 · ${el.dataset.name}`,
       body: "서버가 지금 알리는 도구 정의를 승인한 정의와 비교합니다. 바뀐 승인 도구는 결정 전까지 차단됩니다.",
-      fields: html`<div class="revision-list">${view.changes.map(revisionRow)}</div>
+      fields: html`<div class="revision-list">${view.changes.map((c) => revisionRow(c, view.source_review))}</div>
         ${flagged ? html`<label class="check"><input type="checkbox" name="poisoning_ack" value="1" /> 지시성 문구 표시를 읽고 확인했습니다</label>` : ""}
         ${field.text("reason", "검토 사유", 'required minlength="4" maxlength="500"')}`, confirm: "결정 저장" });
     if (!fd) return;
@@ -5604,10 +5605,10 @@ const ACTIONS = {
   async "tool-approve"(el) {
     const risky = el.dataset.action === "x";
     const fd = await ask({ title: `도구 승인 · ${el.dataset.tool}`,
-      body: `행위 「${ACTION[el.dataset.action] || el.dataset.action}」로 승인합니다. 도입 검토 때 확인한 도구 정의일 때만 열립니다.${risky ? " 삭제·전송·실행 도구는 호출마다 요청자 본인의 확인을 받습니다." : ""}`,
+      body: `행위 「${ACTION[el.dataset.action] || el.dataset.action}」로 승인합니다. 검토한 도구 정의와 일치할 때만 열립니다.${risky ? " 삭제·전송·실행 도구는 호출마다 요청자 본인의 확인을 받습니다." : ""}`,
       fields: field.text("reason", "승인 사유", 'required minlength="4" maxlength="500"'), confirm: "승인", danger: risky });
     if (!fd) return;
-    await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/tools/${encodeURIComponent(el.dataset.tool)}/approve`, { method: "POST", body: { reason: fd.get("reason").trim() } });
+    await gw(`registry/servers/${encodeURIComponent(el.dataset.id)}/tools/${encodeURIComponent(el.dataset.tool)}/approve`, { method: "POST", body: { intake_id: el.dataset.intake, reason: fd.get("reason").trim() } });
     closeDrawer(); toast("도구를 승인했습니다."); reload();
   },
   async "tool-confirm"(el) {
